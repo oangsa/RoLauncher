@@ -96,6 +96,42 @@ pub fn router(engine: Engine) -> Router {
             "/v1/settings/fastflags/backups/{name}/restore",
             post(fastflags_backup_restore),
         )
+        .route(
+            "/v1/settings/customization",
+            get(customization_get).put(customization_save),
+        )
+        .route(
+            "/v1/settings/customization/import-asset",
+            post(customization_import_asset),
+        )
+        .route(
+            "/v1/settings/customization/assets/{file}",
+            get(customization_asset_bytes),
+        )
+        .route(
+            "/v1/settings/customization/default-preview/{slot}",
+            get(customization_default_preview),
+        )
+        .route(
+            "/v1/settings/customization/reset",
+            post(customization_reset),
+        )
+        .route(
+            "/v1/settings/customization/backups",
+            post(customization_backup_create),
+        )
+        .route(
+            "/v1/settings/customization/backups/{name}/restore",
+            post(customization_backup_restore),
+        )
+        .route(
+            "/v1/settings/customization/export",
+            post(customization_export),
+        )
+        .route(
+            "/v1/settings/customization/import-package",
+            post(customization_import_package),
+        )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(engine.clone(), authenticate))
         .with_state(engine)
@@ -1180,5 +1216,143 @@ async fn fastflags_backup_restore(
         .map_err(error)?;
     Ok(Json(serde_json::to_value(view).map_err(|_| {
         error("Unable to encode FastFlag state".into())
+    })?))
+}
+
+async fn customization_get(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.customization_view())
+        .await
+        .map_err(|_| error("Customization inspection task failed".into()))?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_save(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::SaveCustomizationRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.save_customization(req))
+        .await
+        .map_err(|_| error("Customization save task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_import_asset(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::ImportAssetRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let res = tokio::task::spawn_blocking(move || engine.import_customization_asset(req))
+        .await
+        .map_err(|_| error("Customization import task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(res).map_err(|_| {
+        error("Unable to encode imported asset".into())
+    })?))
+}
+
+async fn customization_asset_bytes(
+    State(engine): State<Engine>,
+    Path(file): Path<String>,
+) -> Result<Response, ApiError> {
+    let (bytes, mime) =
+        tokio::task::spawn_blocking(move || engine.read_customization_asset_bytes(&file))
+            .await
+            .map_err(|_| error("Customization asset read task failed".into()))?
+            .map_err(error)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", mime)
+        .header("cache-control", "no-store")
+        .body(axum::body::Body::from(bytes))
+        .map_err(|_| error("Unable to build asset response".into()))
+}
+
+async fn customization_default_preview(
+    State(engine): State<Engine>,
+    Path(slot): Path<String>,
+) -> Result<Response, ApiError> {
+    let maybe_bytes =
+        tokio::task::spawn_blocking(move || engine.read_default_cursor_preview_bytes(&slot))
+            .await
+            .map_err(|_| error("Default preview task failed".into()))?
+            .map_err(error)?;
+    match maybe_bytes {
+        Some(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "image/png")
+            .header("cache-control", "no-store")
+            .body(axum::body::Body::from(bytes))
+            .map_err(|_| error("Unable to build default preview response".into())),
+        None => Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(axum::body::Body::empty())
+            .map_err(|_| error("Unable to build empty preview response".into())),
+    }
+}
+
+async fn customization_reset(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.reset_customization())
+        .await
+        .map_err(|_| error("Customization reset task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_backup_create(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.create_customization_backup())
+        .await
+        .map_err(|_| error("Customization backup task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_backup_restore(
+    State(engine): State<Engine>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.restore_customization_backup(&name))
+        .await
+        .map_err(|_| error("Customization restore task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_export(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::ExportPackageRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let msg = tokio::task::spawn_blocking(move || engine.export_customization_package(req))
+        .await
+        .map_err(|_| error("Customization export task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::json!({ "message": msg })))
+}
+
+async fn customization_import_package(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::ImportPackageRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let res = tokio::task::spawn_blocking(move || engine.import_customization_package(req))
+        .await
+        .map_err(|_| error("Customization package import task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(res).map_err(|_| {
+        error("Unable to encode imported package".into())
     })?))
 }

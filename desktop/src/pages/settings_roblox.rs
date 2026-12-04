@@ -1,6 +1,6 @@
 //! Settings → Roblox page: Basic Graphics Settings, FastFlag Editor, Import/Export, and Backup/Restore.
 
-use crate::app::{RoLauncherApp, on_action};
+use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::menu::settings_dropdown;
 use crate::components::primitives::{
     BannerTone, ButtonVariant, badge, banner, button, card, checkbox, section_title,
@@ -13,7 +13,7 @@ use crate::domain::fastflags::{
     apply_mesh_preset, apply_msaa_preset, apply_renderer_preset, apply_texture_preset,
     format_flags_json,
 };
-use crate::state::{ActiveModal, ConfirmAction, ConfirmModal, OpenMenu};
+use crate::state::{ActiveModal, ConfirmAction, ConfirmModal, OpenMenu, RobloxSection};
 use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px};
 use std::collections::HashSet;
 
@@ -25,6 +25,42 @@ pub fn render(
     let theme = app.theme(window);
     let density = app.density();
     let busy = app.busy;
+    let section = app.customization.section;
+    let section_bar = div().flex().flex_row().child(segmented_control(
+        "roblox-section-seg",
+        &[
+            ("graphics", "Graphics Settings"),
+            ("fastflags", "FastFlag Editor"),
+            ("customization", "Customization"),
+        ],
+        section.key(),
+        false,
+        &theme,
+        &density,
+        on_select(cx, |this, key, _w, cx| {
+            let next = RobloxSection::from_key(&key);
+            if this.customization.section != next {
+                if this.customization.section == RobloxSection::Customization {
+                    this.stop_sound_preview();
+                }
+                this.customization.section = next;
+                cx.notify();
+            }
+        }),
+    ));
+
+    if section == RobloxSection::Customization {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(density.section_gap))
+            .child(section_bar)
+            .child(super::settings_roblox_customization::render(
+                app, window, cx,
+            ))
+            .into_any_element();
+    }
+
     let loaded = app.fastflags.loaded;
     let unsaved = app.fastflags.has_unsaved_changes();
     let has_unsupported = !app.fastflags.unsupported_draft.is_empty();
@@ -1281,16 +1317,18 @@ pub fn render(
             },
         ));
 
-    div()
+    let mut page = div()
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
-        .child(status_card)
-        .child(graphics_card)
-        .child(editor_card)
-        .child(io_card)
-        .child(backup_card)
-        .into_any_element()
+        .child(section_bar)
+        .child(status_card);
+    if section == RobloxSection::Graphics {
+        page = page.child(graphics_card);
+    } else {
+        page = page.child(editor_card).child(io_card).child(backup_card);
+    }
+    page.into_any_element()
 }
 
 fn preset_row(

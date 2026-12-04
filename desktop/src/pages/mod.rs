@@ -10,6 +10,7 @@ pub mod settings_discord;
 pub mod settings_general;
 pub mod settings_joining;
 pub mod settings_roblox;
+pub mod settings_roblox_customization;
 pub mod settings_updates;
 pub mod support;
 

@@ -6,6 +6,8 @@
 - Added an allowlist-aware FastFlag editor with live search, JSON import/export, duplicate/type validation, and reviewable quarantine for unsupported flags.
 - Added opt-in atomic `ClientAppSettings.json` synchronization that preserves unrelated keys, detects external edits, and syncs across Roblox updates on launch.
 - Added FastFlag backups, prior disk snapshot restoration, reset to Roblox defaults, and clear restart notices without closing running clients.
+- Added **Settings → Roblox → Customization** with opt-in cosmetic overrides for cursors, Shift Lock cursor, game fonts, emoji font, and character/death sounds.
+- Added untrusted asset validation, visual cursor/font/emoji previews, Windows MP3 playback, `.rocustom.json` packages, overlay `.zip` export, and per-version original backups.
 
 ## [2.0.4] — 2026-11-23
 

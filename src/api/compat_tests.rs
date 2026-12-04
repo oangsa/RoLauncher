@@ -632,3 +632,233 @@ async fn fastflags_api_persists_validates_detects_running_clients_and_restores_b
     std::fs::remove_dir_all(data_path).unwrap();
     std::fs::remove_dir_all(versions_path).unwrap();
 }
+
+#[tokio::test]
+async fn customization_api_imports_saves_detects_running_clients_exports_and_restores_backups() {
+    let data_path = std::env::temp_dir().join(format!("cust-api-data-{}", uuid::Uuid::new_v4()));
+    let versions_path = std::env::temp_dir().join(format!("cust-api-ver-{}", uuid::Uuid::new_v4()));
+    let fixture_dir = std::env::temp_dir().join(format!("cust-api-fix-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&fixture_dir).unwrap();
+
+    let ver_a = versions_path.join("version-a");
+    let cursors_dir = ver_a.join("content/textures/Cursors/KeyboardMouse");
+    std::fs::create_dir_all(&cursors_dir).unwrap();
+    std::fs::write(ver_a.join("RobloxPlayerBeta.exe"), b"player-a").unwrap();
+
+    let mut orig_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut orig_png, 16, 16);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&vec![255u8; 16 * 16 * 4]).unwrap();
+    }
+    let arrow_a = cursors_dir.join("ArrowCursor.png");
+    std::fs::write(&arrow_a, &orig_png).unwrap();
+
+    let mut custom_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut custom_png, 32, 32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        let data: Vec<u8> = std::iter::repeat_n([0u8, 128, 255, 255], 32 * 32)
+            .flatten()
+            .collect();
+        w.write_image_data(&data).unwrap();
+    }
+    let import_png = fixture_dir.join("cursor.png");
+    std::fs::write(&import_png, &custom_png).unwrap();
+
+    let store = Store::new(data_path.clone()).unwrap();
+    let mut engine = Engine::open(store, "fixture".into()).unwrap();
+    engine.set_fastflag_test_override(versions_path.clone(), Some("version-a".into()));
+    engine.set_running_players_for_test(1);
+    let app = api::router(engine.clone());
+
+    // Unauthenticated request rejected.
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/settings/customization")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Import valid cursor asset.
+    let import_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/customization/import-asset")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "slot_id": "cursor_arrow",
+                        "path": import_png.to_string_lossy(),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(import_res.status(), StatusCode::OK);
+    let import_body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(import_res.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let storage_file = import_body["asset"]["storage_file"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Fetch asset bytes for preview.
+    let asset_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/settings/customization/assets/{storage_file}"))
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(asset_res.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(asset_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .as_ref(),
+        custom_png.as_slice()
+    );
+
+    // Save & apply -> writes ArrowCursor.png and reports restart_required because 1 client is running.
+    let put_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/settings/customization")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "sync_enabled": true,
+                        "slots": { "cursor_arrow": import_body["asset"] },
+                        "font_mapping": { "mode": "all_installed", "selected_families": [] },
+                        "expected_revision": 0,
+                        "conflict_policy": "require_clean"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_res.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(put_res.into_body(), 131072)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(view["sync_status"]["kind"], "restart_required");
+    assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_png);
+
+    // Create manual backup, reset to defaults, then restore backup.
+    let backup_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/customization/backups")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(backup_res.status(), StatusCode::OK);
+    let backup_view: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(backup_res.into_body(), 131072)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let backup_name = backup_view["backups"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let reset_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/customization/reset")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reset_res.status(), StatusCode::OK);
+    assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_png);
+
+    let restore_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/v1/settings/customization/backups/{backup_name}/restore"
+                ))
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_res.status(), StatusCode::OK);
+    assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_png);
+
+    // Export package
+    let pkg_out = fixture_dir.join("export.rocustom.json");
+    let export_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/customization/export")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "format": "rocustom",
+                        "destination_path": pkg_out.to_string_lossy(),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export_res.status(), StatusCode::OK);
+    assert!(pkg_out.is_file());
+
+    drop(app);
+    drop(engine);
+    std::fs::remove_dir_all(data_path).unwrap();
+    std::fs::remove_dir_all(versions_path).unwrap();
+    std::fs::remove_dir_all(fixture_dir).unwrap();
+}

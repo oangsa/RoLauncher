@@ -9,7 +9,7 @@ use crate::domain::cookie_batch::parse_cookie_lines;
 use crate::domain::filter::matches_account;
 use crate::domain::resources::sort_instances;
 use crate::platform::appearance::{AppearancePreference, load_appearance};
-use crate::state::{ActiveModal, NavTab};
+use crate::state::{ActiveModal, CustomizationCategory, NavTab, RobloxSection};
 use crate::updater::downloader::CachedInstaller as DownloadedInstaller;
 use gpui::{AnyWindowHandle, AsyncApp, Context, WeakEntity, Window, px, size};
 use std::path::PathBuf;
@@ -26,6 +26,8 @@ pub fn maybe_start(window: &mut Window, cx: &mut Context<RoLauncherApp>) {
     let _ = std::fs::create_dir_all(&output_dir);
     let bridge_only = std::env::var("ROLAUNCHER_UI_BRIDGE_SMOKE").as_deref() == Ok("1");
     let fastflags_only = std::env::var("ROLAUNCHER_UI_FASTFLAGS_SMOKE").as_deref() == Ok("1");
+    let customization_only =
+        std::env::var("ROLAUNCHER_UI_CUSTOMIZATION_SMOKE").as_deref() == Ok("1");
     let win_handle = window.window_handle();
 
     cx.spawn(async move |this, cx| {
@@ -33,6 +35,8 @@ pub fn maybe_start(window: &mut Window, cx: &mut Context<RoLauncherApp>) {
             run_bridge_smoke(&this, cx).await
         } else if fastflags_only {
             run_fastflags_engine_smoke(&this, win_handle, cx).await
+        } else if customization_only {
+            run_customization_engine_smoke(&this, win_handle, cx).await
         } else {
             run_full_smoke(&this, win_handle, cx).await
         };
@@ -171,6 +175,7 @@ async fn run_fastflags_engine_smoke(
             capture_window_png(window, &cap_dir.join("settings-roblox.png"));
         });
         this.update(cx, |app, cx| {
+            app.customization.section = RobloxSection::FastFlagEditor;
             app.fastflags.show_json_editor = true;
             if let Some(handle) = app.tab_scroll_handles.get(&NavTab::Roblox) {
                 handle.set_offset(gpui::point(px(0.0), px(-420.0)));
@@ -265,6 +270,163 @@ async fn run_fastflags_engine_smoke(
     check(reset_ok, "FastFlags reset must clear draft flags.")?;
 
     Ok("GPUI FastFlags smoke passed: real Rust API, isolated install discovery, presets, JSON quarantine, save, backup/restore, reset, and clean desktop exit.".to_string())
+}
+
+async fn run_customization_engine_smoke(
+    this: &WeakEntity<RoLauncherApp>,
+    win_handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    wait_until(cx, Duration::from_secs(10), |cx| {
+        this.read_with(cx, |app, _| {
+            app.snapshot.is_some() && !app.refresh_in_flight && app.customization.loaded
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+
+    let fixture_dir = PathBuf::from(
+        std::env::var_os("ROLAUNCHER_UI_CUSTOMIZATION_FIXTURE_DIR")
+            .ok_or_else(|| "Missing ROLAUNCHER_UI_CUSTOMIZATION_FIXTURE_DIR".to_string())?,
+    );
+    let cursor_path = fixture_dir
+        .join("cursor.png")
+        .to_string_lossy()
+        .into_owned();
+    let font_path = fixture_dir.join("font.ttf").to_string_lossy().into_owned();
+    let sound_path = fixture_dir.join("jump.mp3").to_string_lossy().into_owned();
+
+    win_handle
+        .update(cx, |_, window, _cx| {
+            window.resize(size(px(1440.0), px(920.0)));
+            window.refresh();
+        })
+        .map_err(|e| e.to_string())?;
+    this.update(cx, |app, cx| {
+        app.switch_tab(NavTab::Roblox, cx);
+        app.customization.section = RobloxSection::Customization;
+        app.customization.category = CustomizationCategory::Cursor;
+        cx.notify();
+    })
+    .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(160))
+        .await;
+
+    // Import cursor, font, and MP3 sound via real API.
+    this.update(cx, |app, cx| {
+        app.import_customization_asset_path("cursor_arrow", &cursor_path, cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.import_customization_asset_path("font_custom", &font_path, cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.import_customization_asset_path("sound_jump", &sound_path, cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.customization.draft_sync_enabled = true;
+        cx.notify();
+    })
+    .map_err(|e| e.to_string())?;
+
+    let unsaved = this
+        .read_with(cx, |app, _| app.customization.has_unsaved_changes())
+        .map_err(|e| e.to_string())?;
+    check(
+        unsaved,
+        "Customization draft should report unsaved changes.",
+    )?;
+
+    if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
+        let cap_dir = PathBuf::from(cap_dir);
+        let _ = std::fs::create_dir_all(&cap_dir);
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(
+                window,
+                &cap_dir.join("settings-roblox-customization-cursor.png"),
+            );
+        });
+
+        this.update(cx, |app, cx| {
+            app.customization.category = CustomizationCategory::Fonts;
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(
+                window,
+                &cap_dir.join("settings-roblox-customization-fonts.png"),
+            );
+        });
+
+        this.update(cx, |app, cx| {
+            app.customization.category = CustomizationCategory::Sounds;
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(
+                window,
+                &cap_dir.join("settings-roblox-customization-sounds.png"),
+            );
+        });
+    }
+
+    // Save & apply, create backup, reset to defaults, restore backup, and reset cleanly.
+    this.update(cx, |app, cx| app.save_customization(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| app.create_customization_backup(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    let backup_name = this
+        .read_with(cx, |app, _| app.customization.selected_backup.clone())
+        .map_err(|e| e.to_string())?;
+    check(
+        backup_name.is_some(),
+        "Customization backup creation must populate selected_backup.",
+    )?;
+
+    this.update(cx, |app, cx| app.reset_customization_confirmed(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.restore_customization_backup_confirmed(backup_name.unwrap(), cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| app.reset_customization_confirmed(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    let reset_ok = this
+        .read_with(cx, |app, _| app.customization.draft_slots.is_empty())
+        .map_err(|e| e.to_string())?;
+    check(reset_ok, "Customization reset must clear draft slots.")?;
+
+    Ok("GPUI Customization smoke passed: real Rust API, cursor/font/sound import, previews, save/apply, backup/restore, reset, and clean desktop exit.".to_string())
 }
 
 async fn run_full_smoke(

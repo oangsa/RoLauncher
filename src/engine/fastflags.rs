@@ -149,7 +149,7 @@ impl Engine {
         }
     }
 
-    fn fastflag_versions_root_and_hint(&self) -> (Option<PathBuf>, Option<String>) {
+    pub(super) fn fastflag_versions_root_and_hint(&self) -> (Option<PathBuf>, Option<String>) {
         #[cfg(test)]
         if let Some((root, hint)) = self.0.fastflag_test_override.lock().unwrap().clone() {
             return (Some(root), hint);
@@ -159,7 +159,9 @@ impl Engine {
         (root, read_registry_player_version())
     }
 
-    fn discover_fastflag_installations(&self) -> (Option<PathBuf>, RobloxInstallationReport) {
+    pub(super) fn discover_fastflag_installations(
+        &self,
+    ) -> (Option<PathBuf>, RobloxInstallationReport) {
         let (root_opt, hint) = self.fastflag_versions_root_and_hint();
         match root_opt {
             Some(root) => {
@@ -180,7 +182,7 @@ impl Engine {
         }
     }
 
-    fn running_roblox_count(&self) -> usize {
+    pub(super) fn running_roblox_count(&self) -> usize {
         #[cfg(test)]
         if let Some(hook) = &self.0.discovery_hook {
             return hook().map(|scan| scan.players.len()).unwrap_or(0);

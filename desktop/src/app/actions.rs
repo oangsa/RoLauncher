@@ -5,6 +5,9 @@ use crate::components::primitives::BannerTone;
 use crate::components::thumbnail::ThumbnailCache;
 use crate::dialogs::{account_editor, bulk_editor, game_editor, token};
 use crate::domain::cookie_batch::{import_batches, parse_cookie_lines};
+use crate::domain::customization::{
+    AssetPreviewMeta, CustomizationView, ManagedAssetRecord, SaveCustomizationRequest,
+};
 use crate::domain::drafts::EditorDraft;
 use crate::domain::fastflags::{
     FastFlagsView, ImportValidationResponse, SaveFastFlagsRequest, format_flags_json,
@@ -12,7 +15,8 @@ use crate::domain::fastflags::{
 use crate::domain::filter::matches_account;
 use crate::domain::models::{LaunchProfile, ResourceSnapshotResponse, Snapshot, can_retry};
 use crate::domain::resources::merge_history;
-use crate::state::{ActiveModal, ConfirmAction, FeedbackMessage, NavTab};
+use crate::platform::audio;
+use crate::state::{ActiveModal, ConfirmAction, CustomizationCategory, FeedbackMessage, NavTab};
 use crate::updater::downloader::{
     ReqwestUpdateTransport, UpdateTransport, cached_verified_installer, download_verified_installer,
 };
@@ -93,6 +97,7 @@ impl RoLauncherApp {
         self.refresh_backups(cx);
         self.refresh_activity(cx);
         self.refresh_fastflags(false, cx);
+        self.refresh_customization(false, cx);
     }
 
     fn refresh_snapshot_tick(
@@ -1278,6 +1283,15 @@ impl RoLauncherApp {
             ConfirmAction::RestoreFastFlagBackup(name) => {
                 self.restore_fastflag_backup_confirmed(name, cx);
             }
+            ConfirmAction::ResetCustomization => {
+                self.reset_customization_confirmed(cx);
+            }
+            ConfirmAction::OverwriteExternalCustomization => {
+                self.save_customization_with_policy("backup_and_apply", cx);
+            }
+            ConfirmAction::RestoreCustomizationBackup(name) => {
+                self.restore_customization_backup_confirmed(name, cx);
+            }
         }
     }
 
@@ -2250,6 +2264,512 @@ impl RoLauncherApp {
             }
         })
         .detach();
+    }
+
+    // ---- Roblox Client Customization Actions ----
+
+    pub fn stop_sound_preview(&mut self) {
+        audio::stop();
+        self.customization.playing_sound_slot = None;
+    }
+
+    pub fn apply_customization_view(
+        &mut self,
+        view: CustomizationView,
+        force_sync_draft: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let should_overwrite = force_sync_draft || !self.customization.has_unsaved_changes();
+        if should_overwrite {
+            self.customization.draft_sync_enabled = view.sync_enabled;
+            self.customization.draft_slots = view.slots.clone();
+            self.customization.draft_font_mapping = view.font_mapping.clone();
+            self.customization.validation_error = None;
+            self.customization.draft_warnings.clear();
+        }
+        if self
+            .customization
+            .selected_backup
+            .as_ref()
+            .is_none_or(|name| !view.backups.iter().any(|b| &b.name == name))
+        {
+            self.customization.selected_backup = view.backups.first().map(|b| b.name.clone());
+        }
+        self.customization.view = Some(view);
+        self.customization.loaded = true;
+        self.trigger_customization_previews(cx);
+        cx.notify();
+    }
+
+    pub fn refresh_customization(&mut self, force_sync_draft: bool, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.customization().await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(view) => app.apply_customization_view(view, force_sync_draft, cx),
+                Err(err) => {
+                    if app.active_tab == NavTab::Roblox {
+                        app.show_error(err, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn trigger_customization_previews(&mut self, cx: &mut Context<Self>) {
+        let records: Vec<ManagedAssetRecord> =
+            self.customization.draft_slots.values().cloned().collect();
+        for rec in records {
+            match rec.preview {
+                AssetPreviewMeta::Image { .. } => {
+                    self.ensure_cursor_preview_loaded(&rec.storage_file, cx);
+                }
+                AssetPreviewMeta::Font { .. } => {
+                    self.ensure_font_preview_loaded(&rec, cx);
+                }
+                AssetPreviewMeta::Audio { .. } => {}
+            }
+        }
+        for slot_id in [
+            "cursor_arrow",
+            "cursor_arrow_far",
+            "cursor_ibeam",
+            "cursor_shift_lock",
+        ] {
+            self.ensure_default_cursor_preview_loaded(slot_id, cx);
+        }
+    }
+
+    fn decode_bgra_render_image(bytes: &[u8]) -> Option<Arc<gpui::RenderImage>> {
+        let dyn_img = image::load_from_memory(bytes).ok()?;
+        let mut rgba = dyn_img.to_rgba8();
+        for pixel in rgba.pixels_mut() {
+            let [r, g, b, a] = pixel.0;
+            pixel.0 = [b, g, r, a];
+        }
+        Some(Arc::new(gpui::RenderImage::new([image::Frame::new(rgba)])))
+    }
+
+    pub fn ensure_cursor_preview_loaded(&mut self, storage_file: &str, cx: &mut Context<Self>) {
+        if self.customization.preview_images.contains_key(storage_file)
+            || !self
+                .customization
+                .preview_images_loading
+                .insert(storage_file.to_string())
+        {
+            return;
+        }
+        let key = storage_file.to_string();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let decoded = match api.customization_asset_bytes(&key).await {
+                Ok(bytes) => Self::decode_bgra_render_image(&bytes),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.customization.preview_images_loading.remove(&key);
+                app.customization.preview_images.insert(key, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn ensure_default_cursor_preview_loaded(&mut self, slot_id: &str, cx: &mut Context<Self>) {
+        let cache_key = format!("default:{slot_id}");
+        if self.customization.preview_images.contains_key(&cache_key)
+            || !self
+                .customization
+                .preview_images_loading
+                .insert(cache_key.clone())
+        {
+            return;
+        }
+        let slot = slot_id.to_string();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let decoded = match api.customization_default_preview_bytes(&slot).await {
+                Ok(Some(bytes)) => Self::decode_bgra_render_image(&bytes),
+                _ => None,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.customization.preview_images_loading.remove(&cache_key);
+                app.customization.preview_images.insert(cache_key, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn ensure_font_preview_loaded(
+        &mut self,
+        record: &ManagedAssetRecord,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .customization
+            .loaded_font_hashes
+            .contains(&record.sha256)
+            || !self
+                .customization
+                .font_loading_hashes
+                .insert(record.sha256.clone())
+        {
+            return;
+        }
+        let hash = record.sha256.clone();
+        let storage = record.storage_file.clone();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let bytes_res = api.customization_asset_bytes(&storage).await;
+            let _ = this.update(cx, |app, cx| {
+                app.customization.font_loading_hashes.remove(&hash);
+                if let Ok(bytes) = bytes_res {
+                    let _ = cx
+                        .text_system()
+                        .add_fonts(vec![std::borrow::Cow::Owned(bytes)]);
+                    app.customization.loaded_font_hashes.insert(hash);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_customization_asset_from_picker(
+        &mut self,
+        slot_id: String,
+        prompt_title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt_title.into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            entity.update(cx, |app, cx| {
+                app.import_customization_asset_path(&slot_id, &path.to_string_lossy(), cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_customization_asset_path(
+        &mut self,
+        slot_id: &str,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.customization.validation_error = None;
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        let slot = slot_id.to_string();
+        let path_owned = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let res = api.import_customization_asset(&slot, &path_owned).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(imported) => {
+                        app.customization.draft_warnings = imported.warnings.clone();
+                        app.customization
+                            .draft_slots
+                            .insert(slot.clone(), imported.asset.clone());
+                        match &imported.asset.preview {
+                            AssetPreviewMeta::Image { .. } => {
+                                app.ensure_cursor_preview_loaded(&imported.asset.storage_file, cx);
+                            }
+                            AssetPreviewMeta::Font { .. } => {
+                                app.ensure_font_preview_loaded(&imported.asset, cx);
+                            }
+                            AssetPreviewMeta::Audio { .. } => {}
+                        }
+                        app.show_info(
+                            format!("Imported '{}' into draft.", imported.asset.display_name),
+                            Some(4),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        app.customization.validation_error = Some(err.clone());
+                        app.show_error(err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_draft_customization_slot(&mut self, slot_id: &str, cx: &mut Context<Self>) {
+        if self.customization.playing_sound_slot.as_deref() == Some(slot_id) {
+            self.stop_sound_preview();
+        }
+        self.customization.draft_slots.remove(slot_id);
+        self.customization.validation_error = None;
+        cx.notify();
+    }
+
+    pub fn reset_customization_category_draft(
+        &mut self,
+        category: CustomizationCategory,
+        cx: &mut Context<Self>,
+    ) {
+        let slot_ids: Vec<String> = self
+            .customization
+            .view
+            .as_ref()
+            .map(|v| {
+                v.catalog
+                    .iter()
+                    .filter(|s| s.category == category.key())
+                    .map(|s| s.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in slot_ids {
+            if self.customization.playing_sound_slot.as_deref() == Some(id.as_str()) {
+                self.stop_sound_preview();
+            }
+            self.customization.draft_slots.remove(&id);
+        }
+        if category == CustomizationCategory::Fonts {
+            self.customization.draft_font_mapping = Default::default();
+        }
+        self.customization.validation_error = None;
+        self.show_info(
+            "Cleared category selections in draft. Save to apply.",
+            Some(4),
+            cx,
+        );
+    }
+
+    pub fn discard_customization_draft(&mut self, cx: &mut Context<Self>) {
+        self.stop_sound_preview();
+        if let Some(view) = self.customization.view.clone() {
+            self.apply_customization_view(view, true, cx);
+            self.show_info("Discarded unsaved customization draft.", Some(4), cx);
+        }
+    }
+
+    pub fn save_customization(&mut self, cx: &mut Context<Self>) {
+        self.save_customization_with_policy("require_clean", cx);
+    }
+
+    pub fn save_customization_with_policy(
+        &mut self,
+        conflict_policy: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let req = SaveCustomizationRequest {
+            sync_enabled: self.customization.draft_sync_enabled,
+            slots: self.customization.draft_slots.clone(),
+            font_mapping: self.customization.draft_font_mapping.clone(),
+            expected_revision: self.customization.view.as_ref().map(|v| v.revision),
+            conflict_policy: conflict_policy.to_string(),
+        };
+        self.customization.validation_error = None;
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.save_customization(&req).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        let msg = if view.sync_enabled {
+                            if view.sync_status.running_roblox_count > 0 {
+                                "Customization saved and applied. Restart running Roblox clients to pick up changes."
+                            } else {
+                                "Customization saved and applied to Roblox."
+                            }
+                        } else {
+                            "Customization configuration saved."
+                        };
+                        app.apply_customization_view(view, true, cx);
+                        app.show_info(msg, Some(5), cx);
+                    }
+                    Err(err) => {
+                        app.customization.validation_error = Some(err.clone());
+                        app.show_error(err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_customization_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.stop_sound_preview();
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.reset_customization().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_customization_view(view, true, cx);
+                        app.show_info("Customization reset to Roblox defaults.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_customization_backup(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.create_customization_backup().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_customization_view(view, false, cx);
+                        app.show_info("Created customization backup.", Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn restore_customization_backup_confirmed(&mut self, name: String, cx: &mut Context<Self>) {
+        self.stop_sound_preview();
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.restore_customization_backup(&name).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_customization_view(view, true, cx);
+                        app.show_info("Customization backup restored.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_customization_package_picker(
+        &mut self,
+        format: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity();
+        let api = self.api.clone();
+        let dir = default_export_dir(&self.data_dir);
+        let suggested = if format == "zip" {
+            "roblox-customization-overlay.zip"
+        } else {
+            "rolauncher-customization.rocustom.json"
+        };
+        let slots = self.customization.draft_slots.clone();
+        let mapping = self.customization.draft_font_mapping.clone();
+        let receiver = cx.prompt_for_new_path(&dir, Some(suggested));
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(dest))) = receiver.await else {
+                return;
+            };
+            let res = api
+                .export_customization_package(
+                    format,
+                    &dest.to_string_lossy(),
+                    Some(&slots),
+                    Some(&mapping),
+                )
+                .await;
+            entity.update(cx, |app, cx| match res {
+                Ok(msg) => app.show_info(msg, Some(4), cx),
+                Err(err) => app.show_error(err, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_customization_package_picker(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let api = self.api.clone();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import customization package (.rocustom.json)".into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let res = api
+                .import_customization_package(&path.to_string_lossy())
+                .await;
+            entity.update(cx, |app, cx| match res {
+                Ok(imported) => {
+                    app.customization.draft_slots = imported.slots;
+                    app.customization.draft_font_mapping = imported.font_mapping;
+                    app.customization.draft_warnings = imported.warnings;
+                    app.customization.validation_error = None;
+                    app.trigger_customization_previews(cx);
+                    app.show_info(
+                        "Imported customization package into draft. Save to apply.",
+                        Some(5),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    app.customization.validation_error = Some(err.clone());
+                    app.show_error(err, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_sound_preview(&mut self, slot_id: &str, cx: &mut Context<Self>) {
+        if self.customization.playing_sound_slot.as_deref() == Some(slot_id) {
+            self.stop_sound_preview();
+            cx.notify();
+            return;
+        }
+        let Some(record) = self.customization.draft_slots.get(slot_id).cloned() else {
+            return;
+        };
+        match audio::play_mp3(&self.data_dir, &record.storage_file) {
+            Ok(()) => {
+                self.customization.playing_sound_slot = Some(slot_id.to_string());
+                cx.notify();
+            }
+            Err(err) => {
+                self.stop_sound_preview();
+                self.show_error(err, cx);
+            }
+        }
     }
 }
 

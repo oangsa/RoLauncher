@@ -20,8 +20,8 @@ use crate::platform::appearance::{
 use crate::platform::tray::NativeTray;
 use crate::platform::window::{apply_window_icon, hide_to_tray, hwnd_from_window, post_close};
 use crate::state::{
-    ActiveModal, FeedbackMessage, GameMetadataCache, NavTab, OpenMenu, RobloxFastFlagsState,
-    UiPreferences,
+    ActiveModal, CustomizationCategory, FeedbackMessage, GameMetadataCache, NavTab, OpenMenu,
+    RobloxCustomizationState, RobloxFastFlagsState, RobloxSection, UiPreferences,
 };
 use crate::theme::{AppTheme, DensityTokens};
 use crate::updater::downloader::{CachedInstaller, update_cache_dir};
@@ -129,6 +129,7 @@ pub struct RoLauncherApp {
     pub discord_guild_input: Entity<TextInput>,
     pub discord_users_input: Entity<TextInput>,
     pub fastflags: RobloxFastFlagsState,
+    pub customization: RobloxCustomizationState,
     pub tray: Option<NativeTray>,
     pub data_dir: PathBuf,
     pub update_cache_dir: PathBuf,
@@ -348,6 +349,23 @@ impl RoLauncherApp {
             edit_value_input: ff_edit_value_input,
             json_editor_input: ff_json_editor_input,
         };
+        let customization = RobloxCustomizationState {
+            view: None,
+            loaded: false,
+            section: RobloxSection::Graphics,
+            category: CustomizationCategory::Cursor,
+            draft_sync_enabled: false,
+            draft_slots: std::collections::BTreeMap::new(),
+            draft_font_mapping: Default::default(),
+            selected_backup: None,
+            preview_images: std::collections::HashMap::new(),
+            preview_images_loading: std::collections::HashSet::new(),
+            loaded_font_hashes: std::collections::HashSet::new(),
+            font_loading_hashes: std::collections::HashSet::new(),
+            playing_sound_slot: None,
+            validation_error: None,
+            draft_warnings: Vec::new(),
+        };
 
         let mut app = Self {
             bootstrap,
@@ -405,6 +423,7 @@ impl RoLauncherApp {
             discord_guild_input,
             discord_users_input,
             fastflags,
+            customization,
             tray,
             data_dir,
             update_cache_dir: cache_dir,
@@ -517,6 +536,9 @@ impl RoLauncherApp {
         if self.active_tab == tab {
             return;
         }
+        if self.active_tab == NavTab::Roblox && tab != NavTab::Roblox {
+            self.stop_sound_preview();
+        }
         self.open_menu = None;
         self.active_tab = tab;
         if let Some(handle) = self.tab_scroll_handles.get(&tab) {
@@ -530,6 +552,7 @@ impl RoLauncherApp {
             self.refresh_backups(cx);
         } else if tab == NavTab::Roblox {
             self.refresh_fastflags(false, cx);
+            self.refresh_customization(false, cx);
         }
 
         if animations_enabled() {
@@ -601,6 +624,7 @@ impl RoLauncherApp {
     }
 
     pub(crate) fn cleanup_on_exit(&mut self) {
+        self.stop_sound_preview();
         self.stop_resource_stream();
         if let Some(tx) = self.update_download_cancel.take() {
             let _ = tx.send(true);

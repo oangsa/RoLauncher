@@ -242,6 +242,7 @@ impl Store {
             crate::discord::validate_webhook(&platform::unprotect(&db.discord.encrypted_webhook)?)?;
         }
         crate::fastflags::validate_saved_fastflags(&mut db.fastflags)?;
+        crate::customization::validate_saved_customization(&mut db.customization)?;
         Ok(db)
     }
     /// Explicit offline recovery also works when the current JSON cannot be parsed.

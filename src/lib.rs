@@ -1,5 +1,6 @@
 pub mod api;
 pub mod capture;
+pub mod customization;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod desktop;
 mod diagnostics;

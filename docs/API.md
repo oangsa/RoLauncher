@@ -64,6 +64,15 @@
 | POST | `/v1/settings/fastflags/import-external` | Read and validate the active installation's existing `ClientAppSettings.json` without mutating state |
 | POST | `/v1/settings/fastflags/backups` | Create a manual FastFlag backup including any current `ClientAppSettings.json` bytes |
 | POST | `/v1/settings/fastflags/backups/NAME/restore` | Restore a FastFlag backup (including prior raw disk snapshot when `sync_enabled` was off) |
+| GET / PUT | `/v1/settings/customization` | Inspect or save cosmetic customization config, slot catalog, installed font families, and sync status |
+| POST | `/v1/settings/customization/import-asset` | Validate and import a local cursor, font, emoji, or sound file into managed storage |
+| GET | `/v1/settings/customization/assets/FILE` | Serve SHA-256-verified managed asset bytes for UI preview |
+| GET | `/v1/settings/customization/default-preview/SLOT` | Serve default Roblox cursor PNG bytes (`204` if unavailable) |
+| POST | `/v1/settings/customization/reset` | Back up current customization, clear slots, and restore backed-up Roblox originals |
+| POST | `/v1/settings/customization/backups` | Create a manual customization configuration backup |
+| POST | `/v1/settings/customization/backups/NAME/restore` | Restore a customization backup |
+| POST | `/v1/settings/customization/export` | Export `.rocustom.json` package or standard Roblox `content/` overlay `.zip` |
+| POST | `/v1/settings/customization/import-package` | Validate and import a `.rocustom.json` package into draft |
 
 ## Records and operations
 

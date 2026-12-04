@@ -1,5 +1,8 @@
 //! Authenticated loopback HTTP client and SSE resource stream for the RoLauncher supervisor.
 
+use crate::domain::customization::{
+    CustomizationView, ImportAssetResponse, ImportPackageResponse, SaveCustomizationRequest,
+};
 use crate::domain::fastflags::{FastFlagsView, ImportValidationResponse, SaveFastFlagsRequest};
 use crate::domain::models::{
     Account, Activity, DiscordView, GameLookupResponse, GameProfile, LaunchProfile,
@@ -642,6 +645,201 @@ impl ApiClient {
             &["settings", "fastflags", "backups", name, "restore"],
             &[],
             None,
+            None,
+        )
+        .await
+    }
+
+    /// Fetches Roblox client customization settings, catalog, and sync status (`GET /v1/settings/customization`).
+    pub async fn customization(&self) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::GET,
+            &["settings", "customization"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Validates and imports a local asset into managed customization storage (`POST /v1/settings/customization/import-asset`).
+    pub async fn import_customization_asset(
+        &self,
+        slot_id: &str,
+        path: &str,
+    ) -> Result<ImportAssetResponse, String> {
+        let body = serde_json::json!({ "slot_id": slot_id, "path": path });
+        self.send_json(
+            Method::POST,
+            &["settings", "customization", "import-asset"],
+            &[],
+            Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Fetches verified bytes for a managed customization asset (`GET /v1/settings/customization/assets/{file}`).
+    pub async fn customization_asset_bytes(&self, storage_file: &str) -> Result<Vec<u8>, String> {
+        let url = self.endpoint(&["settings", "customization", "assets", storage_file], &[])?;
+        let token = self.token.as_str().to_string();
+        let http = self.http.clone();
+        self.runtime
+            .spawn(async move {
+                let resp = http
+                    .get(url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Failed to load customization asset: {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!(
+                        "Asset preview unavailable (HTTP {}).",
+                        resp.status()
+                    ));
+                }
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Failed to read asset bytes: {e}"))?;
+                Ok(bytes.to_vec())
+            })
+            .await
+            .map_err(|_| "Asset preview task failed.".to_string())?
+    }
+
+    /// Fetches default Roblox cursor PNG bytes (`GET /v1/settings/customization/default-preview/{slot}`).
+    pub async fn customization_default_preview_bytes(
+        &self,
+        slot_id: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let url = self.endpoint(
+            &["settings", "customization", "default-preview", slot_id],
+            &[],
+        )?;
+        let token = self.token.as_str().to_string();
+        let http = self.http.clone();
+        self.runtime
+            .spawn(async move {
+                let resp = http
+                    .get(url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Failed to load default cursor preview: {e}"))?;
+                if resp.status() == StatusCode::NO_CONTENT {
+                    return Ok(None);
+                }
+                if !resp.status().is_success() {
+                    return Ok(None);
+                }
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Failed to read default preview bytes: {e}"))?;
+                Ok(Some(bytes.to_vec()))
+            })
+            .await
+            .map_err(|_| "Default preview task failed.".to_string())?
+    }
+
+    /// Saves and optionally synchronizes client customization (`PUT /v1/settings/customization`).
+    pub async fn save_customization(
+        &self,
+        req: &SaveCustomizationRequest,
+    ) -> Result<CustomizationView, String> {
+        self.send_json(
+            Method::PUT,
+            &["settings", "customization"],
+            &[],
+            Some(req),
+            None,
+        )
+        .await
+    }
+
+    /// Resets managed client customization to Roblox defaults (`POST /v1/settings/customization/reset`).
+    pub async fn reset_customization(&self) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::POST,
+            &["settings", "customization", "reset"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Creates a customization backup (`POST /v1/settings/customization/backups`).
+    pub async fn create_customization_backup(&self) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::POST,
+            &["settings", "customization", "backups"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Restores a named customization backup (`POST /v1/settings/customization/backups/{name}/restore`).
+    pub async fn restore_customization_backup(
+        &self,
+        name: &str,
+    ) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::POST,
+            &["settings", "customization", "backups", name, "restore"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Exports customization package or Roblox overlay ZIP (`POST /v1/settings/customization/export`).
+    pub async fn export_customization_package(
+        &self,
+        format: &str,
+        destination_path: &str,
+        slots: Option<
+            &std::collections::BTreeMap<String, crate::domain::customization::ManagedAssetRecord>,
+        >,
+        font_mapping: Option<&crate::domain::customization::FontMappingConfig>,
+    ) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Msg {
+            message: String,
+        }
+        let body = serde_json::json!({
+            "format": format,
+            "destination_path": destination_path,
+            "slots": slots,
+            "font_mapping": font_mapping,
+        });
+        let res: Msg = self
+            .send_json(
+                Method::POST,
+                &["settings", "customization", "export"],
+                &[],
+                Some(&body),
+                None,
+            )
+            .await?;
+        Ok(res.message)
+    }
+
+    /// Imports a `.rocustom.json` customization package into draft (`POST /v1/settings/customization/import-package`).
+    pub async fn import_customization_package(
+        &self,
+        path: &str,
+    ) -> Result<ImportPackageResponse, String> {
+        let body = serde_json::json!({ "path": path });
+        self.send_json(
+            Method::POST,
+            &["settings", "customization", "import-package"],
+            &[],
+            Some(&body),
             None,
         )
         .await

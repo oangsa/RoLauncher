@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 mod close_safety;
 mod connectivity;
+pub mod customization;
 pub mod fastflags;
 #[cfg(test)]
 mod import_tests;
@@ -178,6 +179,7 @@ struct Inner {
     resources: crate::resources::ResourceMonitor,
     journal: crate::diagnostics::Journal,
     fastflag_sync_lock: Mutex<()>,
+    customization_sync_lock: Mutex<()>,
     launch_slot: tokio::sync::Mutex<()>,
     dispatch_lock: Mutex<()>,
     launch_coordinator: Mutex<LaunchCoordinator>,
@@ -208,6 +210,10 @@ struct Inner {
     fastflag_test_override: Mutex<Option<(std::path::PathBuf, Option<String>)>>,
     #[cfg(test)]
     fail_next_fastflag_backup: Arc<AtomicBool>,
+    #[cfg(test)]
+    fail_next_customization_backup: Arc<AtomicBool>,
+    #[cfg(test)]
+    fail_next_original_capture: Arc<AtomicBool>,
 }
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
@@ -871,6 +877,10 @@ impl Engine {
             fastflag_test_override: Mutex::new(None),
             #[cfg(test)]
             fail_next_fastflag_backup: Default::default(),
+            #[cfg(test)]
+            fail_next_customization_backup: Default::default(),
+            #[cfg(test)]
+            fail_next_original_capture: Default::default(),
             state: Mutex::new(State {
                 active_multi_instance,
                 launch_allowed: initial_launch_allowed,
@@ -893,6 +903,7 @@ impl Engine {
             resources: crate::resources::ResourceMonitor::new(),
             journal,
             fastflag_sync_lock: Mutex::new(()),
+            customization_sync_lock: Mutex::new(()),
         })))
     }
     pub fn token(&self) -> &str {
@@ -2646,6 +2657,7 @@ impl Engine {
             hook(&account.id, current_account.generation, &tracker);
         }
         self.sync_fastflags_before_launch();
+        self.sync_customization_before_launch();
         let launched =
             self.submit_launch_with_wait(&current_account, &target, slot_wait_ms, || {
                 #[cfg(test)]
