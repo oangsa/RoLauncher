@@ -1,9 +1,12 @@
 //! Managed customization asset storage, per-version original backups, and configuration state.
 
-use super::catalog::{is_allowed_roblox_rel_path, is_valid_family_stem, lookup_slot};
+use super::catalog::{
+    SlotDefinition, SlotFormat, allowed_stored_extensions, is_allowed_roblox_rel_path,
+    is_valid_family_stem, lookup_slot,
+};
 use super::validation::{
-    AssetPreviewMeta, ValidatedAsset, is_reparse_or_symlink, is_safe_storage_basename,
-    sanitize_display_name,
+    AssetPreviewMeta, MAX_CURSOR_DIM, ValidatedAsset, is_reparse_or_symlink,
+    is_safe_storage_basename, sanitize_display_name, validate_asset_bytes,
 };
 use crate::fastflags::sha256_hex;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -60,6 +63,8 @@ pub struct AppliedVersionState {
     pub applied_at: DateTime<Utc>,
     #[serde(default)]
     pub files: BTreeMap<String, AppliedFileOwnership>,
+    #[serde(default)]
+    pub applied_revision: Option<u64>,
 }
 
 /// Persistent customization configuration and per-version ownership metadata stored in `Database`.
@@ -85,6 +90,88 @@ pub fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn validate_preview_shape_for_slot(
+    slot: &SlotDefinition,
+    record_ext: &str,
+    preview: &AssetPreviewMeta,
+) -> Result<(), String> {
+    match (slot.format, preview) {
+        (
+            SlotFormat::PngCursor,
+            AssetPreviewMeta::Image {
+                width,
+                height,
+                source_format,
+            },
+        ) if (1..=MAX_CURSOR_DIM).contains(width)
+            && (1..=MAX_CURSOR_DIM).contains(height)
+            && matches!(source_format.as_str(), "PNG" | "ICO" | "CUR" | "ANI") =>
+        {
+            Ok(())
+        }
+        (SlotFormat::FontTtfOtf | SlotFormat::EmojiTtf, AssetPreviewMeta::Font { format, .. })
+            if format == &record_ext.to_ascii_uppercase() =>
+        {
+            Ok(())
+        }
+        (
+            SlotFormat::AudioOgg,
+            AssetPreviewMeta::Audio {
+                codec,
+                playable_in_app,
+                ..
+            },
+        ) if matches!(codec.as_str(), "Ogg Vorbis" | "Ogg Opus") && !*playable_in_app => Ok(()),
+        (
+            SlotFormat::AudioMp3,
+            AssetPreviewMeta::Audio {
+                codec,
+                playable_in_app,
+                ..
+            },
+        ) if codec == "MP3" && *playable_in_app => Ok(()),
+        _ => Err(format!(
+            "Managed asset preview metadata is incompatible with slot '{}'.",
+            slot.id
+        )),
+    }
+}
+
+fn validate_record_preview_matches(
+    slot: &SlotDefinition,
+    record_ext: &str,
+    record_preview: &AssetPreviewMeta,
+    validated_preview: &AssetPreviewMeta,
+) -> Result<AssetPreviewMeta, String> {
+    validate_preview_shape_for_slot(slot, record_ext, record_preview)?;
+    match (slot.format, record_preview, validated_preview) {
+        (
+            SlotFormat::PngCursor,
+            AssetPreviewMeta::Image {
+                width: rw,
+                height: rh,
+                source_format,
+            },
+            AssetPreviewMeta::Image {
+                width: vw,
+                height: vh,
+                ..
+            },
+        ) if rw == vw && rh == vh => Ok(AssetPreviewMeta::Image {
+            width: *vw,
+            height: *vh,
+            source_format: source_format.clone(),
+        }),
+        (SlotFormat::FontTtfOtf | SlotFormat::EmojiTtf, r, v)
+        | (SlotFormat::AudioOgg | SlotFormat::AudioMp3, r, v)
+            if r == v =>
+        {
+            Ok(v.clone())
+        }
+        _ => Err("Managed asset preview metadata does not match verified asset contents.".into()),
+    }
+}
+
 /// Validates a `SavedCustomization` record restored from a full database backup.
 pub fn validate_saved_customization(saved: &mut SavedCustomization) -> Result<(), String> {
     for (slot_key, record) in &mut saved.slots {
@@ -99,9 +186,19 @@ pub fn validate_saved_customization(saved: &mut SavedCustomization) -> Result<()
         if !is_safe_storage_basename(&record.storage_file) || !is_valid_sha256_hex(&record.sha256) {
             return Err("Invalid customization asset reference in backup.".into());
         }
+        if !allowed_stored_extensions(def.format).contains(&record.extension.as_str()) {
+            return Err(format!(
+                "Invalid customization asset extension '{}' for slot '{slot_key}' in backup.",
+                record.extension
+            ));
+        }
+        if record.storage_file != format!("{}.{}", record.sha256, record.extension) {
+            return Err("Customization asset storage identity mismatch in backup.".into());
+        }
         if record.size_bytes == 0 || record.size_bytes > def.max_bytes {
             return Err("Customization asset size out of bounds in backup.".into());
         }
+        validate_preview_shape_for_slot(def, &record.extension, &record.preview)?;
         record.display_name = sanitize_display_name(&record.display_name);
     }
     for fam in &saved.font_mapping.selected_families {
@@ -205,51 +302,128 @@ impl AssetStore {
         Ok(canon_file)
     }
 
-    pub fn read_verified(&self, record: &ManagedAssetRecord) -> Result<Vec<u8>, String> {
-        let slot = lookup_slot(&record.slot_id)
-            .ok_or_else(|| format!("Unknown slot '{}'.", record.slot_id))?;
+    pub fn verify_record_for_slot(
+        &self,
+        expected_slot_id: &str,
+        record: &ManagedAssetRecord,
+    ) -> Result<(Vec<u8>, ManagedAssetRecord), String> {
+        let slot = lookup_slot(expected_slot_id)
+            .ok_or_else(|| format!("Unknown slot '{expected_slot_id}'."))?;
+        if record.slot_id != expected_slot_id {
+            return Err(format!(
+                "Managed asset slot_id '{}' does not match requested slot '{expected_slot_id}'.",
+                record.slot_id
+            ));
+        }
+        if !is_valid_sha256_hex(&record.sha256) {
+            return Err("Managed asset SHA-256 digest is invalid.".into());
+        }
+        if !allowed_stored_extensions(slot.format).contains(&record.extension.as_str()) {
+            return Err(format!(
+                "Managed asset extension '.{}' is not allowed for {}.",
+                record.extension, slot.label
+            ));
+        }
+        let expected_storage_file = format!("{}.{}", record.sha256, record.extension);
+        if record.storage_file != expected_storage_file {
+            return Err(
+                "Managed asset storage filename does not match its SHA-256 and extension.".into(),
+            );
+        }
+
         let path = self.resolve_safe_path(&record.storage_file)?;
         let meta = std::fs::metadata(&path)
             .map_err(|_| "Unable to inspect managed asset file.".to_string())?;
-        if meta.len() > slot.max_bytes as u64 {
-            return Err("Managed asset file exceeds slot size limit.".into());
+        if meta.len() == 0 || meta.len() > slot.max_bytes as u64 {
+            return Err("Managed asset file is empty or exceeds slot size limit.".into());
         }
         let bytes =
             std::fs::read(&path).map_err(|_| "Unable to read managed asset file.".to_string())?;
+        if bytes.is_empty() || bytes.len() > slot.max_bytes {
+            return Err("Managed asset file is empty or exceeds slot size limit.".into());
+        }
+        if record.size_bytes != bytes.len() {
+            return Err("Managed asset size_bytes does not match stored file length.".into());
+        }
         if sha256_hex(&bytes) != record.sha256 {
             return Err(format!(
                 "Managed asset '{}' failed SHA-256 integrity verification.",
                 record.display_name
             ));
         }
-        Ok(bytes)
+
+        let validated = validate_asset_bytes(
+            expected_slot_id,
+            &record.display_name,
+            &record.extension,
+            &bytes,
+        )?;
+        if validated.sha256 != record.sha256
+            || validated.stored_extension != record.extension
+            || validated.normalized_bytes.len() != bytes.len()
+        {
+            return Err("Stored managed asset does not match canonical slot validation.".into());
+        }
+
+        let canonical_preview = validate_record_preview_matches(
+            slot,
+            &record.extension,
+            &record.preview,
+            &validated.preview,
+        )?;
+        let mut canonical_warnings = validated.warnings;
+        if let AssetPreviewMeta::Image { source_format, .. } = &canonical_preview
+            && source_format == "ANI"
+        {
+            canonical_warnings.push(
+                "Animated .ani cursor was converted to a static PNG from its first frame.".into(),
+            );
+        }
+
+        let canonical_record = ManagedAssetRecord {
+            slot_id: slot.id.to_string(),
+            display_name: sanitize_display_name(&record.display_name),
+            storage_file: expected_storage_file,
+            sha256: validated.sha256,
+            extension: validated.stored_extension,
+            size_bytes: bytes.len(),
+            imported_at: record.imported_at,
+            preview: canonical_preview,
+            warnings: canonical_warnings,
+        };
+        Ok((bytes, canonical_record))
+    }
+
+    pub fn read_verified(&self, record: &ManagedAssetRecord) -> Result<Vec<u8>, String> {
+        self.verify_record_for_slot(&record.slot_id, record)
+            .map(|(bytes, _)| bytes)
     }
 
     pub fn read_by_filename(&self, storage_file: &str) -> Result<(Vec<u8>, &'static str), String> {
+        let Some((stem, ext)) = storage_file.split_once('.') else {
+            return Err("Invalid managed asset filename.".into());
+        };
+        if !is_valid_sha256_hex(stem) || !matches!(ext, "png" | "ttf" | "otf" | "ogg" | "mp3") {
+            return Err("Invalid managed asset storage identity.".into());
+        }
         let path = self.resolve_safe_path(storage_file)?;
         let meta = std::fs::metadata(&path)
             .map_err(|_| "Unable to inspect managed asset file.".to_string())?;
-        if meta.len() > super::catalog::MAX_EMOJI_FONT_BYTES as u64 {
-            return Err("Managed asset exceeds preview size limit.".into());
+        if meta.len() == 0 || meta.len() > super::catalog::MAX_EMOJI_FONT_BYTES as u64 {
+            return Err("Managed asset is empty or exceeds preview size limit.".into());
         }
         let bytes =
             std::fs::read(&path).map_err(|_| "Unable to read managed asset file.".to_string())?;
-        let expected_sha = storage_file.split('.').next().unwrap_or("");
-        if is_valid_sha256_hex(expected_sha) && sha256_hex(&bytes) != expected_sha {
+        if sha256_hex(&bytes) != stem {
             return Err("Managed asset failed SHA-256 verification.".into());
         }
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        let mime = match ext.as_str() {
+        let mime = match ext {
             "png" => "image/png",
             "ttf" => "font/ttf",
             "otf" => "font/otf",
             "ogg" => "audio/ogg",
             "mp3" => "audio/mpeg",
-            _ => "application/octet-stream",
+            _ => unreachable!(),
         };
         Ok((bytes, mime))
     }
@@ -327,18 +501,39 @@ impl OriginalsStore {
         Ok(self.root.join(version))
     }
 
-    fn load_manifest(&self, ver_dir: &Path) -> OriginalsManifest {
+    fn load_manifest(&self, ver_dir: &Path) -> Result<OriginalsManifest, String> {
         let path = ver_dir.join("manifest.json");
-        let Ok(bytes) = std::fs::read(&path) else {
-            return OriginalsManifest {
-                schema: 1,
-                entries: BTreeMap::new(),
-            };
-        };
-        serde_json::from_slice(&bytes).unwrap_or(OriginalsManifest {
-            schema: 1,
-            entries: BTreeMap::new(),
-        })
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(OriginalsManifest {
+                    schema: 1,
+                    entries: BTreeMap::new(),
+                });
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Unable to inspect originals manifest for '{}': {e}",
+                    ver_dir.display()
+                ));
+            }
+        }
+        if is_reparse_or_symlink(&path) {
+            return Err("Originals manifest is a symbolic link or reparse point.".into());
+        }
+        let bytes = std::fs::read(&path).map_err(|e| {
+            format!("Originals manifest is unreadable; refusing to overwrite original backups: {e}")
+        })?;
+        let manifest: OriginalsManifest = serde_json::from_slice(&bytes).map_err(|_| {
+            "Originals manifest is corrupted; refusing to overwrite original backups.".to_string()
+        })?;
+        if manifest.schema != 1 {
+            return Err(
+                "Originals manifest has an unsupported schema; refusing to overwrite original backups."
+                    .into(),
+            );
+        }
+        Ok(manifest)
     }
 
     fn save_manifest(&self, ver_dir: &Path, manifest: &OriginalsManifest) -> Result<(), String> {
@@ -348,9 +543,17 @@ impl OriginalsStore {
         write_file_atomic_in(ver_dir, &path, &bytes)
     }
 
+    pub fn get_entry_checked(
+        &self,
+        version: &str,
+        rel_path: &str,
+    ) -> Result<Option<OriginalFileEntry>, String> {
+        let ver_dir = self.version_dir(version)?;
+        Ok(self.load_manifest(&ver_dir)?.entries.get(rel_path).cloned())
+    }
+
     pub fn get_entry(&self, version: &str, rel_path: &str) -> Option<OriginalFileEntry> {
-        let ver_dir = self.version_dir(version).ok()?;
-        self.load_manifest(&ver_dir).entries.get(rel_path).cloned()
+        self.get_entry_checked(version, rel_path).ok().flatten()
     }
 
     /// Captures the original Roblox file once for `(version, rel_path)` if not already recorded.
@@ -374,23 +577,21 @@ impl OriginalsStore {
             ));
         }
         let ver_dir = self.version_dir(version)?;
-        let mut manifest = self.load_manifest(&ver_dir);
+        let mut manifest = self.load_manifest(&ver_dir)?;
         if let Some(existing) = manifest.entries.get(rel_path) {
             if !existing.existed {
                 return Ok(existing.clone());
             }
-            if let (Some(backup_rel), Some(expected_sha)) =
-                (&existing.backup_rel_path, &existing.sha256)
-            {
-                let backup_file = ver_dir.join("files").join(backup_rel);
-                if backup_file.is_file()
-                    && std::fs::read(&backup_file)
-                        .ok()
-                        .is_some_and(|b| sha256_hex(&b) == *expected_sha)
-                {
-                    return Ok(existing.clone());
-                }
+            if existing.backup_rel_path.as_deref() != Some(rel_path) {
+                return Err(format!(
+                    "Original backup manifest entry for '{rel_path}' in {version} is invalid."
+                ));
             }
+            let expected_sha = existing.sha256.as_deref().ok_or_else(|| {
+                format!("Original backup for '{rel_path}' in {version} is missing its SHA-256.")
+            })?;
+            let _ = self.read_original(version, rel_path, expected_sha)?;
+            return Ok(existing.clone());
         }
 
         if is_reparse_or_symlink(roblox_file) {
@@ -434,8 +635,17 @@ impl OriginalsStore {
         if !is_allowed_roblox_rel_path(rel_path) {
             return Err("Invalid original asset relative path.".into());
         }
+        if !is_valid_sha256_hex(expected_sha256) {
+            return Err(format!(
+                "Original backup for '{rel_path}' in {version} has an invalid SHA-256."
+            ));
+        }
         let ver_dir = self.version_dir(version)?;
-        let backup_file = ver_dir.join("files").join(rel_path);
+        let files_dir = ver_dir.join("files");
+        if is_reparse_or_symlink(&ver_dir) || is_reparse_or_symlink(&files_dir) {
+            return Err("Original backup folder is a symbolic link or reparse point.".into());
+        }
+        let backup_file = files_dir.join(rel_path);
         if is_reparse_or_symlink(&backup_file) || !backup_file.is_file() {
             return Err(format!(
                 "Original backup for '{rel_path}' in {version} is missing."
@@ -651,37 +861,312 @@ impl CustomizationBackupStore {
     }
 }
 
-/// Manages an interrupted-operation marker under `<data_dir>/customization/pending-sync.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingFileState {
+    Existing,
+    Absent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingFileRecord {
+    pub rel_path: String,
+    pub pre_state: PendingFileState,
+    pub pre_sha256: Option<String>,
+    pub snapshot_file: Option<String>,
+    pub target_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingVersionJournal {
+    pub version: String,
+    pub files: Vec<PendingFileRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSyncJournal {
+    pub schema: u32,
+    pub transaction_id: String,
+    pub operation: String,
+    pub versions_root: String,
+    pub started_at: DateTime<Utc>,
+    pub previous_revision: u64,
+    pub target_revision: Option<u64>,
+    pub target_state_sha256: String,
+    pub versions: Vec<PendingVersionJournal>,
+    #[serde(default)]
+    pub last_recovery_error: Option<String>,
+}
+
+pub fn saved_state_fingerprint(saved: &SavedCustomization) -> String {
+    sha256_hex(&serde_json::to_vec(saved).unwrap_or_default())
+}
+
+fn is_valid_version_id(version: &str) -> bool {
+    version.starts_with("version-")
+        && version.len() <= 64
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Pre-operation snapshot entry `(rel_path, pre_bytes_if_existing, target_sha256_after_op)`.
+pub type PendingFileSnapshot = (String, Option<Vec<u8>>, Option<String>);
+/// Per-version pre-operation snapshots `(version, files)` for `PendingSyncMarker::begin_transaction`.
+pub type PendingVersionSnapshots = (String, Vec<PendingFileSnapshot>);
+
+/// Manages a durable customization transaction journal under `<data_dir>/customization/pending-sync.json`
+/// and pre-operation snapshots under `<data_dir>/customization/pending-rollback/`.
 #[derive(Clone, Debug)]
 pub struct PendingSyncMarker {
     path: PathBuf,
+    rollback_root: PathBuf,
 }
 
 impl PendingSyncMarker {
     pub fn new(data_dir: &Path) -> Self {
+        let cust_dir = data_dir.join("customization");
         Self {
-            path: data_dir.join("customization").join("pending-sync.json"),
+            path: cust_dir.join("pending-sync.json"),
+            rollback_root: cust_dir.join("pending-rollback"),
         }
     }
 
-    pub fn exists(&self) -> bool {
-        self.path.is_file()
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
-    pub fn mark(&self, version: &str) -> Result<(), String> {
+    pub fn exists(&self) -> bool {
+        std::fs::symlink_metadata(&self.path).is_ok()
+    }
+
+    pub fn read_journal(&self) -> Result<Option<PendingSyncJournal>, String> {
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("Unable to inspect pending sync journal: {e}")),
+        }
+        if is_reparse_or_symlink(&self.path) {
+            return Err("Pending sync journal is a symbolic link or reparse point.".into());
+        }
+        let bytes = std::fs::read(&self.path)
+            .map_err(|e| format!("Unable to read pending sync journal: {e}"))?;
+        let journal: PendingSyncJournal = serde_json::from_slice(&bytes).map_err(|_| {
+            "Interrupted customization marker is corrupted or uses a legacy format without durable rollback data."
+                .to_string()
+        })?;
+        if journal.schema != 2 {
+            return Err(
+                "Interrupted customization marker uses an unsupported schema without durable rollback data."
+                    .into(),
+            );
+        }
+        if Uuid::parse_str(&journal.transaction_id).is_err()
+            || !is_valid_sha256_hex(&journal.target_state_sha256)
+            || journal.versions_root.trim().is_empty()
+        {
+            return Err("Interrupted customization journal metadata is invalid.".into());
+        }
+        for ver in &journal.versions {
+            if !is_valid_version_id(&ver.version) {
+                return Err(format!(
+                    "Interrupted customization journal contains invalid version '{}'.",
+                    ver.version
+                ));
+            }
+            for file in &ver.files {
+                if !is_allowed_roblox_rel_path(&file.rel_path) {
+                    return Err(format!(
+                        "Interrupted customization journal contains non-allowlisted path '{}'.",
+                        file.rel_path
+                    ));
+                }
+                if let Some(target_sha) = &file.target_sha256
+                    && !is_valid_sha256_hex(target_sha)
+                {
+                    return Err(
+                        "Interrupted customization journal target SHA-256 is invalid.".into(),
+                    );
+                }
+                match file.pre_state {
+                    PendingFileState::Existing => {
+                        let Some(pre_sha) = &file.pre_sha256 else {
+                            return Err(
+                                "Interrupted customization journal missing pre_sha256.".into()
+                            );
+                        };
+                        let Some(snap) = &file.snapshot_file else {
+                            return Err(
+                                "Interrupted customization journal missing snapshot_file.".into()
+                            );
+                        };
+                        if !is_valid_sha256_hex(pre_sha) || !is_safe_storage_basename(snap) {
+                            return Err(
+                                "Interrupted customization journal snapshot reference is invalid."
+                                    .into(),
+                            );
+                        }
+                    }
+                    PendingFileState::Absent => {
+                        if file.pre_sha256.is_some() || file.snapshot_file.is_some() {
+                            return Err("Interrupted customization journal has invalid absent-file snapshot.".into());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Some(journal))
+    }
+
+    pub fn begin_transaction(
+        &self,
+        operation: &str,
+        versions_root: &Path,
+        previous_revision: u64,
+        target_revision: Option<u64>,
+        target_state_sha256: String,
+        versions: Vec<PendingVersionSnapshots>,
+    ) -> Result<PendingSyncJournal, String> {
+        if self.exists() {
+            return Err(
+                "An unresolved interrupted customization transaction is pending recovery; refusing to start a new sync."
+                    .into(),
+            );
+        }
+        if !is_valid_sha256_hex(&target_state_sha256) {
+            return Err("Invalid target state fingerprint for pending transaction.".into());
+        }
         let parent = self
             .path
             .parent()
             .ok_or_else(|| "Invalid pending marker path.".to_string())?;
-        let body = serde_json::json!({
-            "version": version,
-            "started_at": Utc::now().to_rfc3339(),
-        });
-        let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
-        write_file_atomic_in(parent, &self.path, &bytes)
+        if is_reparse_or_symlink(&self.rollback_root) {
+            return Err("Pending rollback folder is a symbolic link or reparse point.".into());
+        }
+
+        let tx_id = Uuid::new_v4().to_string();
+        let tx_dir = self.rollback_root.join(&tx_id);
+        let mut counter: usize = 0;
+        let mut version_journals = Vec::with_capacity(versions.len());
+
+        let write_result = (|| -> Result<(), String> {
+            for (version, files) in versions {
+                if !is_valid_version_id(&version) {
+                    return Err(format!("Invalid Roblox version identifier '{version}'."));
+                }
+                let mut file_records = Vec::with_capacity(files.len());
+                for (rel_path, pre_bytes_opt, target_sha256) in files {
+                    if !is_allowed_roblox_rel_path(&rel_path) {
+                        return Err(format!(
+                            "Refusing to journal non-allowlisted path '{rel_path}'."
+                        ));
+                    }
+                    if let Some(bytes) = pre_bytes_opt {
+                        counter += 1;
+                        let snap_name = format!("{counter:04}.bin");
+                        let snap_path = tx_dir.join(&snap_name);
+                        write_file_atomic_in(&tx_dir, &snap_path, &bytes)?;
+                        file_records.push(PendingFileRecord {
+                            rel_path,
+                            pre_state: PendingFileState::Existing,
+                            pre_sha256: Some(sha256_hex(&bytes)),
+                            snapshot_file: Some(snap_name),
+                            target_sha256,
+                        });
+                    } else {
+                        file_records.push(PendingFileRecord {
+                            rel_path,
+                            pre_state: PendingFileState::Absent,
+                            pre_sha256: None,
+                            snapshot_file: None,
+                            target_sha256,
+                        });
+                    }
+                }
+                version_journals.push(PendingVersionJournal {
+                    version,
+                    files: file_records,
+                });
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_dir_all(&tx_dir);
+            return Err(err);
+        }
+
+        let journal = PendingSyncJournal {
+            schema: 2,
+            transaction_id: tx_id,
+            operation: operation.to_string(),
+            versions_root: versions_root.to_string_lossy().into_owned(),
+            started_at: Utc::now(),
+            previous_revision,
+            target_revision,
+            target_state_sha256,
+            versions: version_journals,
+            last_recovery_error: None,
+        };
+        let bytes = serde_json::to_vec_pretty(&journal).map_err(|e| e.to_string())?;
+        if let Err(err) = write_file_atomic_in(parent, &self.path, &bytes) {
+            let _ = std::fs::remove_dir_all(&tx_dir);
+            return Err(err);
+        }
+        Ok(journal)
+    }
+
+    pub fn read_snapshot(
+        &self,
+        tx_id: &str,
+        snapshot_file: &str,
+        expected_sha256: &str,
+    ) -> Result<Vec<u8>, String> {
+        if Uuid::parse_str(tx_id).is_err()
+            || !is_safe_storage_basename(snapshot_file)
+            || !is_valid_sha256_hex(expected_sha256)
+        {
+            return Err("Invalid pending rollback snapshot reference.".into());
+        }
+        if is_reparse_or_symlink(&self.rollback_root) {
+            return Err("Pending rollback folder is a symbolic link or reparse point.".into());
+        }
+        let tx_dir = self.rollback_root.join(tx_id);
+        if is_reparse_or_symlink(&tx_dir) {
+            return Err("Pending transaction folder is a symbolic link or reparse point.".into());
+        }
+        let file_path = tx_dir.join(snapshot_file);
+        if is_reparse_or_symlink(&file_path) || !file_path.is_file() {
+            return Err(format!(
+                "Pending rollback snapshot '{snapshot_file}' is missing."
+            ));
+        }
+        let bytes = std::fs::read(&file_path).map_err(|e| {
+            format!("Unable to read pending rollback snapshot '{snapshot_file}': {e}")
+        })?;
+        if sha256_hex(&bytes) != expected_sha256 {
+            return Err(format!(
+                "Pending rollback snapshot '{snapshot_file}' failed SHA-256 verification."
+            ));
+        }
+        Ok(bytes)
+    }
+
+    pub fn record_recovery_error(&self, error: &str) {
+        if let Ok(Some(mut journal)) = self.read_journal()
+            && let Some(parent) = self.path.parent()
+        {
+            journal.last_recovery_error = Some(error.to_string());
+            if let Ok(bytes) = serde_json::to_vec_pretty(&journal) {
+                let _ = write_file_atomic_in(parent, &self.path, &bytes);
+            }
+        }
     }
 
     pub fn clear(&self) {
         let _ = std::fs::remove_file(&self.path);
+        if self.rollback_root.exists() && !is_reparse_or_symlink(&self.rollback_root) {
+            let _ = std::fs::remove_dir_all(&self.rollback_root);
+        }
     }
 }

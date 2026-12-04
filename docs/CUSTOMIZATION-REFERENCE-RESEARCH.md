@@ -39,8 +39,8 @@
    `ClientSettings\ClientAppSettings.json` (18 allowlisted flags) remains owned exclusively by `src/fastflags/`.
 2. **Tier 2 — Officially Documented In-Experience Mechanisms (Out of Client Scope)**:
    Developers can set `Mouse.Icon` or `Font.fromId()` per experience in Roblox Studio; players have no built-in global Roblox client setting for cursors, fonts, emoji, or character sounds.
-3. **Tier 3 — Safe Cosmetic `content/` Overrides (Owner-Authorized Scope)**:
-   Verified against live Roblox Player `version-a6be0dc9d0dd480e` / `version-542fed3ed1414376`:
+3. **Tier 3 — Opt-In Cosmetic `content/` Overrides (Owner-Authorized Scope)**:
+   Repository-owner authorization is distinct from official Roblox authorization and does not guarantee immunity from Roblox moderation or anti-cheat enforcement. Verified against live Roblox Player `version-a6be0dc9d0dd480e` / `version-542fed3ed1414376`:
    - **Cursors**: `content/textures/Cursors/KeyboardMouse/{ArrowCursor,ArrowFarCursor,IBeamCursor}.png` and `content/textures/MouseLockedCursor.png`.
    - **Fonts**: `content/fonts/CustomFont.{ttf,otf}` + `content/fonts/families/*.json` (`rbxasset://fonts/CustomFont.{ttf,otf}`). Note: `BuilderSans.json` includes `rbxassetid://` cloud faces (`Thin`, `Light`, `Semi Bold`), which RoLauncher remaps locally when selected.
    - **Emoji**: `content/fonts/TwemojiMozilla.ttf` (`COLRv0/CPAL` recommended). `RobloxEmoji.ttf` (1,860 bytes) is preserved untouched.

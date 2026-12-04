@@ -3,7 +3,8 @@
 use super::catalog::{is_allowed_roblox_rel_path, is_valid_family_stem, lookup_slot};
 use super::storage::{
     AppliedFileOwnership, AppliedVersionState, AssetStore, CustomizationBackupStore,
-    FontMappingMode, OriginalsStore, PendingSyncMarker, SavedCustomization, write_file_atomic_in,
+    FontMappingMode, OriginalFileEntry, OriginalsStore, PendingFileState, PendingSyncMarker,
+    SavedCustomization, saved_state_fingerprint, write_file_atomic_in,
 };
 use super::validation::{decode_and_verify_png, is_reparse_or_symlink};
 use crate::fastflags::{RobloxInstallationReport, sha256_hex};
@@ -20,11 +21,18 @@ const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 thread_local! {
     static FAIL_NEXT_CUSTOMIZATION_WRITE: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    static FAIL_NEXT_CUSTOMIZATION_ROLLBACK: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
 pub fn inject_next_customization_write_failure() {
     FAIL_NEXT_CUSTOMIZATION_WRITE.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+pub fn inject_next_customization_rollback_failure() {
+    FAIL_NEXT_CUSTOMIZATION_ROLLBACK.with(|flag| flag.set(true));
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +53,7 @@ pub enum CustomizationSyncStatusKind {
     VersionUpdateDetected,
     ExternalModification,
     InterruptedOperation,
+    CleanupPending,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +66,10 @@ pub struct CustomizationSyncStatus {
     pub conflicted_files: Vec<String>,
     pub owned_file_count: usize,
     pub pending_interrupted: bool,
+    #[serde(default)]
+    pub unresolved_versions: Vec<String>,
+    #[serde(default)]
+    pub recovery_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,11 +287,19 @@ fn build_desired_targets(
     install: &RobloxInstallationReport,
     asset_store: &AssetStore,
     originals: &OriginalsStore,
+    previous_owned: &BTreeMap<String, AppliedFileOwnership>,
     saved: &SavedCustomization,
 ) -> Result<BTreeMap<String, DesiredTarget>, CustomizationSyncError> {
     let mut desired = BTreeMap::new();
     if !saved.sync_enabled {
         return Ok(desired);
+    }
+    for fam in &saved.font_mapping.selected_families {
+        if !is_valid_family_stem(fam) {
+            return Err(CustomizationSyncError::UnsafePath(format!(
+                "Invalid font family name '{fam}'."
+            )));
+        }
     }
     let (Some(active_ver), Some(ver_dir)) = (&install.active_version, &install.active_version_dir)
     else {
@@ -291,12 +312,12 @@ fn build_desired_targets(
                 "Unknown customization slot '{slot_id}'."
             )));
         };
-        let bytes = asset_store
-            .read_verified(record)
+        let (bytes, canonical) = asset_store
+            .verify_record_for_slot(slot_id, record)
             .map_err(CustomizationSyncError::MissingAsset)?;
 
         if slot_id == "font_custom" {
-            let font_ext = if record.extension.eq_ignore_ascii_case("otf") {
+            let font_ext = if canonical.extension.eq_ignore_ascii_case("otf") {
                 "otf"
             } else {
                 "ttf"
@@ -327,6 +348,7 @@ fn build_desired_targets(
                     ver_dir,
                     active_ver,
                     originals,
+                    previous_owned,
                     &fam_rel,
                     &rbx_asset_id,
                 )? {
@@ -358,15 +380,33 @@ fn build_patched_family_json(
     ver_dir: &Path,
     active_ver: &str,
     originals: &OriginalsStore,
+    previous_owned: &BTreeMap<String, AppliedFileOwnership>,
     fam_rel: &str,
     rbx_asset_id: &str,
 ) -> Result<Option<Vec<u8>>, CustomizationSyncError> {
     // Always derive patched family JSON from the original Roblox manifest when available
     // so repeated syncs remain deterministic and never lose original metadata.
-    let source_bytes = if let Some(orig) = originals.get_entry(active_ver, fam_rel)
-        && orig.existed
-        && let Some(sha) = &orig.sha256
+    let source_bytes = if let Some(prev_own) = previous_owned.get(fam_rel)
+        && prev_own.existed_originally
     {
+        let expected_sha = prev_own.original_sha256.as_deref().ok_or_else(|| {
+            CustomizationSyncError::BackupFailed(format!(
+                "Missing original SHA-256 for '{fam_rel}'."
+            ))
+        })?;
+        originals
+            .read_original(active_ver, fam_rel, expected_sha)
+            .map_err(CustomizationSyncError::BackupFailed)?
+    } else if let Some(orig) = originals
+        .get_entry_checked(active_ver, fam_rel)
+        .map_err(CustomizationSyncError::BackupFailed)?
+        && orig.existed
+    {
+        let sha = orig.sha256.as_deref().ok_or_else(|| {
+            CustomizationSyncError::BackupFailed(format!(
+                "Missing original SHA-256 for '{fam_rel}'."
+            ))
+        })?;
         originals
             .read_original(active_ver, fam_rel, sha)
             .map_err(CustomizationSyncError::BackupFailed)?
@@ -504,59 +544,414 @@ pub fn collect_candidate_paths(
     next_saved: &SavedCustomization,
 ) -> Result<BTreeSet<String>, CustomizationSyncError> {
     let mut paths = BTreeSet::new();
-    if let Some(active_ver) = &install.active_version
-        && let Some(prev_ver) = previous_saved.applied_versions.get(active_ver)
-    {
-        paths.extend(prev_ver.files.keys().cloned());
-    }
-    let desired =
-        build_desired_targets(versions_root, install, asset_store, originals, next_saved)?;
+    let empty_files = BTreeMap::new();
+    let previous_owned = install
+        .active_version
+        .as_deref()
+        .and_then(|v| previous_saved.applied_versions.get(v))
+        .map(|v| &v.files)
+        .unwrap_or(&empty_files);
+    paths.extend(previous_owned.keys().cloned());
+    let desired = build_desired_targets(
+        versions_root,
+        install,
+        asset_store,
+        originals,
+        previous_owned,
+        next_saved,
+    )?;
     paths.extend(desired.keys().cloned());
     Ok(paths)
 }
 
-/// Synchronizes cosmetic asset overrides atomically and safely across Roblox versions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingRecoveryOutcome {
+    None,
+    AlreadyCommitted,
+    RolledBack {
+        restored_files: usize,
+        removed_files: usize,
+        preserved_external: Vec<String>,
+    },
+}
+
+/// Recovers an interrupted customization transaction using the durable `PendingSyncMarker` journal.
 ///
-/// Guarantees:
-/// - Phase 1 verifies all paths, detects external edits, creates required backups, and captures
-///   original Roblox assets BEFORE any Roblox file is modified.
-/// - Phase 2 writes/restores atomically; if any write fails, `rollback` restores pre-op state.
-/// - Ownership is strictly scoped per `version-*` directory.
+/// - If `current_saved` already matches `journal.target_state_sha256`, clears the journal as committed.
+/// - Otherwise restores pre-operation snapshots (and deletes newly created files) while preserving
+///   any externally modified files.
+/// - Retains the journal and records `last_recovery_error` if any restoration step fails.
+pub fn recover_pending_sync(
+    pending: &PendingSyncMarker,
+    current_saved: &SavedCustomization,
+) -> Result<PendingRecoveryOutcome, String> {
+    let Some(journal) = pending.read_journal()? else {
+        return Ok(PendingRecoveryOutcome::None);
+    };
+
+    if saved_state_fingerprint(current_saved) == journal.target_state_sha256 {
+        pending.clear();
+        return Ok(PendingRecoveryOutcome::AlreadyCommitted);
+    }
+
+    let versions_root = Path::new(&journal.versions_root);
+    let mut restored_files = 0usize;
+    let mut removed_files = 0usize;
+    let mut preserved_external = Vec::new();
+    let mut errors = Vec::new();
+
+    for ver_journal in &journal.versions {
+        let ver_dir = versions_root.join(&ver_journal.version);
+        for file in &ver_journal.files {
+            let target = match verified_content_target(versions_root, &ver_dir, &file.rel_path) {
+                Ok(path) => path,
+                Err(err) => {
+                    errors.push(format!("{}/{}: {err}", ver_journal.version, file.rel_path));
+                    continue;
+                }
+            };
+
+            match file.pre_state {
+                PendingFileState::Existing => {
+                    let (Some(snap_file), Some(pre_sha)) = (&file.snapshot_file, &file.pre_sha256)
+                    else {
+                        errors.push(format!(
+                            "{}/{}: missing rollback snapshot metadata",
+                            ver_journal.version, file.rel_path
+                        ));
+                        continue;
+                    };
+                    let snapshot_bytes =
+                        match pending.read_snapshot(&journal.transaction_id, snap_file, pre_sha) {
+                            Ok(bytes) => bytes,
+                            Err(err) => {
+                                errors.push(format!(
+                                    "{}/{}: {err}",
+                                    ver_journal.version, file.rel_path
+                                ));
+                                continue;
+                            }
+                        };
+
+                    if is_reparse_or_symlink(&target) {
+                        errors.push(format!(
+                            "{}/{}: target path is a symbolic link or reparse point",
+                            ver_journal.version, file.rel_path
+                        ));
+                        continue;
+                    }
+
+                    if target.is_file() {
+                        let disk_bytes = match std::fs::read(&target) {
+                            Ok(b) => b,
+                            Err(err) => {
+                                errors.push(format!(
+                                    "{}/{}: unable to read current file ({err})",
+                                    ver_journal.version, file.rel_path
+                                ));
+                                continue;
+                            }
+                        };
+                        let disk_sha = sha256_hex(&disk_bytes);
+                        if disk_sha == *pre_sha {
+                            continue;
+                        }
+                        if file.target_sha256.as_deref() == Some(disk_sha.as_str()) {
+                            #[cfg(test)]
+                            if FAIL_NEXT_CUSTOMIZATION_ROLLBACK.with(|flag| flag.replace(false)) {
+                                errors.push(format!(
+                                    "{}/{}: Injected customization rollback failure",
+                                    ver_journal.version, file.rel_path
+                                ));
+                                continue;
+                            }
+                            let Some(parent) = target.parent() else {
+                                errors.push(format!(
+                                    "{}/{}: target path has no parent",
+                                    ver_journal.version, file.rel_path
+                                ));
+                                continue;
+                            };
+                            if let Err(err) = write_file_atomic_in(parent, &target, &snapshot_bytes)
+                            {
+                                errors.push(format!(
+                                    "{}/{}: {err}",
+                                    ver_journal.version, file.rel_path
+                                ));
+                            } else {
+                                restored_files += 1;
+                            }
+                        } else {
+                            preserved_external
+                                .push(format!("{}/{}", ver_journal.version, file.rel_path));
+                        }
+                    } else if !target.exists() {
+                        if file.target_sha256.is_none() {
+                            #[cfg(test)]
+                            if FAIL_NEXT_CUSTOMIZATION_ROLLBACK.with(|flag| flag.replace(false)) {
+                                errors.push(format!(
+                                    "{}/{}: Injected customization rollback failure",
+                                    ver_journal.version, file.rel_path
+                                ));
+                                continue;
+                            }
+                            let Some(parent) = target.parent() else {
+                                errors.push(format!(
+                                    "{}/{}: target path has no parent",
+                                    ver_journal.version, file.rel_path
+                                ));
+                                continue;
+                            };
+                            if let Err(err) = write_file_atomic_in(parent, &target, &snapshot_bytes)
+                            {
+                                errors.push(format!(
+                                    "{}/{}: {err}",
+                                    ver_journal.version, file.rel_path
+                                ));
+                            } else {
+                                restored_files += 1;
+                            }
+                        } else {
+                            preserved_external
+                                .push(format!("{}/{}", ver_journal.version, file.rel_path));
+                        }
+                    } else {
+                        errors.push(format!(
+                            "{}/{}: target path is not a regular file",
+                            ver_journal.version, file.rel_path
+                        ));
+                    }
+                }
+                PendingFileState::Absent => {
+                    if is_reparse_or_symlink(&target) {
+                        errors.push(format!(
+                            "{}/{}: target path is a symbolic link or reparse point",
+                            ver_journal.version, file.rel_path
+                        ));
+                        continue;
+                    }
+                    if !target.exists() {
+                        continue;
+                    }
+                    if !target.is_file() {
+                        errors.push(format!(
+                            "{}/{}: target path is not a regular file",
+                            ver_journal.version, file.rel_path
+                        ));
+                        continue;
+                    }
+                    let disk_bytes = match std::fs::read(&target) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            errors.push(format!(
+                                "{}/{}: unable to read current file ({err})",
+                                ver_journal.version, file.rel_path
+                            ));
+                            continue;
+                        }
+                    };
+                    let disk_sha = sha256_hex(&disk_bytes);
+                    if file.target_sha256.as_deref() == Some(disk_sha.as_str()) {
+                        #[cfg(test)]
+                        if FAIL_NEXT_CUSTOMIZATION_ROLLBACK.with(|flag| flag.replace(false)) {
+                            errors.push(format!(
+                                "{}/{}: Injected customization rollback failure",
+                                ver_journal.version, file.rel_path
+                            ));
+                            continue;
+                        }
+                        if let Err(err) = std::fs::remove_file(&target) {
+                            errors.push(format!(
+                                "{}/{}: unable to remove newly created file ({err})",
+                                ver_journal.version, file.rel_path
+                            ));
+                        } else {
+                            removed_files += 1;
+                        }
+                    } else {
+                        preserved_external
+                            .push(format!("{}/{}", ver_journal.version, file.rel_path));
+                    }
+                }
+            }
+        }
+    }
+
+    if !errors.is_empty() {
+        let msg = format!(
+            "Unable to recover interrupted customization transaction: {}",
+            errors.join("; ")
+        );
+        pending.record_recovery_error(&msg);
+        return Err(msg);
+    }
+
+    pending.clear();
+    Ok(PendingRecoveryOutcome::RolledBack {
+        restored_files,
+        removed_files,
+        preserved_external,
+    })
+}
+
+#[derive(Clone, Debug)]
+enum PlannedFileOp {
+    Write {
+        rel_path: String,
+        bytes: Vec<u8>,
+        sha256: String,
+    },
+    Delete {
+        rel_path: String,
+    },
+}
+
+impl PlannedFileOp {
+    fn rel_path(&self) -> &str {
+        match self {
+            Self::Write { rel_path, .. } | Self::Delete { rel_path } => rel_path,
+        }
+    }
+
+    fn target_sha256(&self) -> Option<String> {
+        match self {
+            Self::Write { sha256, .. } => Some(sha256.clone()),
+            Self::Delete { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PreparedSyncPlan {
+    versions_root: PathBuf,
+    ops_by_version: BTreeMap<String, Vec<PlannedFileOp>>,
+    pub next_saved: SavedCustomization,
+    pub target_state_sha256: String,
+}
+
+impl PreparedSyncPlan {
+    pub fn has_disk_changes(&self) -> bool {
+        !self.ops_by_version.is_empty()
+    }
+}
+
+/// Phase 1: validates paths, detects conflicts, verifies/captures originals, and plans
+/// all active and cross-version disk operations without modifying any Roblox files.
 #[allow(clippy::too_many_arguments)]
-pub fn synchronize_customization(
+pub fn prepare_sync_plan(
     versions_root: &Path,
     install: &RobloxInstallationReport,
     asset_store: &AssetStore,
     originals: &OriginalsStore,
     backups: &CustomizationBackupStore,
     previous_saved: &SavedCustomization,
-    saved: &mut SavedCustomization,
+    desired_saved: &SavedCustomization,
     policy: CustomizationConflictPolicy,
-    rollback: Option<&CustomizationRollback>,
-) -> Result<(), CustomizationSyncError> {
-    // Prune stale version ownership records for uninstalled Roblox versions.
+) -> Result<PreparedSyncPlan, CustomizationSyncError> {
+    let mut next_saved = desired_saved.clone();
+    next_saved.applied_versions = previous_saved.applied_versions.clone();
     let installed_set: BTreeSet<&str> = install
         .installed_versions
         .iter()
         .map(String::as_str)
         .collect();
-    saved
-        .applied_versions
-        .retain(|ver, _| installed_set.contains(ver.as_str()));
+    let root_valid = versions_root.is_dir() && !is_reparse_or_symlink(versions_root);
+    let mut ops_by_version: BTreeMap<String, Vec<PlannedFileOp>> = BTreeMap::new();
+
+    if !next_saved.sync_enabled || next_saved.slots.is_empty() {
+        for (ver, prev_ver_state) in &previous_saved.applied_versions {
+            if !root_valid {
+                continue;
+            }
+            if installed_set.contains(ver.as_str()) {
+                let ver_dir = versions_root.join(ver);
+                let mut ver_ops = Vec::new();
+                for (rel, ownership) in &prev_ver_state.files {
+                    let target = verified_content_target(versions_root, &ver_dir, rel)?;
+                    if target.is_file() {
+                        let disk_bytes = std::fs::read(&target).map_err(|e| {
+                            CustomizationSyncError::Io(format!(
+                                "Unable to read '{rel}' in {ver}: {e}"
+                            ))
+                        })?;
+                        if sha256_hex(&disk_bytes) != ownership.applied_sha256 {
+                            // Preserve externally modified files.
+                            continue;
+                        }
+                        if ownership.existed_originally {
+                            let expected_sha =
+                                ownership.original_sha256.as_deref().ok_or_else(|| {
+                                    CustomizationSyncError::BackupFailed(format!(
+                                        "Missing original SHA-256 for '{rel}' in {ver}."
+                                    ))
+                                })?;
+                            let orig_bytes = originals
+                                .read_original(ver, rel, expected_sha)
+                                .map_err(CustomizationSyncError::BackupFailed)?;
+                            if ownership.applied_sha256 != expected_sha {
+                                ver_ops.push(PlannedFileOp::Write {
+                                    rel_path: rel.clone(),
+                                    bytes: orig_bytes,
+                                    sha256: expected_sha.to_string(),
+                                });
+                            }
+                        } else {
+                            ver_ops.push(PlannedFileOp::Delete {
+                                rel_path: rel.clone(),
+                            });
+                        }
+                    } else if target.exists() {
+                        return Err(CustomizationSyncError::UnsafePath(format!(
+                            "Target path '{rel}' in {ver} is not a regular file."
+                        )));
+                    }
+                }
+                if !ver_ops.is_empty() {
+                    ops_by_version.insert(ver.clone(), ver_ops);
+                }
+                next_saved.applied_versions.remove(ver);
+            } else {
+                let ver_dir = versions_root.join(ver);
+                match std::fs::symlink_metadata(&ver_dir) {
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && !installed_set.is_empty() =>
+                    {
+                        next_saved.applied_versions.remove(ver);
+                    }
+                    _ => {
+                        // Unavailable installation: preserve ownership until cleanup is verified.
+                    }
+                }
+            }
+        }
+
+        if next_saved.applied_versions.is_empty() {
+            next_saved.last_applied_version = None;
+            next_saved.last_applied_at = None;
+        } else if let Some(last_ver) = &next_saved.last_applied_version
+            && !next_saved.applied_versions.contains_key(last_ver)
+        {
+            next_saved.last_applied_version = None;
+            next_saved.last_applied_at = None;
+        }
+
+        let target_state_sha256 = saved_state_fingerprint(&next_saved);
+        return Ok(PreparedSyncPlan {
+            versions_root: versions_root.to_path_buf(),
+            ops_by_version,
+            next_saved,
+            target_state_sha256,
+        });
+    }
 
     let (Some(active_ver), Some(ver_dir)) = (&install.active_version, &install.active_version_dir)
     else {
-        return if saved.sync_enabled {
-            Err(CustomizationSyncError::MissingInstallation(
-                "No Roblox Player installation found under %LOCALAPPDATA%\\Roblox\\Versions."
-                    .into(),
-            ))
-        } else {
-            Ok(())
-        };
+        return Err(CustomizationSyncError::MissingInstallation(
+            "No Roblox Player installation found under %LOCALAPPDATA%\\Roblox\\Versions.".into(),
+        ));
     };
 
-    let desired = build_desired_targets(versions_root, install, asset_store, originals, saved)?;
     let empty_files = BTreeMap::new();
     let previous_owned = previous_saved
         .applied_versions
@@ -564,7 +959,15 @@ pub fn synchronize_customization(
         .map(|v| &v.files)
         .unwrap_or(&empty_files);
 
-    // ---- Phase 1: Path verification, conflict detection, and mandatory backups ----
+    let desired = build_desired_targets(
+        versions_root,
+        install,
+        asset_store,
+        originals,
+        previous_owned,
+        &next_saved,
+    )?;
+
     let mut external_conflicts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut missing_conflicts: Vec<String> = Vec::new();
     for (rel, ownership) in previous_owned {
@@ -588,7 +991,7 @@ pub fn synchronize_customization(
     all_conflicted_paths.sort();
     all_conflicted_paths.dedup();
 
-    if saved.sync_enabled && !saved.slots.is_empty() && !all_conflicted_paths.is_empty() {
+    if !all_conflicted_paths.is_empty() {
         match policy {
             CustomizationConflictPolicy::RequireClean => {
                 return Err(CustomizationSyncError::ExternalModification {
@@ -612,24 +1015,82 @@ pub fn synchronize_customization(
         }
     }
 
-    // Verify all desired target paths and capture originals BEFORE writing anything to Roblox.
+    // Verify or capture originals BEFORE modifying any Roblox file.
+    // Never replace missing or corrupted originals with already-customized assets.
     let mut captured_originals = BTreeMap::new();
     for rel in desired.keys() {
         let target = verified_content_target(versions_root, ver_dir, rel)?;
-        let entry = originals
-            .ensure_captured(active_ver, rel, &target)
-            .map_err(CustomizationSyncError::BackupFailed)?;
-        captured_originals.insert(rel.clone(), entry);
+        if let Some(prev_own) = previous_owned.get(rel) {
+            if prev_own.existed_originally {
+                let expected_sha = prev_own.original_sha256.as_deref().ok_or_else(|| {
+                    CustomizationSyncError::BackupFailed(format!(
+                        "Missing original SHA-256 for '{rel}' in {active_ver}."
+                    ))
+                })?;
+                let _ = originals
+                    .read_original(active_ver, rel, expected_sha)
+                    .map_err(CustomizationSyncError::BackupFailed)?;
+                captured_originals.insert(
+                    rel.clone(),
+                    OriginalFileEntry {
+                        existed: true,
+                        sha256: Some(expected_sha.to_string()),
+                        backup_rel_path: Some(rel.clone()),
+                    },
+                );
+            } else {
+                captured_originals.insert(
+                    rel.clone(),
+                    OriginalFileEntry {
+                        existed: false,
+                        sha256: None,
+                        backup_rel_path: None,
+                    },
+                );
+            }
+        } else {
+            let entry = originals
+                .ensure_captured(active_ver, rel, &target)
+                .map_err(CustomizationSyncError::BackupFailed)?;
+            captured_originals.insert(rel.clone(), entry);
+        }
     }
 
-    // Pre-verify original backups for any previously-owned files that will be restored.
-    let mut restore_plan: Vec<(String, Option<Vec<u8>>)> = Vec::new();
-    for (rel, ownership) in previous_owned {
-        if desired.contains_key(rel) {
-            continue;
+    let mut active_ops = Vec::new();
+    let mut next_owned = BTreeMap::new();
+
+    for (rel, target_data) in &desired {
+        let dest = verified_content_target(versions_root, ver_dir, rel)?;
+        let desired_sha = sha256_hex(&target_data.bytes);
+        let needs_write = if dest.is_file() {
+            std::fs::read(&dest)
+                .ok()
+                .is_none_or(|cur| sha256_hex(&cur) != desired_sha)
+        } else {
+            true
+        };
+        if needs_write {
+            active_ops.push(PlannedFileOp::Write {
+                rel_path: rel.clone(),
+                bytes: target_data.bytes.clone(),
+                sha256: desired_sha.clone(),
+            });
         }
-        // Preserve externally modified files when disabling or removing an override.
-        if external_conflicts.contains_key(rel) {
+        let orig = captured_originals.get(rel);
+        next_owned.insert(
+            rel.clone(),
+            AppliedFileOwnership {
+                slot_id: target_data.slot_id.clone(),
+                applied_sha256: desired_sha,
+                existed_originally: orig.is_some_and(|o| o.existed),
+                original_sha256: orig.and_then(|o| o.sha256.clone()),
+                backup_rel_path: orig.and_then(|o| o.backup_rel_path.clone()),
+            },
+        );
+    }
+
+    for (rel, ownership) in previous_owned {
+        if desired.contains_key(rel) || external_conflicts.contains_key(rel) {
             continue;
         }
         let target = verified_content_target(versions_root, ver_dir, rel)?;
@@ -645,91 +1106,249 @@ pub fn synchronize_customization(
             let orig_bytes = originals
                 .read_original(active_ver, rel, expected_sha)
                 .map_err(CustomizationSyncError::BackupFailed)?;
-            restore_plan.push((rel.clone(), Some(orig_bytes)));
+            if ownership.applied_sha256 != expected_sha {
+                active_ops.push(PlannedFileOp::Write {
+                    rel_path: rel.clone(),
+                    bytes: orig_bytes,
+                    sha256: expected_sha.to_string(),
+                });
+            }
         } else {
-            restore_plan.push((rel.clone(), None));
+            active_ops.push(PlannedFileOp::Delete {
+                rel_path: rel.clone(),
+            });
         }
     }
 
-    // ---- Phase 2: Atomic disk writes and restorations (rollback on any failure) ----
-    let phase2_result =
-        (|| -> Result<BTreeMap<String, AppliedFileOwnership>, CustomizationSyncError> {
-            let mut next_owned = BTreeMap::new();
+    if !active_ops.is_empty() {
+        ops_by_version.insert(active_ver.clone(), active_ops);
+    }
 
-            for (rel, target_data) in &desired {
-                let dest = verified_content_target(versions_root, ver_dir, rel)?;
-                let needs_write = if dest.is_file() {
-                    std::fs::read(&dest)
-                        .ok()
-                        .is_none_or(|cur| sha256_hex(&cur) != sha256_hex(&target_data.bytes))
-                } else {
-                    true
-                };
-                if needs_write {
-                    write_target_file_atomic(&dest, &target_data.bytes)?;
-                }
-
-                let orig = captured_originals.get(rel);
-                next_owned.insert(
-                    rel.clone(),
-                    AppliedFileOwnership {
-                        slot_id: target_data.slot_id.clone(),
-                        applied_sha256: sha256_hex(&target_data.bytes),
-                        existed_originally: orig.is_some_and(|o| o.existed),
-                        original_sha256: orig.and_then(|o| o.sha256.clone()),
-                        backup_rel_path: orig.and_then(|o| o.backup_rel_path.clone()),
-                    },
-                );
+    if root_valid && !installed_set.is_empty() {
+        next_saved.applied_versions.retain(|ver, _| {
+            if ver == active_ver || installed_set.contains(ver.as_str()) {
+                return true;
             }
+            !matches!(
+                std::fs::symlink_metadata(versions_root.join(ver)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            )
+        });
+    }
 
-            for (rel, restore_bytes) in &restore_plan {
-                let dest = verified_content_target(versions_root, ver_dir, rel)?;
-                match restore_bytes {
-                    Some(bytes) => write_target_file_atomic(&dest, bytes)?,
-                    None => {
-                        if dest.is_file() {
-                            std::fs::remove_file(&dest).map_err(|e| {
-                                CustomizationSyncError::Io(format!(
-                                    "Unable to remove RoLauncher-created asset '{rel}': {e}"
-                                ))
-                            })?;
-                        }
+    let now = Utc::now();
+    if !next_owned.is_empty() {
+        next_saved.applied_versions.insert(
+            active_ver.clone(),
+            AppliedVersionState {
+                applied_at: now,
+                files: next_owned,
+                applied_revision: Some(next_saved.revision),
+            },
+        );
+        next_saved.last_applied_version = Some(active_ver.clone());
+        next_saved.last_applied_at = Some(now);
+    } else {
+        next_saved.applied_versions.remove(active_ver);
+        if next_saved.last_applied_version.as_deref() == Some(active_ver.as_str()) {
+            next_saved.last_applied_version = None;
+            next_saved.last_applied_at = None;
+        }
+    }
+
+    let target_state_sha256 = saved_state_fingerprint(&next_saved);
+    Ok(PreparedSyncPlan {
+        versions_root: versions_root.to_path_buf(),
+        ops_by_version,
+        next_saved,
+        target_state_sha256,
+    })
+}
+
+fn apply_planned_ops(
+    versions_root: &Path,
+    ops_by_version: &BTreeMap<String, Vec<PlannedFileOp>>,
+) -> Result<(), CustomizationSyncError> {
+    for (ver, ops) in ops_by_version {
+        let ver_dir = versions_root.join(ver);
+        for op in ops {
+            let dest = verified_content_target(versions_root, &ver_dir, op.rel_path())?;
+            match op {
+                PlannedFileOp::Write { bytes, .. } => write_target_file_atomic(&dest, bytes)?,
+                PlannedFileOp::Delete { rel_path } => {
+                    if dest.is_file() {
+                        std::fs::remove_file(&dest).map_err(|e| {
+                            CustomizationSyncError::Io(format!(
+                                "Unable to remove RoLauncher-created asset '{rel_path}': {e}"
+                            ))
+                        })?;
                     }
                 }
             }
-
-            Ok(next_owned)
-        })();
-
-    let next_owned = match phase2_result {
-        Ok(owned) => owned,
-        Err(err) => {
-            if let Some(rb) = rollback {
-                let _ = rb.restore();
-            }
-            return Err(err);
         }
-    };
+    }
+    Ok(())
+}
 
-    if saved.sync_enabled && !next_owned.is_empty() {
-        saved.applied_versions.insert(
-            active_ver.clone(),
-            AppliedVersionState {
-                applied_at: Utc::now(),
-                files: next_owned,
-            },
-        );
-        saved.last_applied_version = Some(active_ver.clone());
-        saved.last_applied_at = Some(Utc::now());
-    } else {
-        saved.applied_versions.remove(active_ver);
-        if saved.last_applied_version.as_deref() == Some(active_ver.as_str()) {
-            saved.last_applied_version = None;
-            saved.last_applied_at = None;
+/// Phase 2 (durable): persists `PendingSyncMarker` transaction journal and pre-op snapshots
+/// before modifying any Roblox files, then executes planned writes/deletions.
+pub fn execute_sync_plan_durable(
+    plan: &PreparedSyncPlan,
+    previous_saved: &SavedCustomization,
+    pending: &PendingSyncMarker,
+    operation: &str,
+    previous_revision: u64,
+    target_revision: Option<u64>,
+) -> Result<bool, CustomizationSyncError> {
+    if plan.ops_by_version.is_empty() {
+        return Ok(false);
+    }
+
+    let mut journal_versions = Vec::with_capacity(plan.ops_by_version.len());
+    for (ver, ops) in &plan.ops_by_version {
+        let ver_dir = plan.versions_root.join(ver);
+        let mut files = Vec::with_capacity(ops.len());
+        for op in ops {
+            let target = verified_content_target(&plan.versions_root, &ver_dir, op.rel_path())?;
+            let pre_bytes = if target.is_file() {
+                Some(std::fs::read(&target).map_err(|e| {
+                    CustomizationSyncError::Io(format!(
+                        "Unable to snapshot '{}' before sync: {e}",
+                        op.rel_path()
+                    ))
+                })?)
+            } else {
+                None
+            };
+            files.push((op.rel_path().to_string(), pre_bytes, op.target_sha256()));
+        }
+        journal_versions.push((ver.clone(), files));
+    }
+
+    pending
+        .begin_transaction(
+            operation,
+            &plan.versions_root,
+            previous_revision,
+            target_revision,
+            plan.target_state_sha256.clone(),
+            journal_versions,
+        )
+        .map_err(CustomizationSyncError::Io)?;
+
+    if let Err(err) = apply_planned_ops(&plan.versions_root, &plan.ops_by_version) {
+        return match recover_pending_sync(pending, previous_saved) {
+            Ok(_) => Err(err),
+            Err(rb_err) => Err(CustomizationSyncError::Io(format!(
+                "{err}; rollback failed and recovery state was retained: {rb_err}"
+            ))),
+        };
+    }
+
+    Ok(true)
+}
+
+/// Synchronizes cosmetic asset overrides atomically and safely across Roblox versions.
+///
+/// Guarantees:
+/// - Phase 1 verifies all paths, detects external edits, creates required backups, and captures
+///   original Roblox assets BEFORE any Roblox file is modified.
+/// - Phase 2 writes/restores atomically; if any write fails, `rollback` restores pre-op state.
+/// - Ownership is strictly scoped per `version-*` directory.
+#[allow(clippy::too_many_arguments)]
+pub fn synchronize_customization(
+    versions_root: &Path,
+    install: &RobloxInstallationReport,
+    asset_store: &AssetStore,
+    originals: &OriginalsStore,
+    backups: &CustomizationBackupStore,
+    previous_saved: &SavedCustomization,
+    saved: &mut SavedCustomization,
+    policy: CustomizationConflictPolicy,
+    rollback: Option<&CustomizationRollback>,
+) -> Result<(), CustomizationSyncError> {
+    let plan = prepare_sync_plan(
+        versions_root,
+        install,
+        asset_store,
+        originals,
+        backups,
+        previous_saved,
+        saved,
+        policy,
+    )?;
+
+    let mut multi_rollbacks = Vec::new();
+    if rollback.is_none() || plan.ops_by_version.len() > 1 {
+        for (ver, ops) in &plan.ops_by_version {
+            let ver_install = RobloxInstallationReport {
+                installed_versions: vec![ver.clone()],
+                active_version: Some(ver.clone()),
+                selection_reason: install.selection_reason,
+                active_version_dir: Some(versions_root.join(ver)),
+                client_settings_relative_path: None,
+                client_settings_exists: false,
+            };
+            let paths: BTreeSet<String> = ops.iter().map(|o| o.rel_path().to_string()).collect();
+            if let Some(rb) =
+                CustomizationRollback::capture_for_paths(versions_root, &ver_install, &paths)?
+            {
+                multi_rollbacks.push(rb);
+            }
         }
     }
 
+    if let Err(err) = apply_planned_ops(&plan.versions_root, &plan.ops_by_version) {
+        if let Some(rb) = rollback {
+            let _ = rb.restore();
+        }
+        for rb in &multi_rollbacks {
+            let _ = rb.restore();
+        }
+        return Err(err);
+    }
+
+    *saved = plan.next_saved;
     Ok(())
+}
+
+/// Returns `true` when `state` in `applied_versions` no longer matches `saved` configuration.
+pub fn is_version_state_stale(state: &AppliedVersionState, saved: &SavedCustomization) -> bool {
+    if state
+        .applied_revision
+        .is_some_and(|applied_rev| applied_rev != saved.revision)
+    {
+        return true;
+    }
+    let applied_slots: BTreeSet<&str> = state.files.values().map(|f| f.slot_id.as_str()).collect();
+    let desired_slots: BTreeSet<&str> = saved.slots.keys().map(String::as_str).collect();
+    if applied_slots != desired_slots {
+        return true;
+    }
+    for (slot_id, record) in &saved.slots {
+        if slot_id == "font_custom" {
+            let expected_rel = if record.extension.eq_ignore_ascii_case("otf") {
+                "content/fonts/CustomFont.otf"
+            } else {
+                "content/fonts/CustomFont.ttf"
+            };
+            if state
+                .files
+                .get(expected_rel)
+                .is_none_or(|f| f.applied_sha256 != record.sha256)
+            {
+                return true;
+            }
+        } else if let Some(def) = lookup_slot(slot_id)
+            && state
+                .files
+                .get(def.roblox_relative_path)
+                .is_none_or(|f| f.applied_sha256 != record.sha256)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Inspects current customization synchronization status without modifying disk state.
@@ -743,7 +1362,69 @@ pub fn inspect_customization_status(
     let shared_scope_notice =
         "Cosmetic assets apply globally to the active Roblox Player installation and are shared across all accounts and instances. Running clients are not closed automatically."
             .to_string();
-    let pending_interrupted = pending_marker.exists();
+
+    if pending_marker.exists() {
+        let (unresolved_versions, recovery_error) = match pending_marker.read_journal() {
+            Ok(Some(journal)) => (
+                journal
+                    .versions
+                    .iter()
+                    .map(|v| v.version.clone())
+                    .collect::<Vec<_>>(),
+                journal.last_recovery_error,
+            ),
+            Ok(None) => (Vec::new(), None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
+        let message = if let Some(err) = &recovery_error {
+            format!("Previous customization sync was interrupted and could not recover: {err}")
+        } else {
+            "A previous customization sync did not finish cleanly. Restart or Save & apply / Reset to defaults to reconcile."
+                .to_string()
+        };
+        return CustomizationSyncStatus {
+            kind: CustomizationSyncStatusKind::InterruptedOperation,
+            message,
+            running_roblox_count,
+            shared_scope_notice,
+            restart_required: false,
+            conflicted_files: Vec::new(),
+            owned_file_count: install
+                .active_version
+                .as_deref()
+                .and_then(|v| saved.applied_versions.get(v))
+                .map_or(0, |v| v.files.len()),
+            pending_interrupted: true,
+            unresolved_versions,
+            recovery_error,
+        };
+    }
+
+    if (!saved.sync_enabled || saved.slots.is_empty()) && !saved.applied_versions.is_empty() {
+        let unresolved_versions: Vec<String> = saved.applied_versions.keys().cloned().collect();
+        let owned_file_count = install
+            .active_version
+            .as_deref()
+            .and_then(|v| saved.applied_versions.get(v))
+            .map(|v| v.files.len())
+            .unwrap_or_else(|| saved.applied_versions.values().map(|v| v.files.len()).sum());
+        return CustomizationSyncStatus {
+            kind: CustomizationSyncStatusKind::CleanupPending,
+            message: format!(
+                "Restoration pending for {} installation(s) ({}). Ensure Roblox installations are available and Reset or Save & apply to finish cleanup.",
+                unresolved_versions.len(),
+                unresolved_versions.join(", ")
+            ),
+            running_roblox_count,
+            shared_scope_notice,
+            restart_required: false,
+            conflicted_files: Vec::new(),
+            owned_file_count,
+            pending_interrupted: false,
+            unresolved_versions,
+            recovery_error: None,
+        };
+    }
 
     let Some(active_ver) = install.active_version.as_deref() else {
         return CustomizationSyncStatus {
@@ -755,26 +1436,11 @@ pub fn inspect_customization_status(
             restart_required: false,
             conflicted_files: Vec::new(),
             owned_file_count: 0,
-            pending_interrupted,
+            pending_interrupted: false,
+            unresolved_versions: Vec::new(),
+            recovery_error: None,
         };
     };
-
-    if pending_interrupted {
-        return CustomizationSyncStatus {
-            kind: CustomizationSyncStatusKind::InterruptedOperation,
-            message: "A previous customization sync did not finish cleanly. Save & apply or Reset to defaults to reconcile."
-                .to_string(),
-            running_roblox_count,
-            shared_scope_notice,
-            restart_required: false,
-            conflicted_files: Vec::new(),
-            owned_file_count: saved
-                .applied_versions
-                .get(active_ver)
-                .map_or(0, |v| v.files.len()),
-            pending_interrupted: true,
-        };
-    }
 
     let ver_state = saved.applied_versions.get(active_ver);
     let owned_file_count = ver_state.map_or(0, |v| v.files.len());
@@ -790,6 +1456,8 @@ pub fn inspect_customization_status(
             conflicted_files: Vec::new(),
             owned_file_count,
             pending_interrupted: false,
+            unresolved_versions: Vec::new(),
+            recovery_error: None,
         };
     }
 
@@ -823,6 +1491,8 @@ pub fn inspect_customization_status(
                 conflicted_files: conflicts,
                 owned_file_count,
                 pending_interrupted: false,
+                unresolved_versions: Vec::new(),
+                recovery_error: None,
             };
         }
     }
@@ -837,21 +1507,25 @@ pub fn inspect_customization_status(
             conflicted_files: Vec::new(),
             owned_file_count,
             pending_interrupted: false,
+            unresolved_versions: Vec::new(),
+            recovery_error: None,
         };
     }
 
-    if ver_state.is_none() {
+    if ver_state.is_none_or(|state| is_version_state_stale(state, saved)) {
         return CustomizationSyncStatus {
             kind: CustomizationSyncStatusKind::VersionUpdateDetected,
             message: format!(
-                "Active Roblox version {active_ver} does not have your saved customization yet. Save & apply or launch to sync."
+                "Active Roblox version {active_ver} does not have your current saved customization yet. Save & apply or launch to sync."
             ),
             running_roblox_count,
             shared_scope_notice,
             restart_required: running_roblox_count > 0,
             conflicted_files: Vec::new(),
-            owned_file_count: 0,
+            owned_file_count,
             pending_interrupted: false,
+            unresolved_versions: Vec::new(),
+            recovery_error: None,
         };
     }
 
@@ -867,6 +1541,8 @@ pub fn inspect_customization_status(
             conflicted_files: Vec::new(),
             owned_file_count,
             pending_interrupted: false,
+            unresolved_versions: Vec::new(),
+            recovery_error: None,
         }
     } else {
         CustomizationSyncStatus {
@@ -878,6 +1554,8 @@ pub fn inspect_customization_status(
             conflicted_files: Vec::new(),
             owned_file_count,
             pending_interrupted: false,
+            unresolved_versions: Vec::new(),
+            recovery_error: None,
         }
     }
 }

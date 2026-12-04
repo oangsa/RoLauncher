@@ -686,22 +686,87 @@ fn customization_sync_never_modifies_client_app_settings_json() {
 fn pending_sync_marker_and_store_backup_validation_work_cleanly() {
     let data_dir = temp_dir("cust-pending-data");
     let versions_root = temp_dir("cust-pending-ver");
-    let _ver_a = setup_roblox_version(&versions_root, "version-a");
+    let ver_a = setup_roblox_version(&versions_root, "version-a");
     let install = discover_installations_in(&versions_root, Some("version-a"));
     let pending = PendingSyncMarker::new(&data_dir);
+
+    let arrow_path = ver_a.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+    let orig_arrow = std::fs::read(&arrow_path).unwrap();
+    let custom_arrow = make_png_bytes(32, 32, [44, 55, 66, 255]);
+    let custom_font_path = ver_a.join("content/fonts/CustomFont.ttf");
+    let custom_font = make_sfnt_font("Custom", false, false);
+
+    let mut target_saved = SavedCustomization {
+        sync_enabled: true,
+        revision: 1,
+        ..Default::default()
+    };
+    let target_fp = saved_state_fingerprint(&target_saved);
+    pending
+        .begin_transaction(
+            "save",
+            &versions_root,
+            0,
+            Some(1),
+            target_fp,
+            vec![(
+                "version-a".into(),
+                vec![
+                    (
+                        "content/textures/Cursors/KeyboardMouse/ArrowCursor.png".into(),
+                        Some(orig_arrow.clone()),
+                        Some(crate::fastflags::sha256_hex(&custom_arrow)),
+                    ),
+                    (
+                        "content/fonts/CustomFont.ttf".into(),
+                        None,
+                        Some(crate::fastflags::sha256_hex(&custom_font)),
+                    ),
+                ],
+            )],
+        )
+        .unwrap();
+    // Simulate partial disk writes before DB persistence.
+    std::fs::write(&arrow_path, &custom_arrow).unwrap();
+    std::fs::write(&custom_font_path, &custom_font).unwrap();
 
     let saved = SavedCustomization {
         sync_enabled: true,
         ..Default::default()
     };
-    pending.mark("version-a").unwrap();
     let status = inspect_customization_status(&versions_root, &install, &saved, &pending, 0);
     assert_eq!(
         status.kind,
         CustomizationSyncStatusKind::InterruptedOperation
     );
     assert!(status.pending_interrupted);
-    pending.clear();
+
+    // Refusing to start a new transaction while an unresolved pending transaction exists.
+    assert!(
+        pending
+            .begin_transaction(
+                "save",
+                &versions_root,
+                0,
+                Some(1),
+                saved_state_fingerprint(&saved),
+                Vec::new(),
+            )
+            .is_err()
+    );
+
+    // Recovery restores existing file and deletes newly created file.
+    let outcome = recover_pending_sync(&pending, &saved).unwrap();
+    assert_eq!(
+        outcome,
+        PendingRecoveryOutcome::RolledBack {
+            restored_files: 1,
+            removed_files: 1,
+            preserved_external: Vec::new(),
+        }
+    );
+    assert_eq!(std::fs::read(&arrow_path).unwrap(), orig_arrow);
+    assert!(!custom_font_path.exists());
     assert!(!pending.exists());
 
     // Store::read_backup validates customization and clears applied_versions.
@@ -717,6 +782,195 @@ fn pending_sync_marker_and_store_backup_validation_work_cleanly() {
     let restored = store.read_backup(&backup_name).unwrap();
     assert!(restored.customization.applied_versions.is_empty());
 
+    target_saved.slots.clear();
+    std::fs::remove_dir_all(data_dir).unwrap();
+    std::fs::remove_dir_all(versions_root).unwrap();
+}
+
+#[test]
+fn verify_record_for_slot_rejects_cross_slot_substitution_and_inconsistent_metadata() {
+    let data_dir = temp_dir("cust-slot-verify");
+    let asset_store = AssetStore::new(&data_dir);
+
+    let png = validate_asset_bytes(
+        "cursor_arrow",
+        "arrow.png",
+        "png",
+        &make_png_bytes(32, 32, [10, 20, 30, 255]),
+    )
+    .unwrap();
+    let png_rec = asset_store.store_validated(&png).unwrap();
+
+    // Cross-slot substitution: PNG stored for cursor_arrow submitted to sound_jump / sound_death / font_custom / emoji_font
+    for wrong_slot in ["sound_jump", "sound_death", "font_custom", "emoji_font"] {
+        let mut forged = png_rec.clone();
+        forged.slot_id = wrong_slot.into();
+        assert!(
+            asset_store
+                .verify_record_for_slot(wrong_slot, &forged)
+                .is_err(),
+            "expected rejection for {wrong_slot}"
+        );
+        assert!(
+            asset_store.read_verified(&forged).is_err(),
+            "read_verified must reject {wrong_slot}"
+        );
+    }
+
+    // OTF font cannot be substituted into TTF-only emoji_font
+    let otf = validate_asset_bytes(
+        "font_custom",
+        "Font.otf",
+        "otf",
+        &make_sfnt_font("Font OTF", true, false),
+    )
+    .unwrap();
+    let otf_rec = asset_store.store_validated(&otf).unwrap();
+    let mut otf_as_emoji = otf_rec.clone();
+    otf_as_emoji.slot_id = "emoji_font".into();
+    assert!(
+        asset_store
+            .verify_record_for_slot("emoji_font", &otf_as_emoji)
+            .is_err()
+    );
+
+    // Inconsistent metadata: forged extension, storage_file, size_bytes, and preview
+    let mut bad_ext = png_rec.clone();
+    bad_ext.extension = "ico".into();
+    assert!(
+        asset_store
+            .verify_record_for_slot("cursor_arrow", &bad_ext)
+            .is_err()
+    );
+
+    let mut bad_storage = png_rec.clone();
+    bad_storage.storage_file = format!("{}.png", "0".repeat(64));
+    assert!(
+        asset_store
+            .verify_record_for_slot("cursor_arrow", &bad_storage)
+            .is_err()
+    );
+
+    let mut bad_size = png_rec.clone();
+    bad_size.size_bytes += 1;
+    assert!(
+        asset_store
+            .verify_record_for_slot("cursor_arrow", &bad_size)
+            .is_err()
+    );
+
+    let mut bad_preview = png_rec.clone();
+    bad_preview.preview = AssetPreviewMeta::Image {
+        width: 64,
+        height: 64,
+        source_format: "PNG".into(),
+    };
+    assert!(
+        asset_store
+            .verify_record_for_slot("cursor_arrow", &bad_preview)
+            .is_err()
+    );
+
+    // Canonicalization recomputes server warnings & sanitizes display_name
+    let mono_emoji = validate_asset_bytes(
+        "emoji_font",
+        "../Mono\nEmoji.ttf",
+        "ttf",
+        &make_sfnt_font("MonoEmoji", false, false),
+    )
+    .unwrap();
+    let mut emoji_rec = asset_store.store_validated(&mono_emoji).unwrap();
+    emoji_rec.warnings.clear();
+    let (_, canonical_emoji) = asset_store
+        .verify_record_for_slot("emoji_font", &emoji_rec)
+        .unwrap();
+    assert!(!canonical_emoji.warnings.is_empty());
+    assert!(!canonical_emoji.display_name.contains('\n'));
+
+    // validate_saved_customization rejects non-canonical extension / storage_file / preview on DB restore
+    let mut bad_db_saved = SavedCustomization {
+        sync_enabled: true,
+        slots: BTreeMap::from([("sound_jump".into(), png_rec)]),
+        ..Default::default()
+    };
+    assert!(validate_saved_customization(&mut bad_db_saved).is_err());
+
+    std::fs::remove_dir_all(data_dir).unwrap();
+}
+
+#[test]
+fn originals_store_never_overwrites_missing_or_corrupted_originals() {
+    let data_dir = temp_dir("cust-orig-guard");
+    let versions_root = temp_dir("cust-orig-ver");
+    let ver_a = setup_roblox_version(&versions_root, "version-a");
+    let arrow_a = ver_a.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+    let orig_bytes = std::fs::read(&arrow_a).unwrap();
+
+    let originals = OriginalsStore::new(&data_dir);
+    let entry = originals
+        .ensure_captured(
+            "version-a",
+            "content/textures/Cursors/KeyboardMouse/ArrowCursor.png",
+            &arrow_a,
+        )
+        .unwrap();
+    assert!(entry.existed);
+
+    // Overwrite Roblox file with customized bytes, then corrupt original backup.
+    let custom_bytes = make_png_bytes(32, 32, [200, 10, 10, 255]);
+    std::fs::write(&arrow_a, &custom_bytes).unwrap();
+    let backup_file = data_dir
+        .join("customization")
+        .join("originals")
+        .join("version-a")
+        .join("files")
+        .join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+    std::fs::write(&backup_file, b"corrupted-backup").unwrap();
+
+    // ensure_captured must fail and NOT replace corrupted backup with custom_bytes.
+    assert!(
+        originals
+            .ensure_captured(
+                "version-a",
+                "content/textures/Cursors/KeyboardMouse/ArrowCursor.png",
+                &arrow_a,
+            )
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&backup_file).unwrap(), b"corrupted-backup");
+
+    // Removing backup file also fails and never re-captures custom_bytes.
+    std::fs::remove_file(&backup_file).unwrap();
+    assert!(
+        originals
+            .ensure_captured(
+                "version-a",
+                "content/textures/Cursors/KeyboardMouse/ArrowCursor.png",
+                &arrow_a,
+            )
+            .is_err()
+    );
+    assert!(!backup_file.exists());
+
+    // Corrupting manifest.json also fails and never resets manifest.
+    let manifest_path = data_dir
+        .join("customization")
+        .join("originals")
+        .join("version-a")
+        .join("manifest.json");
+    std::fs::write(&manifest_path, b"{not-valid-json").unwrap();
+    assert!(
+        originals
+            .ensure_captured(
+                "version-a",
+                "content/textures/Cursors/KeyboardMouse/ArrowCursor.png",
+                &arrow_a,
+            )
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), b"{not-valid-json");
+
+    let _ = orig_bytes;
     std::fs::remove_dir_all(data_dir).unwrap();
     std::fs::remove_dir_all(versions_root).unwrap();
 }

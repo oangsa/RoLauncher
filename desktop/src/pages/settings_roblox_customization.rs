@@ -50,6 +50,12 @@ pub fn render(
                 theme.warning_bg,
                 theme.warning_border,
             ),
+            Some("cleanup_pending") => (
+                "Cleanup pending",
+                theme.warning,
+                theme.warning_bg,
+                theme.warning_border,
+            ),
             Some("external_modification" | "interrupted_operation") => (
                 "Needs attention",
                 theme.danger,
@@ -88,6 +94,7 @@ pub fn render(
     let running_count = sync_status.map(|s| s.running_roblox_count).unwrap_or(0);
     let is_external_conflict = sync_status.is_some_and(|s| s.kind == "external_modification");
     let is_interrupted = sync_status.is_some_and(|s| s.kind == "interrupted_operation");
+    let is_cleanup_pending = sync_status.is_some_and(|s| s.kind == "cleanup_pending");
 
     let save_label = if app.customization.draft_sync_enabled {
         "Save & apply"
@@ -168,10 +175,25 @@ pub fn render(
     }
 
     if is_interrupted {
+        let interrupted_text = sync_status
+            .and_then(|s| s.recovery_error.as_deref())
+            .unwrap_or(&status_message);
         status_card = status_card.child(banner(
             "cust-interrupted-banner",
             BannerTone::Warning,
-            "A previous customization write was interrupted. Save & apply or Reset to defaults to reconcile cleanly.",
+            interrupted_text.to_string(),
+            None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    if is_cleanup_pending {
+        status_card = status_card.child(banner(
+            "cust-cleanup-pending-banner",
+            BannerTone::Warning,
+            status_message.clone(),
             None,
             None,
             &theme,

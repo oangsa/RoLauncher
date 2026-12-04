@@ -93,6 +93,10 @@ pub struct CustomizationSyncStatus {
     pub owned_file_count: usize,
     #[serde(default)]
     pub pending_interrupted: bool,
+    #[serde(default)]
+    pub unresolved_versions: Vec<String>,
+    #[serde(default)]
+    pub recovery_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,11 +4,12 @@ use super::Engine;
 use super::fastflags::RobloxInstallationView;
 use crate::customization::{
     AssetStore, CustomizationBackupStore, CustomizationBackupSummary, CustomizationConflictPolicy,
-    CustomizationRollback, CustomizationSyncStatus, FontMappingConfig, InstalledFontFamily,
-    ManagedAssetRecord, OriginalsStore, PendingSyncMarker, SavedCustomization, SlotCatalogView,
-    catalog_views, collect_candidate_paths, discover_installed_font_families, export_overlay_zip,
+    CustomizationSyncStatus, FontMappingConfig, InstalledFontFamily, ManagedAssetRecord,
+    OriginalsStore, PendingRecoveryOutcome, PendingSyncMarker, SavedCustomization, SlotCatalogView,
+    catalog_views, discover_installed_font_families, execute_sync_plan_durable, export_overlay_zip,
     export_rolauncher_package, import_rolauncher_package, inspect_customization_status,
-    read_default_cursor_preview, synchronize_customization, validate_asset_file,
+    is_valid_family_stem, is_version_state_stale, prepare_sync_plan, read_default_cursor_preview,
+    recover_pending_sync, validate_asset_file,
 };
 use crate::fastflags::RobloxInstallationReport;
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,13 @@ impl Engine {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub fn abort_before_customization_db_commit_for_test(&self) {
+        self.0
+            .abort_before_customization_db_commit
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn customization_stores(
         &self,
     ) -> (
@@ -109,26 +117,153 @@ impl Engine {
         (assets, originals, backups, pending)
     }
 
-    fn commit_customization_or_rollback(
+    fn validate_and_canonicalize_request_slots(
+        assets: &AssetStore,
+        slots: &BTreeMap<String, ManagedAssetRecord>,
+        font_mapping: &FontMappingConfig,
+    ) -> Result<BTreeMap<String, ManagedAssetRecord>, String> {
+        for fam in &font_mapping.selected_families {
+            if !is_valid_family_stem(fam) {
+                return Err(format!("Invalid font family name '{fam}'."));
+            }
+        }
+        let mut canonical_slots = BTreeMap::new();
+        for (slot_id, record) in slots {
+            let (_bytes, canonical) = assets.verify_record_for_slot(slot_id, record)?;
+            canonical_slots.insert(slot_id.clone(), canonical);
+        }
+        Ok(canonical_slots)
+    }
+
+    fn recover_pending_customization(&self) -> Result<PendingRecoveryOutcome, String> {
+        let (_, _, _, pending) = self.customization_stores();
+        let current = self.0.state.lock().unwrap().database.customization.clone();
+        let outcome = recover_pending_sync(&pending, &current);
+        match &outcome {
+            Ok(PendingRecoveryOutcome::AlreadyCommitted) => {
+                self.0.journal.record(
+                    "customization_interrupted_finalized",
+                    serde_json::json!({ "revision": current.revision }),
+                );
+            }
+            Ok(PendingRecoveryOutcome::RolledBack {
+                restored_files,
+                removed_files,
+                preserved_external,
+            }) => {
+                self.0.journal.record(
+                    "customization_interrupted_recovered",
+                    serde_json::json!({
+                        "restored_files": restored_files,
+                        "removed_files": removed_files,
+                        "preserved_external": preserved_external,
+                    }),
+                );
+            }
+            Ok(PendingRecoveryOutcome::None) => {}
+            Err(err) => {
+                self.0.journal.record(
+                    "customization_recovery_failed",
+                    serde_json::json!({ "error": err }),
+                );
+            }
+        }
+        outcome
+    }
+
+    pub(super) fn recover_pending_customization_on_startup(&self) {
+        let _guard = self.0.customization_sync_lock.lock().unwrap();
+        let _ = self.recover_pending_customization();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_and_commit_customization_sync(
         &self,
-        rollback: Option<&CustomizationRollback>,
-        edit: impl FnOnce(&mut super::State) -> Result<(), String>,
-    ) -> Result<(), String> {
-        match self.transaction(edit) {
-            Ok(()) => Ok(()),
+        operation: &str,
+        root_opt: Option<&Path>,
+        install: &RobloxInstallationReport,
+        current_saved: &SavedCustomization,
+        mut next_saved: SavedCustomization,
+        policy: CustomizationConflictPolicy,
+        expected_revision: Option<u64>,
+        target_revision: Option<u64>,
+    ) -> Result<SavedCustomization, String> {
+        self.recover_pending_customization()?;
+        let (assets, originals, backups, pending) = self.customization_stores();
+
+        let has_pending = if let Some(root) = root_opt {
+            let plan = prepare_sync_plan(
+                root,
+                install,
+                &assets,
+                &originals,
+                &backups,
+                current_saved,
+                &next_saved,
+                policy,
+            )
+            .map_err(|e| e.to_string())?;
+            next_saved = plan.next_saved.clone();
+            execute_sync_plan_durable(
+                &plan,
+                current_saved,
+                &pending,
+                operation,
+                current_saved.revision,
+                target_revision,
+            )
+            .map_err(|e| e.to_string())?
+        } else if next_saved.sync_enabled && !next_saved.slots.is_empty() {
+            return Err(
+                "No Roblox Player installation found under %LOCALAPPDATA%\\Roblox\\Versions."
+                    .to_string(),
+            );
+        } else {
+            next_saved.applied_versions = current_saved.applied_versions.clone();
+            false
+        };
+
+        #[cfg(test)]
+        if self
+            .0
+            .abort_before_customization_db_commit
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("Simulated crash before database persistence".into());
+        }
+
+        let commit_res = self.transaction(|s| {
+            if let Some(expected) = expected_revision
+                && expected != s.database.customization.revision
+            {
+                return Err(
+                    "Customization settings changed elsewhere; refresh before saving.".to_string(),
+                );
+            }
+            s.database.customization = next_saved.clone();
+            Ok(())
+        });
+
+        match commit_res {
+            Ok(()) => {
+                if has_pending {
+                    pending.clear();
+                }
+                Ok(next_saved)
+            }
             Err(persist_err) => {
-                if let Some(snapshot) = rollback
-                    && let Err(rollback_err) = snapshot.restore()
+                if has_pending
+                    && let Err(rollback_err) = recover_pending_sync(&pending, current_saved)
                 {
                     self.0.journal.record(
                         "customization_disk_rollback_failed",
                         serde_json::json!({
                             "persist_error": persist_err,
-                            "rollback_error": rollback_err.to_string(),
+                            "rollback_error": rollback_err,
                         }),
                     );
                     return Err(format!(
-                        "{persist_err}; failed to restore Roblox customization files: {rollback_err}"
+                        "{persist_err}; failed to restore Roblox customization files (recovery state retained): {rollback_err}"
                     ));
                 }
                 Err(persist_err)
@@ -228,16 +363,13 @@ impl Engine {
         req: SaveCustomizationRequest,
     ) -> Result<CustomizationView, String> {
         let _guard = self.0.customization_sync_lock.lock().unwrap();
+        self.recover_pending_customization()?;
         let (root_opt, install) = self.discover_fastflag_installations();
-        let (assets, originals, backups, pending) = self.customization_stores();
+        let (assets, _, backups, _) = self.customization_stores();
 
-        // Validate all referenced managed assets exist and pass SHA-256 verification before any changes.
-        for (slot_id, record) in &req.slots {
-            if record.slot_id != *slot_id {
-                return Err("Mismatched customization slot ID.".into());
-            }
-            assets.read_verified(record)?;
-        }
+        // Validate all referenced managed assets against slot compatibility and canonical metadata.
+        let canonical_slots =
+            Self::validate_and_canonicalize_request_slots(&assets, &req.slots, &req.font_mapping)?;
 
         let (current_saved, mut next_saved) = {
             let state = self.0.state.lock().unwrap();
@@ -251,65 +383,22 @@ impl Engine {
             }
             let mut next = current.clone();
             next.sync_enabled = req.sync_enabled;
-            next.slots = req.slots;
+            next.slots = canonical_slots;
             next.font_mapping = req.font_mapping;
             next.revision = current.revision.saturating_add(1);
             (current.clone(), next)
         };
 
-        let rollback = if let Some(root) = root_opt.as_ref() {
-            let paths = collect_candidate_paths(
-                root,
-                &install,
-                &assets,
-                &originals,
-                &current_saved,
-                &next_saved,
-            )
-            .map_err(|e| e.to_string())?;
-            CustomizationRollback::capture_for_paths(root, &install, &paths)
-                .map_err(|e| e.to_string())?
-        } else {
-            None
-        };
-
-        if let Some(root) = root_opt.as_ref() {
-            pending.mark(install.active_version.as_deref().unwrap_or("none"))?;
-            let sync_res = synchronize_customization(
-                root,
-                &install,
-                &assets,
-                &originals,
-                &backups,
-                &current_saved,
-                &mut next_saved,
-                req.conflict_policy,
-                rollback.as_ref(),
-            );
-            if let Err(err) = sync_res {
-                pending.clear();
-                return Err(err.to_string());
-            }
-        } else if next_saved.sync_enabled {
-            return Err(
-                "No Roblox Player installation found under %LOCALAPPDATA%\\Roblox\\Versions."
-                    .to_string(),
-            );
-        }
-
-        let commit_res = self.commit_customization_or_rollback(rollback.as_ref(), |s| {
-            if let Some(expected) = req.expected_revision
-                && expected != s.database.customization.revision
-            {
-                return Err(
-                    "Customization settings changed elsewhere; refresh before saving.".to_string(),
-                );
-            }
-            s.database.customization = next_saved.clone();
-            Ok(())
-        });
-        pending.clear();
-        commit_res?;
+        next_saved = self.execute_and_commit_customization_sync(
+            "save",
+            root_opt.as_deref(),
+            &install,
+            &current_saved,
+            next_saved.clone(),
+            req.conflict_policy,
+            req.expected_revision,
+            Some(next_saved.revision),
+        )?;
 
         self.prune_unused_customization_assets(&next_saved, &backups);
         self.0.journal.record(
@@ -328,8 +417,9 @@ impl Engine {
 
     pub fn reset_customization(&self) -> Result<CustomizationView, String> {
         let _guard = self.0.customization_sync_lock.lock().unwrap();
+        self.recover_pending_customization()?;
         let (root_opt, install) = self.discover_fastflag_installations();
-        let (assets, originals, backups, pending) = self.customization_stores();
+        let (_, _, backups, _) = self.customization_stores();
         let current = self.0.state.lock().unwrap().database.customization.clone();
 
         if !current.slots.is_empty() || !current.applied_versions.is_empty() {
@@ -348,41 +438,16 @@ impl Engine {
         next_saved.font_mapping = FontMappingConfig::default();
         next_saved.revision = next_saved.revision.saturating_add(1);
 
-        let rollback = if let Some(root) = root_opt.as_ref() {
-            let paths =
-                collect_candidate_paths(root, &install, &assets, &originals, &current, &next_saved)
-                    .map_err(|e| e.to_string())?;
-            CustomizationRollback::capture_for_paths(root, &install, &paths)
-                .map_err(|e| e.to_string())?
-        } else {
-            None
-        };
-
-        if let Some(root) = root_opt.as_ref() {
-            pending.mark(install.active_version.as_deref().unwrap_or("none"))?;
-            let sync_res = synchronize_customization(
-                root,
-                &install,
-                &assets,
-                &originals,
-                &backups,
-                &current,
-                &mut next_saved,
-                CustomizationConflictPolicy::RequireClean,
-                rollback.as_ref(),
-            );
-            if let Err(err) = sync_res {
-                pending.clear();
-                return Err(err.to_string());
-            }
-        }
-
-        let commit_res = self.commit_customization_or_rollback(rollback.as_ref(), |s| {
-            s.database.customization = next_saved.clone();
-            Ok(())
-        });
-        pending.clear();
-        commit_res?;
+        next_saved = self.execute_and_commit_customization_sync(
+            "reset",
+            root_opt.as_deref(),
+            &install,
+            &current,
+            next_saved.clone(),
+            CustomizationConflictPolicy::RequireClean,
+            None,
+            Some(next_saved.revision),
+        )?;
 
         self.prune_unused_customization_assets(&next_saved, &backups);
         self.0.journal.record(
@@ -413,13 +478,16 @@ impl Engine {
 
     pub fn restore_customization_backup(&self, name: &str) -> Result<CustomizationView, String> {
         let _guard = self.0.customization_sync_lock.lock().unwrap();
+        self.recover_pending_customization()?;
         let (root_opt, install) = self.discover_fastflag_installations();
-        let (assets, originals, backups, pending) = self.customization_stores();
+        let (assets, _, backups, _) = self.customization_stores();
         let record = backups.read(name)?;
 
-        for asset in record.slots.values() {
-            assets.read_verified(asset)?;
-        }
+        let canonical_slots = Self::validate_and_canonicalize_request_slots(
+            &assets,
+            &record.slots,
+            &record.font_mapping,
+        )?;
 
         let current = self.0.state.lock().unwrap().database.customization.clone();
         backups
@@ -433,45 +501,20 @@ impl Engine {
 
         let mut next_saved = current.clone();
         next_saved.sync_enabled = record.sync_enabled;
-        next_saved.slots = record.slots;
+        next_saved.slots = canonical_slots;
         next_saved.font_mapping = record.font_mapping;
         next_saved.revision = next_saved.revision.saturating_add(1);
 
-        let rollback = if let Some(root) = root_opt.as_ref() {
-            let paths =
-                collect_candidate_paths(root, &install, &assets, &originals, &current, &next_saved)
-                    .map_err(|e| e.to_string())?;
-            CustomizationRollback::capture_for_paths(root, &install, &paths)
-                .map_err(|e| e.to_string())?
-        } else {
-            None
-        };
-
-        if let Some(root) = root_opt.as_ref() {
-            pending.mark(install.active_version.as_deref().unwrap_or("none"))?;
-            let sync_res = synchronize_customization(
-                root,
-                &install,
-                &assets,
-                &originals,
-                &backups,
-                &current,
-                &mut next_saved,
-                CustomizationConflictPolicy::BackupAndApply,
-                rollback.as_ref(),
-            );
-            if let Err(err) = sync_res {
-                pending.clear();
-                return Err(err.to_string());
-            }
-        }
-
-        let commit_res = self.commit_customization_or_rollback(rollback.as_ref(), |s| {
-            s.database.customization = next_saved.clone();
-            Ok(())
-        });
-        pending.clear();
-        commit_res?;
+        next_saved = self.execute_and_commit_customization_sync(
+            "restore_backup",
+            root_opt.as_deref(),
+            &install,
+            &current,
+            next_saved.clone(),
+            CustomizationConflictPolicy::BackupAndApply,
+            None,
+            Some(next_saved.revision),
+        )?;
 
         let (_r, refreshed_install) = self.discover_fastflag_installations();
         Ok(self.build_customization_view(&next_saved, root_opt.as_ref(), &refreshed_install))
@@ -484,11 +527,21 @@ impl Engine {
         let (root_opt, install) = self.discover_fastflag_installations();
         let (assets, _, _, _) = self.customization_stores();
         let mut saved = self.0.state.lock().unwrap().database.customization.clone();
-        if let Some(slots) = req.slots {
-            saved.slots = slots;
-        }
         if let Some(mapping) = req.font_mapping {
             saved.font_mapping = mapping;
+        }
+        if let Some(slots) = req.slots {
+            saved.slots = Self::validate_and_canonicalize_request_slots(
+                &assets,
+                &slots,
+                &saved.font_mapping,
+            )?;
+        } else {
+            saved.slots = Self::validate_and_canonicalize_request_slots(
+                &assets,
+                &saved.slots,
+                &saved.font_mapping,
+            )?;
         }
         let dest = Path::new(&req.destination_path);
         match req.format.as_str() {
@@ -517,79 +570,64 @@ impl Engine {
         })
     }
 
-    /// Best-effort pre-launch sync when Roblox updated to a new `version-*` directory.
+    /// Best-effort pre-launch sync when Roblox updated to a new `version-*` directory or when
+    /// a previously customized version reactivates after Reset/Disable Sync.
     /// Never blocks or fails account launches if sync is disabled, clean, or encounters an error.
     pub(crate) fn sync_customization_before_launch(&self) {
         let Ok(_guard) = self.0.customization_sync_lock.try_lock() else {
             return;
         };
-        let current = self.0.state.lock().unwrap().database.customization.clone();
-        if !current.sync_enabled || current.slots.is_empty() {
+        if let Err(err) = self.recover_pending_customization() {
+            self.0.journal.record(
+                "customization_launch_sync_skipped",
+                serde_json::json!({ "reason": err }),
+            );
             return;
         }
+        let current = self.0.state.lock().unwrap().database.customization.clone();
         let (Some(root), install) = self.discover_fastflag_installations() else {
             return;
         };
-        let Some(active_ver) = install.active_version.as_deref() else {
-            return;
-        };
-        if current.applied_versions.contains_key(active_ver) {
+        let cleanup_needed = (!current.sync_enabled || current.slots.is_empty())
+            && current
+                .applied_versions
+                .keys()
+                .any(|ver| install.installed_versions.contains(ver));
+        let apply_needed = current.sync_enabled
+            && !current.slots.is_empty()
+            && install.active_version.as_deref().is_some_and(|active_ver| {
+                current
+                    .applied_versions
+                    .get(active_ver)
+                    .is_none_or(|state| is_version_state_stale(state, &current))
+            });
+        if !cleanup_needed && !apply_needed {
             return;
         }
-        let (assets, originals, backups, pending) = self.customization_stores();
-        let mut next_saved = current.clone();
-        let Ok(paths) =
-            collect_candidate_paths(&root, &install, &assets, &originals, &current, &next_saved)
-        else {
-            return;
-        };
-        let Ok(rollback) = CustomizationRollback::capture_for_paths(&root, &install, &paths) else {
-            return;
-        };
 
-        if pending.mark(active_ver).is_err() {
-            return;
-        }
-        let sync_res = synchronize_customization(
-            &root,
+        match self.execute_and_commit_customization_sync(
+            "launch_sync",
+            Some(&root),
             &install,
-            &assets,
-            &originals,
-            &backups,
             &current,
-            &mut next_saved,
+            current.clone(),
             CustomizationConflictPolicy::RequireClean,
-            rollback.as_ref(),
-        );
-        match sync_res {
-            Ok(()) => {
-                let commit_res = self.commit_customization_or_rollback(rollback.as_ref(), |s| {
-                    s.database.customization = next_saved.clone();
-                    Ok(())
-                });
-                pending.clear();
-                match commit_res {
-                    Ok(()) => {
-                        self.0.journal.record(
-                            "customization_launch_synced",
-                            serde_json::json!({
-                                "slot_count": next_saved.slots.len(),
-                            }),
-                        );
-                    }
-                    Err(err) => {
-                        self.0.journal.record(
-                            "customization_launch_sync_skipped",
-                            serde_json::json!({ "reason": err }),
-                        );
-                    }
-                }
+            None,
+            None,
+        ) {
+            Ok(next_saved) => {
+                self.0.journal.record(
+                    "customization_launch_synced",
+                    serde_json::json!({
+                        "slot_count": next_saved.slots.len(),
+                        "applied_versions": next_saved.applied_versions.len(),
+                    }),
+                );
             }
             Err(err) => {
-                pending.clear();
                 self.0.journal.record(
                     "customization_launch_sync_skipped",
-                    serde_json::json!({ "reason": err.to_string() }),
+                    serde_json::json!({ "reason": err }),
                 );
             }
         }
@@ -758,6 +796,732 @@ mod tests {
 
         engine.sync_customization_before_launch();
         assert_eq!(std::fs::read(&arrow_b).unwrap(), custom_bytes);
+
+        drop(engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(versions_dir).unwrap();
+        std::fs::remove_dir_all(import_dir).unwrap();
+    }
+
+    fn create_rich_roblox_dir(versions_root: &Path, version: &str) -> PathBuf {
+        let dir = create_roblox_dir(versions_root, version);
+        let families = dir.join("content/fonts/families");
+        std::fs::create_dir_all(&families).unwrap();
+        std::fs::write(
+            families.join("BuilderSans.json"),
+            br#"{"name":"Builder Sans","faces":[{"name":"Regular","weight":400,"style":"normal","assetId":"rbxasset://fonts/BuilderSans-Regular.otf"}]}"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    fn make_sfnt_ttf(family: &str) -> Vec<u8> {
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"head", vec![0u8; 54]),
+            (*b"hhea", vec![0u8; 36]),
+            (*b"maxp", vec![0u8; 6]),
+            (*b"cmap", vec![0u8; 8]),
+        ];
+        let utf16_bytes: Vec<u8> = family
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        let mut name_table = Vec::new();
+        name_table.extend_from_slice(&0u16.to_be_bytes());
+        name_table.extend_from_slice(&1u16.to_be_bytes());
+        name_table.extend_from_slice(&(6u16 + 12).to_be_bytes());
+        name_table.extend_from_slice(&3u16.to_be_bytes());
+        name_table.extend_from_slice(&1u16.to_be_bytes());
+        name_table.extend_from_slice(&0x0409u16.to_be_bytes());
+        name_table.extend_from_slice(&1u16.to_be_bytes());
+        name_table.extend_from_slice(&(utf16_bytes.len() as u16).to_be_bytes());
+        name_table.extend_from_slice(&0u16.to_be_bytes());
+        name_table.extend_from_slice(&utf16_bytes);
+        tables.push((*b"name", name_table));
+
+        let num_tables = tables.len();
+        let header_len = 12 + num_tables * 16;
+        let mut data_offset = header_len;
+        let mut dir = Vec::new();
+        let mut body = Vec::new();
+        for (tag, payload) in &tables {
+            dir.extend_from_slice(tag);
+            dir.extend_from_slice(&0u32.to_be_bytes());
+            dir.extend_from_slice(&(data_offset as u32).to_be_bytes());
+            dir.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            body.extend_from_slice(payload);
+            while body.len() % 4 != 0 {
+                body.push(0);
+            }
+            data_offset = header_len + body.len();
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+        out.extend_from_slice(&(num_tables as u16).to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&dir);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn interrupted_operation_recovery_survives_restart_preserves_external_and_retains_on_failure() {
+        let data_dir = std::env::temp_dir().join(format!("cust-rec-data-{}", uuid::Uuid::new_v4()));
+        let versions_dir =
+            std::env::temp_dir().join(format!("cust-rec-ver-{}", uuid::Uuid::new_v4()));
+        let import_dir =
+            std::env::temp_dir().join(format!("cust-rec-imp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&import_dir).unwrap();
+
+        let ver_a = create_rich_roblox_dir(&versions_dir, "version-a");
+        let arrow_a = ver_a.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        let builder_a = ver_a.join("content/fonts/families/BuilderSans.json");
+        let custom_font_a = ver_a.join("content/fonts/CustomFont.ttf");
+        let orig_arrow = std::fs::read(&arrow_a).unwrap();
+        let orig_builder = std::fs::read(&builder_a).unwrap();
+
+        let custom_png_path = import_dir.join("custom-arrow.png");
+        let custom_arrow = make_png(32, 32, [10, 200, 30, 255]);
+        std::fs::write(&custom_png_path, &custom_arrow).unwrap();
+
+        let custom_font_path = import_dir.join("custom.ttf");
+        let custom_font = make_sfnt_ttf("CrashTestFont");
+        std::fs::write(&custom_font_path, &custom_font).unwrap();
+
+        let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+
+        let imp_cursor = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "cursor_arrow".into(),
+                path: custom_png_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let imp_font = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "font_custom".into(),
+                path: custom_font_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+
+        let slots = BTreeMap::from([
+            ("cursor_arrow".into(), imp_cursor.asset.clone()),
+            ("font_custom".into(), imp_font.asset.clone()),
+        ]);
+
+        // 1. Simulate crash AFTER writing Roblox files but BEFORE DB persistence.
+        engine.abort_before_customization_db_commit_for_test();
+        engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: slots.clone(),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(0),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap_err();
+
+        // Disk has partial/uncommitted writes and durable pending-sync.json exists; DB revision is still 0.
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
+        assert!(custom_font_a.is_file());
+        assert!(
+            std::fs::read_to_string(&builder_a)
+                .unwrap()
+                .contains("rbxasset://fonts/CustomFont.ttf")
+        );
+        let pending_marker = PendingSyncMarker::new(&data_dir);
+        assert!(pending_marker.exists());
+        assert_eq!(engine.customization_view().revision, 0);
+        drop(engine);
+
+        // 2. Restart Engine: startup recovery must restore existing files and remove newly created CustomFont.ttf.
+        let reopened =
+            Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        reopened.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow);
+        assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder);
+        assert!(!custom_font_a.exists());
+        assert!(!pending_marker.exists());
+        assert!(
+            !reopened
+                .customization_view()
+                .sync_status
+                .pending_interrupted
+        );
+
+        // 3. Apply normally, then simulate crash during Reset (which deletes CustomFont.ttf and restores ArrowCursor.png).
+        let applied_view = reopened
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: slots.clone(),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(0),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        assert!(custom_font_a.is_file());
+        reopened.abort_before_customization_db_commit_for_test();
+        reopened.reset_customization().unwrap_err();
+        assert!(!custom_font_a.exists());
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow);
+        assert!(pending_marker.exists());
+        drop(reopened);
+
+        // Restarting recovers pre-Reset state (CustomFont.ttf and custom ArrowCursor.png restored).
+        let reopened_after_reset_crash =
+            Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        reopened_after_reset_crash
+            .set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        assert!(custom_font_a.is_file());
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
+        assert!(!pending_marker.exists());
+        assert_eq!(
+            reopened_after_reset_crash.customization_view().revision,
+            applied_view.revision
+        );
+
+        // 4. Crash on save, make version-a unrecoverable (remove RobloxPlayerBeta.exe), and verify:
+        //    - pending-sync.json is retained
+        //    - recovery_error is surfaced
+        //    - new save/reset/launch_sync refuse without discarding pending recovery info
+        //    - external modification is preserved once recovered
+        reopened_after_reset_crash.reset_customization().unwrap();
+        reopened_after_reset_crash.abort_before_customization_db_commit_for_test();
+        reopened_after_reset_crash
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: slots.clone(),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(reopened_after_reset_crash.customization_view().revision),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap_err();
+        drop(reopened_after_reset_crash);
+
+        let exe_a = ver_a.join("RobloxPlayerBeta.exe");
+        let exe_bytes = std::fs::read(&exe_a).unwrap();
+        std::fs::remove_file(&exe_a).unwrap();
+        let external_arrow = make_png(8, 8, [99, 11, 22, 255]);
+        std::fs::write(&arrow_a, &external_arrow).unwrap();
+
+        let blocked_engine =
+            Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        blocked_engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        assert!(pending_marker.exists());
+        let blocked_view = blocked_engine.customization_view();
+        assert_eq!(
+            blocked_view.sync_status.kind,
+            crate::customization::CustomizationSyncStatusKind::InterruptedOperation
+        );
+        assert!(blocked_view.sync_status.pending_interrupted);
+        assert!(blocked_view.sync_status.recovery_error.is_some());
+
+        assert!(
+            blocked_engine
+                .save_customization(SaveCustomizationRequest {
+                    sync_enabled: true,
+                    slots,
+                    font_mapping: FontMappingConfig::default(),
+                    expected_revision: Some(blocked_view.revision),
+                    conflict_policy: CustomizationConflictPolicy::BackupAndApply,
+                })
+                .is_err()
+        );
+        assert!(blocked_engine.reset_customization().is_err());
+        blocked_engine.sync_customization_before_launch();
+        assert!(pending_marker.exists());
+        drop(blocked_engine);
+
+        // Restore RobloxPlayerBeta.exe and reopen: recovery succeeds, CustomFont.ttf is removed,
+        // BuilderSans.json is restored, and external ArrowCursor.png is preserved.
+        std::fs::write(&exe_a, exe_bytes).unwrap();
+        let recovered_engine =
+            Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        recovered_engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        assert!(!pending_marker.exists());
+        assert!(!custom_font_a.exists());
+        assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder);
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), external_arrow);
+
+        drop(recovered_engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(versions_dir).unwrap();
+        std::fs::remove_dir_all(import_dir).unwrap();
+    }
+
+    #[test]
+    fn cross_version_reset_and_disable_sync_restore_all_versions_and_handle_unavailable_installations()
+     {
+        let data_dir =
+            std::env::temp_dir().join(format!("cust-xver-data-{}", uuid::Uuid::new_v4()));
+        let versions_dir =
+            std::env::temp_dir().join(format!("cust-xver-ver-{}", uuid::Uuid::new_v4()));
+        let import_dir =
+            std::env::temp_dir().join(format!("cust-xver-imp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&import_dir).unwrap();
+
+        let ver_a = create_rich_roblox_dir(&versions_dir, "version-a");
+        let ver_b = create_rich_roblox_dir(&versions_dir, "version-b");
+        let arrow_a = ver_a.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        let arrow_b = ver_b.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        let builder_a = ver_a.join("content/fonts/families/BuilderSans.json");
+        let builder_b = ver_b.join("content/fonts/families/BuilderSans.json");
+        let font_a = ver_a.join("content/fonts/CustomFont.ttf");
+        let font_b = ver_b.join("content/fonts/CustomFont.ttf");
+        let orig_arrow_a = std::fs::read(&arrow_a).unwrap();
+        let orig_arrow_b = std::fs::read(&arrow_b).unwrap();
+        let orig_builder_a = std::fs::read(&builder_a).unwrap();
+        let orig_builder_b = std::fs::read(&builder_b).unwrap();
+
+        let custom_png_path = import_dir.join("custom-arrow.png");
+        let custom_arrow = make_png(32, 32, [10, 200, 30, 255]);
+        std::fs::write(&custom_png_path, &custom_arrow).unwrap();
+
+        let custom_font_path = import_dir.join("custom.ttf");
+        std::fs::write(&custom_font_path, make_sfnt_ttf("CrossVerFont")).unwrap();
+
+        let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        let imp_cursor = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "cursor_arrow".into(),
+                path: custom_png_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let imp_font = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "font_custom".into(),
+                path: custom_font_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let slots = BTreeMap::from([
+            ("cursor_arrow".into(), imp_cursor.asset),
+            ("font_custom".into(), imp_font.asset),
+        ]);
+
+        // 1. Apply customization in version-a.
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        let v1 = engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: slots.clone(),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(0),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
+        assert!(font_a.is_file());
+
+        // 2. Activate version-b and synchronize.
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.sync_customization_before_launch();
+        assert_eq!(std::fs::read(&arrow_b).unwrap(), custom_arrow);
+        assert!(font_b.is_file());
+
+        // 3. Reset from version-b.
+        let reset_view = engine.reset_customization().unwrap();
+        assert_eq!(
+            reset_view.sync_status.kind,
+            crate::customization::CustomizationSyncStatusKind::Applied
+        );
+        assert!(reset_view.sync_status.unresolved_versions.is_empty());
+
+        // 4. Verify restoration for BOTH installed versions.
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow_a);
+        assert_eq!(std::fs::read(&arrow_b).unwrap(), orig_arrow_b);
+        assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder_a);
+        assert_eq!(std::fs::read(&builder_b).unwrap(), orig_builder_b);
+        assert!(!font_a.exists());
+        assert!(!font_b.exists());
+
+        // 5. Reactivate version-a and confirm stale customization is not retained.
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.sync_customization_before_launch();
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow_a);
+        assert!(!font_a.exists());
+
+        // Now repeat 1-5 for Disable Sync (`sync_enabled = false`), plus unavailable version-a handling:
+        let _ = v1;
+        let rev = engine.customization_view().revision;
+        engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: slots.clone(),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(rev),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.sync_customization_before_launch();
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
+        assert_eq!(std::fs::read(&arrow_b).unwrap(), custom_arrow);
+
+        // Temporarily make version-a unavailable while disabling sync from version-b.
+        let exe_a = ver_a.join("RobloxPlayerBeta.exe");
+        let exe_a_bytes = std::fs::read(&exe_a).unwrap();
+        std::fs::remove_file(&exe_a).unwrap();
+
+        let rev2 = engine.customization_view().revision;
+        let disabled_view = engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: false,
+                slots,
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(rev2),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        // version-b is restored, but version-a is unavailable so restoration is NOT reported complete.
+        assert_eq!(std::fs::read(&arrow_b).unwrap(), orig_arrow_b);
+        assert!(!font_b.exists());
+        assert_eq!(
+            disabled_view.sync_status.kind,
+            crate::customization::CustomizationSyncStatusKind::CleanupPending
+        );
+        assert_eq!(
+            disabled_view.sync_status.unresolved_versions,
+            vec!["version-a".to_string()]
+        );
+
+        // Restore version-a availability, reactivate version-a, and verify pre-launch reconciliation cleans it up.
+        std::fs::write(&exe_a, exe_a_bytes).unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.sync_customization_before_launch();
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow_a);
+        assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder_a);
+        assert!(!font_a.exists());
+        let final_view = engine.customization_view();
+        assert_eq!(
+            final_view.sync_status.kind,
+            crate::customization::CustomizationSyncStatusKind::SyncDisabled
+        );
+        assert!(final_view.sync_status.unresolved_versions.is_empty());
+
+        drop(engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(versions_dir).unwrap();
+        std::fs::remove_dir_all(import_dir).unwrap();
+    }
+
+    #[test]
+    fn missing_or_corrupted_original_backups_block_sync_and_reset_without_overwriting() {
+        let data_dir = std::env::temp_dir().join(format!("cust-orig-eng-{}", uuid::Uuid::new_v4()));
+        let versions_dir =
+            std::env::temp_dir().join(format!("cust-orig-ver-{}", uuid::Uuid::new_v4()));
+        let import_dir =
+            std::env::temp_dir().join(format!("cust-orig-imp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&import_dir).unwrap();
+
+        let ver_a = create_roblox_dir(&versions_dir, "version-a");
+        let arrow_a = ver_a.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+
+        let custom_png_1 = import_dir.join("cursor1.png");
+        let custom_bytes_1 = make_png(32, 32, [10, 200, 30, 255]);
+        std::fs::write(&custom_png_1, &custom_bytes_1).unwrap();
+
+        let custom_png_2 = import_dir.join("cursor2.png");
+        let custom_bytes_2 = make_png(32, 32, [200, 20, 30, 255]);
+        std::fs::write(&custom_png_2, &custom_bytes_2).unwrap();
+
+        let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+
+        let imp1 = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "cursor_arrow".into(),
+                path: custom_png_1.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let imp2 = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "cursor_arrow".into(),
+                path: custom_png_2.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+
+        engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: BTreeMap::from([("cursor_arrow".into(), imp1.asset)]),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(0),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_bytes_1);
+
+        // Delete the original backup file; subsequent save, disable, and reset must fail
+        // and must never replace the missing backup with custom_bytes_1.
+        let orig_backup = data_dir
+            .join("customization/originals/version-a/files/content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        std::fs::remove_file(&orig_backup).unwrap();
+
+        assert!(
+            engine
+                .save_customization(SaveCustomizationRequest {
+                    sync_enabled: true,
+                    slots: BTreeMap::from([("cursor_arrow".into(), imp2.asset)]),
+                    font_mapping: FontMappingConfig::default(),
+                    expected_revision: Some(1),
+                    conflict_policy: CustomizationConflictPolicy::RequireClean,
+                })
+                .is_err()
+        );
+        assert!(engine.reset_customization().is_err());
+        assert!(!orig_backup.exists());
+
+        drop(engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(versions_dir).unwrap();
+        std::fs::remove_dir_all(import_dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_finalizes_already_committed_tx_and_retains_on_inprocess_rollback_failure() {
+        let data_dir =
+            std::env::temp_dir().join(format!("cust-rec2-data-{}", uuid::Uuid::new_v4()));
+        let versions_dir =
+            std::env::temp_dir().join(format!("cust-rec2-ver-{}", uuid::Uuid::new_v4()));
+        let import_dir =
+            std::env::temp_dir().join(format!("cust-rec2-imp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&import_dir).unwrap();
+
+        let ver_a = create_rich_roblox_dir(&versions_dir, "version-a");
+        let arrow_a = ver_a.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        let orig_arrow = std::fs::read(&arrow_a).unwrap();
+
+        let custom_png_path = import_dir.join("custom-arrow.png");
+        let custom_arrow = make_png(32, 32, [15, 25, 210, 255]);
+        std::fs::write(&custom_png_path, &custom_arrow).unwrap();
+
+        let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+
+        let imp_cursor = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "cursor_arrow".into(),
+                path: custom_png_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+
+        // 1. In-process DB save failure + injected rollback failure retains pending-sync.json
+        //    with recovery error, and subsequent Engine::open recovers cleanly.
+        engine.fail_next_database_save_for_test();
+        crate::customization::sync::inject_next_customization_rollback_failure();
+        engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: BTreeMap::from([("cursor_arrow".into(), imp_cursor.asset.clone())]),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(0),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap_err();
+        let pending_marker = PendingSyncMarker::new(&data_dir);
+        assert!(pending_marker.exists());
+        assert!(
+            engine
+                .customization_view()
+                .sync_status
+                .recovery_error
+                .is_some()
+        );
+        drop(engine);
+
+        let recovered =
+            Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        recovered.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        assert!(!pending_marker.exists());
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow);
+
+        // 2. Crash AFTER DB commit before pending.clear(): startup recovery sees matching
+        //    target_state_sha256, keeps committed custom files on disk, and clears pending-sync.json.
+        recovered
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: BTreeMap::from([("cursor_arrow".into(), imp_cursor.asset)]),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(0),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        let committed_saved = recovered
+            .0
+            .state
+            .lock()
+            .unwrap()
+            .database
+            .customization
+            .clone();
+        let target_fp = crate::customization::saved_state_fingerprint(&committed_saved);
+        pending_marker
+            .begin_transaction(
+                "save",
+                &versions_dir,
+                0,
+                Some(committed_saved.revision),
+                target_fp,
+                vec![(
+                    "version-a".into(),
+                    vec![(
+                        "content/textures/Cursors/KeyboardMouse/ArrowCursor.png".into(),
+                        Some(orig_arrow),
+                        Some(crate::fastflags::sha256_hex(&custom_arrow)),
+                    )],
+                )],
+            )
+            .unwrap();
+        drop(recovered);
+
+        let reopened =
+            Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        reopened.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        assert!(!pending_marker.exists());
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
+
+        drop(reopened);
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(versions_dir).unwrap();
+        std::fs::remove_dir_all(import_dir).unwrap();
+    }
+
+    #[test]
+    fn cross_version_reset_preserves_external_and_reconciles_stale_reactivated_version() {
+        let data_dir =
+            std::env::temp_dir().join(format!("cust-xver2-data-{}", uuid::Uuid::new_v4()));
+        let versions_dir =
+            std::env::temp_dir().join(format!("cust-xver2-ver-{}", uuid::Uuid::new_v4()));
+        let import_dir =
+            std::env::temp_dir().join(format!("cust-xver2-imp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&import_dir).unwrap();
+
+        let ver_a = create_rich_roblox_dir(&versions_dir, "version-a");
+        let ver_b = create_rich_roblox_dir(&versions_dir, "version-b");
+        std::fs::create_dir_all(ver_a.join("content/sounds")).unwrap();
+        std::fs::create_dir_all(ver_b.join("content/sounds")).unwrap();
+
+        let arrow_a = ver_a.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        let arrow_b = ver_b.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        let builder_a = ver_a.join("content/fonts/families/BuilderSans.json");
+        let font_a = ver_a.join("content/fonts/CustomFont.ttf");
+        let jump_a = ver_a.join("content/sounds/action_jump.mp3");
+        let orig_arrow_a = std::fs::read(&arrow_a).unwrap();
+        let orig_arrow_b = std::fs::read(&arrow_b).unwrap();
+        let orig_builder_a = std::fs::read(&builder_a).unwrap();
+
+        let custom_png_path = import_dir.join("custom-arrow.png");
+        let custom_arrow = make_png(32, 32, [10, 200, 30, 255]);
+        std::fs::write(&custom_png_path, &custom_arrow).unwrap();
+
+        let custom_font_path = import_dir.join("custom.ttf");
+        std::fs::write(&custom_font_path, make_sfnt_ttf("StaleTestFont")).unwrap();
+
+        let custom_mp3_path = import_dir.join("jump.mp3");
+        let mut mp3_bytes = vec![0xFFu8, 0xFB, 0x90, 0x00];
+        mp3_bytes.resize(417 * 4, 0x55);
+        std::fs::write(&custom_mp3_path, &mp3_bytes).unwrap();
+
+        let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        let imp_cursor = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "cursor_arrow".into(),
+                path: custom_png_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let imp_font = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "font_custom".into(),
+                path: custom_font_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+
+        // 1. Apply cursor_arrow + font_custom in version-a.
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: BTreeMap::from([
+                    ("cursor_arrow".into(), imp_cursor.asset.clone()),
+                    ("font_custom".into(), imp_font.asset.clone()),
+                ]),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(0),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+
+        // 2. Activate version-b and change slots to sound_jump only (removing cursor_arrow & font_custom).
+        let imp_jump = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "sound_jump".into(),
+                path: custom_mp3_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: BTreeMap::from([("sound_jump".into(), imp_jump.asset)]),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(1),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+
+        // 3. Reactivate version-a: status must detect stale customization and launch sync must reconcile it.
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        assert_eq!(
+            engine.customization_view().sync_status.kind,
+            crate::customization::CustomizationSyncStatusKind::VersionUpdateDetected
+        );
+        engine.sync_customization_before_launch();
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow_a);
+        assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder_a);
+        assert!(!font_a.exists());
+        assert_eq!(std::fs::read(&jump_a).unwrap(), mp3_bytes);
+
+        // 4. Now re-import and apply cursor_arrow + font_custom to both version-a and version-b,
+        //    externally edit version-a ArrowCursor.png, then Reset from version-b: external
+        //    ArrowCursor.png is preserved while version-a CustomFont.ttf/BuilderSans.json and version-b are restored.
+        let imp_cursor_2 = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "cursor_arrow".into(),
+                path: custom_png_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let imp_font_2 = engine
+            .import_customization_asset(ImportAssetRequest {
+                slot_id: "font_custom".into(),
+                path: custom_font_path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let rev = engine.customization_view().revision;
+        engine
+            .save_customization(SaveCustomizationRequest {
+                sync_enabled: true,
+                slots: BTreeMap::from([
+                    ("cursor_arrow".into(), imp_cursor_2.asset),
+                    ("font_custom".into(), imp_font_2.asset),
+                ]),
+                font_mapping: FontMappingConfig::default(),
+                expected_revision: Some(rev),
+                conflict_policy: CustomizationConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.sync_customization_before_launch();
+
+        let external_a = make_png(8, 8, [77, 88, 99, 255]);
+        std::fs::write(&arrow_a, &external_a).unwrap();
+
+        engine.reset_customization().unwrap();
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), external_a);
+        assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder_a);
+        assert!(!font_a.exists());
+        assert_eq!(std::fs::read(&arrow_b).unwrap(), orig_arrow_b);
 
         drop(engine);
         std::fs::remove_dir_all(data_dir).unwrap();

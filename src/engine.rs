@@ -214,6 +214,8 @@ struct Inner {
     fail_next_customization_backup: Arc<AtomicBool>,
     #[cfg(test)]
     fail_next_original_capture: Arc<AtomicBool>,
+    #[cfg(test)]
+    abort_before_customization_db_commit: Arc<AtomicBool>,
 }
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
@@ -846,7 +848,7 @@ impl Engine {
             discord.bot_status("starting", "Connecting to Discord…");
         }
         let initial_launch_allowed = launch_allowed.load(Ordering::Acquire);
-        Ok(Self(Arc::new(Inner {
+        let engine = Self(Arc::new(Inner {
             launch_slot: tokio::sync::Mutex::new(()),
             dispatch_lock: Mutex::new(()),
             launch_coordinator: Mutex::new(LaunchCoordinator::default()),
@@ -881,6 +883,8 @@ impl Engine {
             fail_next_customization_backup: Default::default(),
             #[cfg(test)]
             fail_next_original_capture: Default::default(),
+            #[cfg(test)]
+            abort_before_customization_db_commit: Default::default(),
             state: Mutex::new(State {
                 active_multi_instance,
                 launch_allowed: initial_launch_allowed,
@@ -904,7 +908,9 @@ impl Engine {
             journal,
             fastflag_sync_lock: Mutex::new(()),
             customization_sync_lock: Mutex::new(()),
-        })))
+        }));
+        engine.recover_pending_customization_on_startup();
+        Ok(engine)
     }
     pub fn token(&self) -> &str {
         &self.0.token

@@ -862,3 +862,284 @@ async fn customization_api_imports_saves_detects_running_clients_exports_and_res
     std::fs::remove_dir_all(versions_path).unwrap();
     std::fs::remove_dir_all(fixture_dir).unwrap();
 }
+
+#[tokio::test]
+async fn customization_api_rejects_cross_slot_substitution_inconsistent_metadata_and_tampered_restore_or_export()
+ {
+    let data_path = std::env::temp_dir().join(format!("cust-sec-data-{}", uuid::Uuid::new_v4()));
+    let versions_path = std::env::temp_dir().join(format!("cust-sec-ver-{}", uuid::Uuid::new_v4()));
+    let fixture_dir = std::env::temp_dir().join(format!("cust-sec-fix-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&fixture_dir).unwrap();
+
+    let ver_a = versions_path.join("version-a");
+    let cursors_dir = ver_a.join("content/textures/Cursors/KeyboardMouse");
+    std::fs::create_dir_all(&cursors_dir).unwrap();
+    std::fs::write(ver_a.join("RobloxPlayerBeta.exe"), b"player-a").unwrap();
+
+    let mut orig_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut orig_png, 16, 16);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&vec![255u8; 16 * 16 * 4]).unwrap();
+    }
+    let arrow_a = cursors_dir.join("ArrowCursor.png");
+    std::fs::write(&arrow_a, &orig_png).unwrap();
+
+    let mut custom_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut custom_png, 32, 32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        let data: Vec<u8> = std::iter::repeat_n([0u8, 128, 255, 255], 32 * 32)
+            .flatten()
+            .collect();
+        w.write_image_data(&data).unwrap();
+    }
+    let import_png = fixture_dir.join("cursor.png");
+    std::fs::write(&import_png, &custom_png).unwrap();
+
+    // Valid TTF font & MP3 fixtures
+    let repo_font = std::path::PathBuf::from("assets/fonts/Inter-Regular.ttf");
+    let ttf_bytes = std::fs::read(&repo_font).unwrap();
+    let import_ttf = fixture_dir.join("font.ttf");
+    std::fs::write(&import_ttf, &ttf_bytes).unwrap();
+
+    let mut mp3 = vec![0xFFu8, 0xFB, 0x90, 0x00];
+    mp3.resize(417 * 4, 0x55);
+    let import_mp3 = fixture_dir.join("jump.mp3");
+    std::fs::write(&import_mp3, &mp3).unwrap();
+
+    let store = Store::new(data_path.clone()).unwrap();
+    let engine = Engine::open(store, "fixture".into()).unwrap();
+    engine.set_fastflag_test_override(versions_path.clone(), Some("version-a".into()));
+    let app = api::router(engine.clone());
+
+    let import_slot = |slot_id: &str, path: &std::path::Path| {
+        let app = app.clone();
+        let token = engine.token().to_string();
+        let slot = slot_id.to_string();
+        let path_str = path.to_string_lossy().into_owned();
+        async move {
+            let res = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/settings/customization/import-asset")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "slot_id": slot, "path": path_str }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(res.into_body(), 65536).await.unwrap(),
+            )
+            .unwrap();
+            body["asset"].clone()
+        }
+    };
+
+    let png_asset = import_slot("cursor_arrow", &import_png).await;
+    let ttf_asset = import_slot("font_custom", &import_ttf).await;
+    let mp3_asset = import_slot("sound_jump", &import_mp3).await;
+
+    // 1. Cross-slot substitution via PUT /v1/settings/customization must return 400 and leave disk/DB untouched.
+    let mut cross_cases: Vec<(&str, serde_json::Value)> = Vec::new();
+    for target_slot in ["sound_jump", "sound_death", "font_custom", "emoji_font"] {
+        let mut forged = png_asset.clone();
+        forged["slot_id"] = serde_json::json!(target_slot);
+        cross_cases.push((target_slot, forged));
+    }
+    let mut mp3_as_ogg = mp3_asset.clone();
+    mp3_as_ogg["slot_id"] = serde_json::json!("sound_death");
+    cross_cases.push(("sound_death", mp3_as_ogg));
+
+    // Inconsistent metadata cases on cursor_arrow
+    let mut mismatch_key = png_asset.clone();
+    mismatch_key["slot_id"] = serde_json::json!("cursor_ibeam");
+    cross_cases.push(("cursor_arrow", mismatch_key));
+
+    let mut bad_ext = png_asset.clone();
+    bad_ext["extension"] = serde_json::json!("ico");
+    cross_cases.push(("cursor_arrow", bad_ext));
+
+    let mut bad_storage = png_asset.clone();
+    bad_storage["storage_file"] = serde_json::json!(format!("{}.png", "0".repeat(64)));
+    cross_cases.push(("cursor_arrow", bad_storage));
+
+    let mut bad_size = png_asset.clone();
+    bad_size["size_bytes"] = serde_json::json!(999_999);
+    cross_cases.push(("cursor_arrow", bad_size));
+
+    let mut bad_preview = png_asset.clone();
+    bad_preview["preview"]["width"] = serde_json::json!(64);
+    cross_cases.push(("cursor_arrow", bad_preview));
+
+    for (slot_key, asset_obj) in cross_cases {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/settings/customization")
+                    .header("authorization", format!("Bearer {}", engine.token()))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "sync_enabled": true,
+                            "slots": { slot_key: asset_obj },
+                            "font_mapping": { "mode": "all_installed", "selected_families": [] },
+                            "expected_revision": 0,
+                            "conflict_policy": "require_clean"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "slot_key={slot_key}");
+        assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_png);
+        assert_eq!(engine.customization_view().revision, 0);
+    }
+
+    // Also verify TTF cannot be substituted into cursor_arrow
+    let mut ttf_as_cursor = ttf_asset.clone();
+    ttf_as_cursor["slot_id"] = serde_json::json!("cursor_arrow");
+    let ttf_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/settings/customization")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "sync_enabled": true,
+                        "slots": { "cursor_arrow": ttf_as_cursor },
+                        "font_mapping": { "mode": "all_installed", "selected_families": [] },
+                        "expected_revision": 0,
+                        "conflict_policy": "require_clean"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ttf_put.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Export with caller-supplied cross-slot substitution must return 400.
+    let mut forged_export = png_asset.clone();
+    forged_export["slot_id"] = serde_json::json!("sound_jump");
+    let export_out = fixture_dir.join("bad-export.rocustom.json");
+    let export_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/customization/export")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "format": "rocustom",
+                        "destination_path": export_out.to_string_lossy(),
+                        "slots": { "sound_jump": forged_export },
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export_res.status(), StatusCode::BAD_REQUEST);
+    assert!(!export_out.exists());
+
+    // 3. Tampered backup file with cross-slot substitution must be rejected on restore.
+    let valid_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/settings/customization")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "sync_enabled": true,
+                        "slots": { "cursor_arrow": png_asset.clone() },
+                        "font_mapping": { "mode": "all_installed", "selected_families": [] },
+                        "expected_revision": 0,
+                        "conflict_policy": "require_clean"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(valid_put.status(), StatusCode::OK);
+
+    let backup_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/customization/backups")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(backup_res.status(), StatusCode::OK);
+    let backup_view: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(backup_res.into_body(), 131072)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let backup_name = backup_view["backups"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let backup_file = data_path.join("customization-backups").join(&backup_name);
+    let mut backup_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&backup_file).unwrap()).unwrap();
+    let mut tampered_slot = png_asset;
+    tampered_slot["slot_id"] = serde_json::json!("sound_jump");
+    backup_json["slots"] = serde_json::json!({ "sound_jump": tampered_slot });
+    std::fs::write(&backup_file, serde_json::to_vec(&backup_json).unwrap()).unwrap();
+
+    let restore_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/v1/settings/customization/backups/{backup_name}/restore"
+                ))
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_png);
+
+    drop(app);
+    drop(engine);
+    std::fs::remove_dir_all(data_path).unwrap();
+    std::fs::remove_dir_all(versions_path).unwrap();
+    std::fs::remove_dir_all(fixture_dir).unwrap();
+}

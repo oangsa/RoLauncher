@@ -79,14 +79,19 @@ pub fn export_rolauncher_package(
     saved: &SavedCustomization,
 ) -> Result<(), String> {
     validate_export_destination(dest, versions_root)?;
+    for fam in &saved.font_mapping.selected_families {
+        if !is_valid_family_stem(fam) {
+            return Err(format!("Invalid font family name '{fam}' in export."));
+        }
+    }
     let mut assets = Vec::new();
     for (slot_id, record) in &saved.slots {
-        let bytes = asset_store.read_verified(record)?;
+        let (bytes, canonical) = asset_store.verify_record_for_slot(slot_id, record)?;
         assets.push(RoCustomPackageAsset {
-            slot_id: slot_id.clone(),
-            display_name: record.display_name.clone(),
-            extension: record.extension.clone(),
-            sha256: record.sha256.clone(),
+            slot_id: canonical.slot_id,
+            display_name: canonical.display_name,
+            extension: canonical.extension,
+            sha256: canonical.sha256,
             data_base64: STANDARD.encode(&bytes),
         });
     }
@@ -122,8 +127,16 @@ pub fn import_rolauncher_package(
     if meta.len() == 0 || meta.len() > MAX_PACKAGE_BYTES {
         return Err("Customization package is empty or exceeds the 64 MiB limit.".into());
     }
-    let bytes =
-        std::fs::read(source).map_err(|_| "Unable to read customization package.".to_string())?;
+    let canonical_source = source
+        .canonicalize()
+        .map_err(|_| "Unable to resolve package file path.".to_string())?;
+    for ancestor in canonical_source.ancestors() {
+        if is_reparse_or_symlink(ancestor) {
+            return Err("Refusing to import through a symbolic link or reparse point.".into());
+        }
+    }
+    let bytes = std::fs::read(&canonical_source)
+        .map_err(|_| "Unable to read customization package.".to_string())?;
     let pkg: RoCustomPackage = serde_json::from_slice(&bytes)
         .map_err(|_| "Invalid or malformed .rocustom.json package.".to_string())?;
     if pkg.schema != 1 {
@@ -144,8 +157,21 @@ pub fn import_rolauncher_package(
     let mut slots = BTreeMap::new();
     let mut warnings = Vec::new();
     for entry in pkg.assets {
+        let slot = lookup_slot(&entry.slot_id)
+            .ok_or_else(|| format!("Unknown customization slot '{}' in package.", entry.slot_id))?;
         if slots.contains_key(&entry.slot_id) {
             return Err(format!("Duplicate slot '{}' in package.", entry.slot_id));
+        }
+        let max_b64_len = slot
+            .max_bytes
+            .div_ceil(3)
+            .saturating_mul(4)
+            .saturating_add(16);
+        if entry.data_base64.len() > max_b64_len {
+            return Err(format!(
+                "Encoded asset for slot '{}' exceeds maximum allowed size.",
+                entry.slot_id
+            ));
         }
         let decoded = STANDARD
             .decode(entry.data_base64.as_bytes())
@@ -185,16 +211,20 @@ pub fn export_overlay_zip(
     saved: &SavedCustomization,
 ) -> Result<(), String> {
     validate_export_destination(dest, versions_root)?;
+    for fam in &saved.font_mapping.selected_families {
+        if !is_valid_family_stem(fam) {
+            return Err(format!("Invalid font family name '{fam}' in export."));
+        }
+    }
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut manifest_items = Vec::new();
 
     for (slot_id, record) in &saved.slots {
-        let Some(slot_def) = lookup_slot(slot_id) else {
-            continue;
-        };
-        let bytes = asset_store.read_verified(record)?;
+        let slot_def = lookup_slot(slot_id)
+            .ok_or_else(|| format!("Unknown customization slot '{slot_id}'."))?;
+        let (bytes, canonical) = asset_store.verify_record_for_slot(slot_id, record)?;
         if slot_id == "font_custom" {
-            let ext = if record.extension.eq_ignore_ascii_case("otf") {
+            let ext = if canonical.extension.eq_ignore_ascii_case("otf") {
                 "otf"
             } else {
                 "ttf"
@@ -205,7 +235,7 @@ pub fn export_overlay_zip(
                 manifest_items.push(serde_json::json!({
                     "slot_id": slot_id,
                     "path": rel,
-                    "display_name": record.display_name,
+                    "display_name": canonical.display_name,
                 }));
             }
             if let (Some(root), Some(ver_dir)) = (versions_root, &install.active_version_dir) {
@@ -225,7 +255,8 @@ pub fn export_overlay_zip(
                         .join("fonts")
                         .join("families")
                         .join(format!("{}.json", fam.family_key));
-                    if let Ok(raw) = std::fs::read(&src)
+                    if !is_reparse_or_symlink(&src)
+                        && let Ok(raw) = std::fs::read(&src)
                         && let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&raw)
                         && let Some(faces) = val.get_mut("faces").and_then(|v| v.as_array_mut())
                     {
@@ -249,7 +280,7 @@ pub fn export_overlay_zip(
             manifest_items.push(serde_json::json!({
                 "slot_id": slot_id,
                 "path": rel,
-                "display_name": record.display_name,
+                "display_name": canonical.display_name,
             }));
         }
     }

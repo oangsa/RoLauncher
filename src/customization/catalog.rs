@@ -263,6 +263,17 @@ pub fn lookup_slot(id: &str) -> Option<&'static SlotDefinition> {
     CUSTOMIZATION_CATALOG.iter().find(|slot| slot.id == id)
 }
 
+/// Canonical lowercase file extensions permitted for persisted blobs in `AssetStore`.
+pub fn allowed_stored_extensions(format: SlotFormat) -> &'static [&'static str] {
+    match format {
+        SlotFormat::PngCursor => &["png"],
+        SlotFormat::FontTtfOtf => &["ttf", "otf"],
+        SlotFormat::EmojiTtf => &["ttf"],
+        SlotFormat::AudioOgg => &["ogg"],
+        SlotFormat::AudioMp3 => &["mp3"],
+    }
+}
+
 /// Returns serializable metadata for all allowlisted customization slots.
 pub fn catalog_views() -> Vec<SlotCatalogView> {
     CUSTOMIZATION_CATALOG.iter().map(Into::into).collect()
