@@ -1,11 +1,61 @@
 //! Floating menus shared by workspace controls.
 
 use crate::app::RoLauncherApp;
-use crate::components::primitives::icon;
+use crate::components::primitives::{ButtonVariant, icon, icon_button};
 use crate::state::OpenMenu;
 use crate::theme::{AppTheme, DensityTokens};
-use gpui::{Context, Window, anchored, container_query, deferred, div, prelude::*, px};
+use gpui::{
+    Context, SharedString, Window, anchored, container_query, deferred, div, prelude::*, px,
+};
 use std::rc::Rc;
+
+/// Trailing help with a hover tooltip and a popover for click or keyboard use.
+pub fn info_tip(
+    id: (&'static str, usize),
+    help: impl Into<SharedString>,
+    open_menu: Option<OpenMenu>,
+    theme: &AppTheme,
+    density: &DensityTokens,
+    cx: &Context<RoLauncherApp>,
+) -> impl IntoElement {
+    let menu = OpenMenu::Info(id.0, id.1);
+    let help = help.into();
+    let open = open_menu == Some(menu);
+    let entity = cx.entity();
+    let trigger = icon_button(
+        "info-icon",
+        "\u{e946}",
+        help.clone(),
+        ButtonVariant::Subtle,
+        false,
+        true,
+        theme,
+        density,
+        move |_, cx| {
+            cx.stop_propagation();
+            entity.update(cx, |app, cx| {
+                app.open_menu = (app.open_menu != Some(menu)).then_some(menu);
+                cx.notify();
+            });
+        },
+    );
+    div()
+        .id(format!("help-{}-{}", id.0, id.1))
+        .relative()
+        .flex_shrink_0()
+        .child(trigger)
+        .when(open, |tip| {
+            tip.child(popover(
+                true,
+                popover_box(theme)
+                    .w(px(275.0))
+                    .p(px(10.0))
+                    .text_size(px(density.font_caption))
+                    .text_color(theme.text_primary)
+                    .child(help),
+            ))
+        })
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_dropdown(

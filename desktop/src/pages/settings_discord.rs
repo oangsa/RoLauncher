@@ -1,6 +1,7 @@
 //! Discord notifications and Discord bot slash-command configuration.
 
 use crate::app::{RoLauncherApp, on_action};
+use crate::components::menu::info_tip;
 use crate::components::primitives::{
     ButtonVariant, badge, button, card, checkbox, section_title, status_badge,
 };
@@ -71,12 +72,22 @@ pub fn render(
     });
 
     let webhook_card = card(&theme, &density)
-        .child(section_title(
-            "Webhook notifications",
-            Some("Create a webhook in Discord / Integrations. Applies to all accounts.".into()),
-            &theme,
-            &density,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(section_title("Webhook notifications", None, &theme, &density))
+                .child(info_tip(
+                    ("discord-webhook", 0),
+                    "Create a webhook in Discord Integrations. Applies to all accounts; error alerts include a game screenshot when available.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .flex()
@@ -113,18 +124,26 @@ pub fn render(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(density.font_caption))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child("Webhook URL · masked, never revealed from saved state"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(density.font_caption))
+                                .text_color(theme.text_secondary)
+                                .child("Webhook URL"),
+                        )
+                        .child(info_tip(
+                            ("discord-webhook", 1),
+                            "Masked and never revealed from saved state. Leave blank to keep the saved webhook.",
+                            app.open_menu,
+                            &theme,
+                            &density,
+                            cx,
+                        )),
                 )
-                .child(app.discord_webhook_input.clone())
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .text_color(theme.text_muted)
-                        .child("Leave unchanged to keep the saved webhook."),
-                ),
+                .child(app.discord_webhook_input.clone()),
         )
         .child(
             div()
@@ -134,7 +153,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(button(
                     "discord-webhook-save",
-                    "Save webhook",
+                    "Save",
                     ButtonVariant::Primary,
                     busy || !ready,
                     false,
@@ -144,7 +163,7 @@ pub fn render(
                 ))
                 .child(button(
                     "discord-webhook-test",
-                    "Send test",
+                    "Test",
                     ButtonVariant::Secondary,
                     busy || !ready,
                     false,
@@ -154,7 +173,7 @@ pub fn render(
                 ))
                 .child(button(
                     "discord-webhook-remove",
-                    "Remove webhook",
+                    "Remove",
                     ButtonVariant::Danger,
                     busy || !ready,
                     false,
@@ -188,13 +207,7 @@ pub fn render(
                         theme.border_subtle
                     },
                     &density,
-                ))
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .text_color(theme.text_muted)
-                        .child("Error alerts include a game screenshot when available."),
-                ),
+                )),
         );
 
     let bot_enabled_draft = app.bot_enabled_draft;
@@ -206,41 +219,59 @@ pub fn render(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(section_title(
-                    "Bot commands",
-                    Some("Install with bot and applications.commands scopes (View Channel, Send Messages, Embed Links).".into()),
-                    &theme,
-                    &density,
-                ))
-                .child(status_badge(
-                    match bot_conn {
-                        "online" => "running",
-                        "starting" => "launching",
-                        _ => "needs_attention",
-                    },
-                    bot_conn_label,
-                    &theme,
-                    &density,
-                )),
+                .child(section_title("Bot commands", None, &theme, &density))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(status_badge(
+                            match bot_conn {
+                                "online" => "running",
+                                "starting" => "launching",
+                                _ => "needs_attention",
+                            },
+                            bot_conn_label,
+                            &theme,
+                            &density,
+                        ))
+                        .child(info_tip(
+                            ("discord-bot", 0),
+                            "Install with bot and applications.commands scopes (View Channel, Send Messages, Embed Links). Only listed users can run commands.",
+                            app.open_menu,
+                            &theme,
+                            &density,
+                            cx,
+                        )),
+                ),
         )
         .child(
             div()
-                .text_size(px(density.font_caption))
-                .text_color(theme.text_muted)
-                .child("Only listed users can run /action, /status-register, /resources, and /resources-register."),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(checkbox(
+                    "discord-bot-enabled-check",
+                    bot_enabled_draft,
+                    Some("Enable slash commands".into()),
+                    busy || !ready,
+                    &theme,
+                    &density,
+                    on_action(cx, |this, _w, cx| {
+                        this.bot_enabled_draft = !this.bot_enabled_draft;
+                        cx.notify();
+                    }),
+                ))
+                .child(info_tip(
+                    ("discord-bot", 1),
+                    "Enables /action, /status-register, /resources, and /resources-register.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
         )
-        .child(checkbox(
-            "discord-bot-enabled-check",
-            bot_enabled_draft,
-            Some("Enable /action, /status-register, /resources, and /resources-register".into()),
-            busy || !ready,
-            &theme,
-            &density,
-            on_action(cx, |this, _w, cx| {
-                this.bot_enabled_draft = !this.bot_enabled_draft;
-                cx.notify();
-            }),
-        ))
         .child(
             div()
                 .flex()
@@ -248,10 +279,24 @@ pub fn render(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(density.font_caption))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child("Bot token · blank keeps saved token"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(density.font_caption))
+                                .text_color(theme.text_secondary)
+                                .child("Bot token"),
+                        )
+                        .child(info_tip(
+                            ("discord-bot", 2),
+                            "Leave blank to keep the saved bot token.",
+                            app.open_menu,
+                            &theme,
+                            &density,
+                            cx,
+                        )),
                 )
                 .child(app.discord_bot_token_input.clone()),
         )
@@ -271,9 +316,8 @@ pub fn render(
                         .child(
                             div()
                                 .text_size(px(density.font_caption))
-                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_secondary)
-                                .child("Server ID (Guild ID)"),
+                                .child("Server ID"),
                         )
                         .child(app.discord_guild_input.clone()),
                 )
@@ -286,10 +330,24 @@ pub fn render(
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(density.font_caption))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .child("Allowed user IDs · comma separated"),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(density.font_caption))
+                                        .text_color(theme.text_secondary)
+                                        .child("Allowed user IDs"),
+                                )
+                                .child(info_tip(
+                                    ("discord-bot", 3),
+                                    "Comma-separated Discord user IDs allowed to control RoLauncher.",
+                                    app.open_menu,
+                                    &theme,
+                                    &density,
+                                    cx,
+                                )),
                         )
                         .child(app.discord_users_input.clone()),
                 ),
@@ -302,7 +360,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(button(
                     "discord-bot-save",
-                    "Save bot",
+                    "Save",
                     ButtonVariant::Primary,
                     busy || !ready,
                     false,
@@ -342,7 +400,7 @@ pub fn render(
                 ))
                 .child(button(
                     "discord-bot-remove",
-                    "Remove bot",
+                    "Remove",
                     ButtonVariant::Secondary,
                     busy || !ready,
                     false,
@@ -355,7 +413,7 @@ pub fn render(
             div()
                 .text_size(px(density.font_caption))
                 .text_color(theme.text_muted)
-                .child(format!("Save, then Start or Restart to connect. {bot_status_text}")),
+                .child(bot_status_text),
         );
 
     div()

@@ -1,6 +1,6 @@
 //! Roblox Player installation discovery, backup management, and safe ClientAppSettings.json sync.
 
-use super::validation::validate_flags_strict;
+use super::validation::{normalize_bool_value, validate_flags_strict};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -770,6 +770,27 @@ pub fn synchronize_client_settings(
     }
 
     if saved.sync_enabled {
+        // Unowned settings can also contain a renderer preference. Refuse to write
+        // a conflicting pair while preserving those settings for the user.
+        let renderers = [
+            "FFlagDebugGraphicsPreferD3D11",
+            "FFlagDebugGraphicsPreferVulkan",
+            "FFlagDebugGraphicsPreferOpenGL",
+        ];
+        if let Some(selected) = renderers
+            .iter()
+            .find(|key| saved.flags.get(**key).is_some_and(|value| value == "True"))
+            && unrelated_keys.iter().any(|(name, value)| {
+                renderers
+                    .iter()
+                    .any(|key| key != selected && name.eq_ignore_ascii_case(key))
+                    && normalize_bool_value(value).as_deref() == Some("True")
+            })
+        {
+            return Err(SyncError::ExternalModification(
+                "An external Roblox renderer preference conflicts with this configuration. Review the installation's ClientAppSettings.json before applying.".into(),
+            ));
+        }
         let mut merged = unrelated_keys;
         for (k, v) in &saved.flags {
             merged.insert(k.clone(), Value::String(v.clone()));

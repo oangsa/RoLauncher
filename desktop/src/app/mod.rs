@@ -93,6 +93,7 @@ pub struct RoLauncherApp {
     pub tab_anim_started: Option<Instant>,
     pub tab_scroll_handles: HashMap<NavTab, ScrollHandle>,
     pub modal: ActiveModal,
+    pub lookup: crate::lookup::LookupHost,
     pub open_menu: Option<OpenMenu>,
     pub busy: bool,
     pub saving: bool,
@@ -336,6 +337,7 @@ impl RoLauncherApp {
             loaded: false,
             draft_sync_enabled: false,
             draft_flags: std::collections::BTreeMap::new(),
+            draft_revision: None,
             unsupported_draft: std::collections::BTreeMap::new(),
             validation_issues: Vec::new(),
             warnings: Vec::new(),
@@ -354,6 +356,7 @@ impl RoLauncherApp {
             loaded: false,
             section: RobloxSection::Graphics,
             category: CustomizationCategory::Cursor,
+            show_advanced: false,
             draft_sync_enabled: false,
             draft_slots: std::collections::BTreeMap::new(),
             draft_font_mapping: Default::default(),
@@ -387,6 +390,7 @@ impl RoLauncherApp {
             tab_anim_started: None,
             tab_scroll_handles,
             modal: ActiveModal::None,
+            lookup: crate::lookup::LookupHost::default(),
             open_menu: None,
             busy: false,
             saving: false,
@@ -509,6 +513,7 @@ impl RoLauncherApp {
         if let ActiveModal::Token(tm) = &mut self.modal {
             tm.token_input.update(cx, |ti, cx| ti.set_text("", cx));
         }
+        crate::lookup::reset(self);
         self.modal = ActiveModal::None;
         cx.notify();
     }
@@ -670,9 +675,12 @@ impl RoLauncherApp {
     fn on_dismiss_overlay_action(
         &mut self,
         _: &DismissOverlay,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::lookup::dismiss(self, window, cx) {
+            return;
+        }
         if self.open_menu.is_some() {
             self.open_menu = None;
             cx.notify();
@@ -710,6 +718,8 @@ impl RoLauncherApp {
             nav = nav.child(
                 div()
                     .id(("nav-tab", idx))
+                    .role(gpui::Role::Button)
+                    .aria_label(tab.label())
                     .tab_index((idx + 1) as isize)
                     .tab_stop(true)
                     .relative()
@@ -947,6 +957,8 @@ impl Render for RoLauncherApp {
 
         let page_content = pages::render_active_page(self, window, cx);
         let modal_overlay = dialogs::render_active_modal(self, window, cx);
+        crate::lookup::ensure_focus(self, window, cx);
+        let lookup_overlay = crate::lookup::render(self, window, cx);
 
         let main_col = div()
             .flex_1()
@@ -1042,6 +1054,18 @@ impl Render for RoLauncherApp {
                             | OpenMenu::SettingsJoinType
                             | OpenMenu::SettingsServer
                             | OpenMenu::SettingsBackup
+                            | OpenMenu::Info(..)
+                            | OpenMenu::RobloxMsaa
+                            | OpenMenu::RobloxTexture
+                            | OpenMenu::RobloxRenderer
+                            | OpenMenu::RobloxDpi
+                            | OpenMenu::RobloxFullscreen
+                            | OpenMenu::RobloxFrmQuality
+                            | OpenMenu::RobloxMeshDetail
+                            | OpenMenu::RobloxGrass
+                            | OpenMenu::RobloxAddCatalogFlag
+                            | OpenMenu::RobloxBackup
+                            | OpenMenu::RobloxCustomizationBackup
                     )
                 ) {
                     this.open_menu = None;
@@ -1051,6 +1075,7 @@ impl Render for RoLauncherApp {
             .child(sidebar)
             .child(main_col)
             .when_some(modal_overlay, |root, modal| root.child(modal))
+            .when_some(lookup_overlay, |root, overlay| root.child(overlay))
     }
 }
 

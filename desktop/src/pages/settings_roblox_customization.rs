@@ -1,7 +1,7 @@
 //! Settings → Roblox → Customization view: Cursors, Fonts, Emoji, Sounds, Packages, and Backups.
 
 use crate::app::{RoLauncherApp, on_action, on_select};
-use crate::components::menu::settings_dropdown;
+use crate::components::menu::{info_tip, settings_dropdown};
 use crate::components::primitives::{
     BannerTone, ButtonVariant, badge, banner, button, card, checkbox, section_title,
     segmented_control,
@@ -23,6 +23,7 @@ pub fn render(
     let density = app.density();
     let busy = app.busy;
     let loaded = app.customization.loaded;
+    let show_advanced = app.customization.show_advanced;
     let unsaved = app.customization.has_unsaved_changes();
 
     let view = app.customization.view.clone();
@@ -84,8 +85,8 @@ pub fn render(
 
     let active_ver_text = install
         .and_then(|i| i.active_version.as_deref())
-        .map(|v| format!("Active Roblox Player: {v}"))
-        .unwrap_or_else(|| "Active Roblox Player: not detected".to_string());
+        .map(|v| format!("Player: {v}"))
+        .unwrap_or_else(|| "Player unavailable".to_string());
 
     let status_message = sync_status
         .map(|s| s.message.clone())
@@ -97,9 +98,9 @@ pub fn render(
     let is_cleanup_pending = sync_status.is_some_and(|s| s.kind == "cleanup_pending");
 
     let save_label = if app.customization.draft_sync_enabled {
-        "Save & apply"
+        "Apply"
     } else {
-        "Save changes"
+        "Save"
     };
     let can_save = loaded && !busy;
 
@@ -113,8 +114,8 @@ pub fn render(
                 .justify_between()
                 .gap(px(8.0))
                 .child(section_title(
-                    "Client asset synchronization",
-                    Some(format!("{active_ver_text} — {status_message}").into()),
+                    "Sync",
+                    show_advanced.then(|| active_ver_text.into()),
                     &theme,
                     &density,
                 ))
@@ -142,31 +143,54 @@ pub fn render(
                         )),
                 ),
         )
-        .child(checkbox(
-            "roblox-cust-sync-toggle",
-            app.customization.draft_sync_enabled,
-            Some("Apply managed cosmetic assets to active Roblox Player installation".into()),
-            busy || !loaded,
-            &theme,
-            &density,
-            on_action(cx, |this, _w, cx| {
-                this.customization.draft_sync_enabled = !this.customization.draft_sync_enabled;
-                cx.notify();
-            }),
-        ))
         .child(
             div()
-                .pl(px(24.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(checkbox(
+                    "roblox-cust-sync-toggle",
+                    app.customization.draft_sync_enabled,
+                    Some("Sync with Roblox".into()),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    on_action(cx, |this, _w, cx| {
+                        this.customization.draft_sync_enabled =
+                            !this.customization.draft_sync_enabled;
+                        cx.notify();
+                    }),
+                ))
+                .child(info_tip(
+                    ("cust-sync", 0),
+                    if show_advanced {
+                        format!(
+                            "{status_message} Applies allowlisted cosmetic assets with original-file backup and clean restoration. Not officially endorsed by Roblox."
+                        )
+                    } else {
+                        "Applies allowlisted cosmetic cursors, fonts, emoji, and sounds with original-file backup and clean restoration. Not officially endorsed by Roblox.".into()
+                    },
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        )
+        .child(
+            div()
                 .text_size(px(density.font_caption))
-                .text_color(theme.text_muted)
-                .child("Applies only allowlisted cosmetic assets (cursors, fonts, emoji, sounds) with original-file backup and clean restoration. No code injection or binary patching. Applies globally to future Roblox launches."),
+                .text_color(theme.text_secondary)
+                .child("Shared across accounts. Restart Roblox after applying."),
         );
 
     if running_count > 0 {
         status_card = status_card.child(banner(
             "cust-running-banner",
             BannerTone::Info,
-            format!("{running_count} Roblox client(s) currently running. RoLauncher will not close them automatically; restart them to load updated assets."),
+            format!(
+                "{running_count} Roblox client(s) running. Restart them to load updated assets."
+            ),
             None,
             None,
             &theme,
@@ -206,7 +230,7 @@ pub fn render(
         status_card = status_card.child(banner(
             "cust-external-conflict-banner",
             BannerTone::Warning,
-            format!("{count} customized asset file(s) changed outside RoLauncher. Back up & apply to snapshot external changes before overwriting."),
+            format!("{count} customized file(s) changed outside RoLauncher."),
             None,
             None,
             &theme,
@@ -266,7 +290,7 @@ pub fn render(
                     on_action(cx, |this, _w, cx| {
                         this.modal = ActiveModal::Confirm(ConfirmModal {
                             title: "Back up & apply customization?".into(),
-                            body: "RoLauncher will snapshot the externally modified Roblox asset files into a backup, then apply your configuration.".into(),
+                            body: "RoLauncher backs up the externally modified asset files before applying your configuration.".into(),
                             confirm_label: "Back up & apply".into(),
                             dangerous: true,
                             action: ConfirmAction::OverwriteExternalCustomization,
@@ -277,7 +301,7 @@ pub fn render(
             })
             .child(button(
                 "cust-discard-btn",
-                "Discard draft",
+                "Discard",
                 ButtonVariant::Secondary,
                 busy || !unsaved,
                 false,
@@ -285,42 +309,74 @@ pub fn render(
                 &density,
                 on_action(cx, |this, _w, cx| this.discard_customization_draft(cx)),
             ))
-            .child(button(
-                "cust-refresh-btn",
-                "Refresh status",
-                ButtonVariant::Secondary,
-                busy,
-                false,
-                &theme,
-                &density,
-                on_action(cx, |this, _w, cx| this.refresh_customization(false, cx)),
-            )),
+            .when(show_advanced || !loaded, |row| {
+                row.child(button(
+                    "cust-refresh-btn",
+                    "Refresh",
+                    ButtonVariant::Secondary,
+                    busy,
+                    false,
+                    &theme,
+                    &density,
+                    on_action(cx, |this, _w, cx| this.refresh_customization(false, cx)),
+                ))
+            }),
     );
 
-    // ---- Category Selector + Category Content ----
-    let cat_selector = segmented_control(
-        "cust-category-seg",
-        &[
-            ("cursor", "Cursor"),
-            ("fonts", "Fonts"),
-            ("emoji", "Emoji"),
-            ("sounds", "Sounds"),
-        ],
-        app.customization.category.key(),
-        false,
-        &theme,
-        &density,
-        on_select(cx, |this, key, _w, cx| {
-            let next = CustomizationCategory::from_key(&key);
-            if this.customization.category != next {
-                if this.customization.category == CustomizationCategory::Sounds {
-                    this.stop_sound_preview();
+    // ---- Category Selector + Packages/Backups Toggle ----
+    let cat_bar = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(segmented_control(
+            "cust-category-seg",
+            &[
+                ("cursor", "Cursor"),
+                ("fonts", "Fonts"),
+                ("emoji", "Emoji"),
+                ("sounds", "Sounds"),
+            ],
+            app.customization.category.key(),
+            false,
+            &theme,
+            &density,
+            on_select(cx, |this, key, _w, cx| {
+                let next = CustomizationCategory::from_key(&key);
+                if this.customization.category != next {
+                    if this.customization.category == CustomizationCategory::Sounds {
+                        this.stop_sound_preview();
+                    }
+                    this.customization.category = next;
+                    this.open_menu = None;
+                    cx.notify();
                 }
-                this.customization.category = next;
+            }),
+        ))
+        .child(button(
+            "cust-advanced-toggle",
+            if show_advanced {
+                "Hide packages & backups"
+            } else {
+                "Packages & backups"
+            },
+            if show_advanced {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            false,
+            false,
+            &theme,
+            &density,
+            on_action(cx, |this, _w, cx| {
+                this.customization.show_advanced = !this.customization.show_advanced;
+                this.open_menu = None;
                 cx.notify();
-            }
-        }),
-    );
+            }),
+        ));
 
     let category_card = match app.customization.category {
         CustomizationCategory::Cursor => render_cursor_card(app, &catalog, &theme, &density, cx),
@@ -333,12 +389,22 @@ pub fn render(
 
     // ---- Import / Export / Reset Card ----
     let io_card = card(&theme, &density)
-        .child(section_title(
-            "Packages & defaults",
-            Some("Import or export customization packages, export a standard Roblox content overlay ZIP, or restore Roblox defaults.".into()),
-            &theme,
-            &density,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(section_title("Packages & defaults", None, &theme, &density))
+                .child(info_tip(
+                    ("cust-io", 0),
+                    "Import or export .rocustom.json packages, export a Roblox content overlay ZIP, or restore Roblox defaults.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .flex()
@@ -347,7 +413,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(button(
                     "cust-import-pkg",
-                    "Import package…",
+                    "Import…",
                     ButtonVariant::Secondary,
                     busy,
                     false,
@@ -359,7 +425,7 @@ pub fn render(
                 ))
                 .child(button(
                     "cust-export-pkg",
-                    "Export package (.rocustom.json)…",
+                    "Export .rocustom…",
                     ButtonVariant::Secondary,
                     busy || !loaded,
                     false,
@@ -371,7 +437,7 @@ pub fn render(
                 ))
                 .child(button(
                     "cust-export-zip",
-                    "Export Roblox overlay (.zip)…",
+                    "Export .zip…",
                     ButtonVariant::Secondary,
                     busy || !loaded,
                     false,
@@ -383,7 +449,7 @@ pub fn render(
                 ))
                 .child(button(
                     "cust-reset-all",
-                    "Reset all to Roblox defaults…",
+                    "Reset defaults…",
                     ButtonVariant::Danger,
                     busy || !loaded,
                     false,
@@ -392,7 +458,7 @@ pub fn render(
                     on_action(cx, |this, _w, cx| {
                         this.modal = ActiveModal::Confirm(ConfirmModal {
                             title: "Reset all customization to Roblox defaults?".into(),
-                            body: "Creates a backup, clears all custom cursors, fonts, emoji, and sounds, and restores Roblox's original files (preserving any externally edited files).".into(),
+                            body: "Creates a backup, clears custom cursors, fonts, emoji, and sounds, and restores Roblox originals while preserving external edits.".into(),
                             confirm_label: "Reset to defaults".into(),
                             dangerous: true,
                             action: ConfirmAction::ResetCustomization,
@@ -435,12 +501,22 @@ pub fn render(
     let restore_target = selected_backup.clone();
 
     let backup_card = card(&theme, &density)
-        .child(section_title(
-            "Customization backups",
-            Some("Automatic snapshots are created before overwrites, resets, and restores. Up to 20 customization backups are retained.".into()),
-            &theme,
-            &density,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(section_title("Backups", None, &theme, &density))
+                .child(info_tip(
+                    ("cust-backups", 0),
+                    "Automatic snapshots are created before overwrites, resets, and restores. Up to 20 customization backups are retained.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .flex()
@@ -449,7 +525,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(button(
                     "cust-backup-create",
-                    "Create backup",
+                    "Back up",
                     ButtonVariant::Primary,
                     busy || !loaded,
                     false,
@@ -459,7 +535,7 @@ pub fn render(
                 ))
                 .child(button(
                     "cust-backup-restore",
-                    "Restore backup…",
+                    "Restore…",
                     ButtonVariant::Danger,
                     busy || restore_target.is_none(),
                     false,
@@ -499,10 +575,9 @@ pub fn render(
         .flex_col()
         .gap(px(density.section_gap))
         .child(status_card)
-        .child(div().flex().flex_row().child(cat_selector))
+        .child(cat_bar)
         .child(category_card)
-        .child(io_card)
-        .child(backup_card)
+        .when(show_advanced, |page| page.child(io_card).child(backup_card))
         .into_any_element()
 }
 
@@ -529,24 +604,36 @@ fn render_cursor_card(
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .child(section_title(
-                "Cursors & Shift Lock",
-                Some("Customize pointer and Shift Lock cursors. Accepts PNG, ICO, CUR, or static first-frame ANI (up to 512×512 px).".into()),
-                theme,
-                density,
-            ))
-            .child(button(
-                "cust-reset-cursors",
-                "Reset cursors to default",
-                ButtonVariant::Secondary,
-                busy || !loaded,
-                true,
-                theme,
-                density,
-                on_action(cx, |this, _w, cx| {
-                    this.reset_customization_category_draft(CustomizationCategory::Cursor, cx);
-                }),
-            )),
+            .child(section_title("Cursors & Shift Lock", None, theme, density))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(button(
+                        "cust-reset-cursors",
+                        "Reset",
+                        ButtonVariant::Secondary,
+                        busy || !loaded,
+                        true,
+                        theme,
+                        density,
+                        on_action(cx, |this, _w, cx| {
+                            this.reset_customization_category_draft(
+                                CustomizationCategory::Cursor,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(info_tip(
+                        ("cust-cursors", 0),
+                        "Customize pointer and Shift Lock cursors. Accepts PNG, ICO, CUR, or static first-frame ANI (up to 512×512 px).",
+                        app.open_menu,
+                        theme,
+                        density,
+                        cx,
+                    )),
+            ),
     );
 
     for (idx, slot) in cursor_slots.into_iter().enumerate() {
@@ -583,7 +670,8 @@ fn render_cursor_card(
         let meta_line = record
             .as_ref()
             .map(|r| format!("{} — {}", r.display_name, format_preview_summary(r)))
-            .unwrap_or_else(|| format!("Using Roblox default ({})", slot.compatibility_note));
+            .unwrap_or_else(|| "Roblox default".to_string());
+        let slot_tip = format!("{} {}", slot.description, slot.compatibility_note);
 
         let slot_pick = slot.id.clone();
         let slot_label = slot.label.clone();
@@ -636,12 +724,6 @@ fn render_cursor_card(
                                 .child(
                                     div()
                                         .text_size(px(density.font_caption))
-                                        .text_color(theme.text_secondary)
-                                        .child(slot.description),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(density.font_caption))
                                         .text_color(theme.text_muted)
                                         .child(meta_line),
                                 ),
@@ -658,7 +740,7 @@ fn render_cursor_card(
                             if record.is_some() {
                                 "Change…"
                             } else {
-                                "Select file…"
+                                "Select…"
                             },
                             ButtonVariant::Secondary,
                             busy || !loaded,
@@ -686,7 +768,15 @@ fn render_cursor_card(
                                     this.remove_draft_customization_slot(&slot_rm, cx);
                                 }),
                             ))
-                        }),
+                        })
+                        .child(info_tip(
+                            ("cust-cursor-slot", idx),
+                            slot_tip,
+                            app.open_menu,
+                            theme,
+                            density,
+                            cx,
+                        )),
                 ),
         );
     }
@@ -760,29 +850,38 @@ fn render_fonts_card(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(section_title(
-                    "Game font",
-                    Some(
-                        slot.as_ref()
-                            .map(|s| s.compatibility_note.clone())
-                            .unwrap_or_else(|| "Single-face TTF or OTF font.".into())
-                            .into(),
-                    ),
-                    theme,
-                    density,
-                ))
-                .child(button(
-                    "cust-reset-fonts",
-                    "Reset font to default",
-                    ButtonVariant::Secondary,
-                    busy || !loaded,
-                    true,
-                    theme,
-                    density,
-                    on_action(cx, |this, _w, cx| {
-                        this.reset_customization_category_draft(CustomizationCategory::Fonts, cx);
-                    }),
-                )),
+                .child(section_title("Game font", None, theme, density))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(button(
+                            "cust-reset-fonts",
+                            "Reset",
+                            ButtonVariant::Secondary,
+                            busy || !loaded,
+                            true,
+                            theme,
+                            density,
+                            on_action(cx, |this, _w, cx| {
+                                this.reset_customization_category_draft(
+                                    CustomizationCategory::Fonts,
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(info_tip(
+                            ("cust-fonts", 0),
+                            slot.as_ref()
+                                .map(|s| s.compatibility_note.clone())
+                                .unwrap_or_else(|| "Single-face TTF or OTF font.".into()),
+                            app.open_menu,
+                            theme,
+                            density,
+                            cx,
+                        )),
+                ),
         )
         .child(render_asset_header_row(
             "font_custom",
@@ -948,35 +1047,46 @@ fn render_emoji_card(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(section_title(
-                    "Emoji font (TwemojiMozilla.ttf)",
-                    Some(
-                        slot.as_ref()
-                            .map(|s| s.compatibility_note.clone())
-                            .unwrap_or_else(|| "Overrides Roblox's TwemojiMozilla.ttf emoji font.".into())
-                            .into(),
-                    ),
-                    theme,
-                    density,
-                ))
-                .child(button(
-                    "cust-reset-emoji",
-                    "Reset emoji to default",
-                    ButtonVariant::Secondary,
-                    busy || !loaded,
-                    true,
-                    theme,
-                    density,
-                    on_action(cx, |this, _w, cx| {
-                        this.reset_customization_category_draft(CustomizationCategory::Emoji, cx);
-                    }),
-                )),
+                .child(section_title("Emoji font", None, theme, density))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(button(
+                            "cust-reset-emoji",
+                            "Reset",
+                            ButtonVariant::Secondary,
+                            busy || !loaded,
+                            true,
+                            theme,
+                            density,
+                            on_action(cx, |this, _w, cx| {
+                                this.reset_customization_category_draft(
+                                    CustomizationCategory::Emoji,
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(info_tip(
+                            ("cust-emoji", 0),
+                            slot.as_ref()
+                                .map(|s| s.compatibility_note.clone())
+                                .unwrap_or_else(|| {
+                                    "Overrides TwemojiMozilla.ttf. RobloxEmoji.ttf UI icons stay untouched.".into()
+                                }),
+                            app.open_menu,
+                            theme,
+                            density,
+                            cx,
+                        )),
+                ),
         )
         .child(render_asset_header_row(
             "emoji_font",
             "Emoji font",
             record.as_ref(),
-            "Using Roblox's default TwemojiMozilla.ttf emoji font. RobloxEmoji.ttf UI icons stay untouched.",
+            "Roblox default (TwemojiMozilla.ttf)",
             "Select emoji font (.ttf)",
             busy || !loaded,
             theme,
@@ -1069,24 +1179,36 @@ fn render_sounds_card(
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .child(section_title(
-                "Character & death sounds",
-                Some("Customize Roblox character and death sounds. MP3 slots support in-app playback preview; OGG slots show validated codec metadata.".into()),
-                theme,
-                density,
-            ))
-            .child(button(
-                "cust-reset-sounds",
-                "Reset sounds to default",
-                ButtonVariant::Secondary,
-                busy || !loaded,
-                true,
-                theme,
-                density,
-                on_action(cx, |this, _w, cx| {
-                    this.reset_customization_category_draft(CustomizationCategory::Sounds, cx);
-                }),
-            )),
+            .child(section_title("Character & death sounds", None, theme, density))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(button(
+                        "cust-reset-sounds",
+                        "Reset",
+                        ButtonVariant::Secondary,
+                        busy || !loaded,
+                        true,
+                        theme,
+                        density,
+                        on_action(cx, |this, _w, cx| {
+                            this.reset_customization_category_draft(
+                                CustomizationCategory::Sounds,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(info_tip(
+                        ("cust-sounds", 0),
+                        "MP3 slots support in-app playback preview; OGG slots show validated codec metadata.",
+                        app.open_menu,
+                        theme,
+                        density,
+                        cx,
+                    )),
+            ),
     );
 
     for (idx, slot) in sound_slots.into_iter().enumerate() {
@@ -1101,7 +1223,8 @@ fn render_sounds_card(
         let meta_text = record
             .as_ref()
             .map(|r| format!("{} — {}", r.display_name, format_preview_summary(r)))
-            .unwrap_or_else(|| format!("Using Roblox default — {}", slot.compatibility_note));
+            .unwrap_or_else(|| "Roblox default".to_string());
+        let sound_tip = slot.compatibility_note.clone();
 
         let slot_pick = slot.id.clone();
         let slot_label = slot.label.clone();
@@ -1201,7 +1324,7 @@ fn render_sounds_card(
                             if record.is_some() {
                                 "Change…"
                             } else {
-                                "Select file…"
+                                "Select…"
                             },
                             ButtonVariant::Secondary,
                             busy || !loaded,
@@ -1229,7 +1352,15 @@ fn render_sounds_card(
                                     this.remove_draft_customization_slot(&slot_rm, cx);
                                 }),
                             ))
-                        }),
+                        })
+                        .child(info_tip(
+                            ("cust-sound-slot", idx),
+                            sound_tip,
+                            app.open_menu,
+                            theme,
+                            density,
+                            cx,
+                        )),
                 ),
         );
     }
@@ -1329,7 +1460,7 @@ fn render_asset_header_row(
                     if record.is_some() {
                         "Change…"
                     } else {
-                        "Select file…"
+                        "Select…"
                     },
                     ButtonVariant::Secondary,
                     disabled,

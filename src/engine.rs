@@ -293,6 +293,10 @@ impl PendingExit {
 
 const OWNERSHIP_TIMEOUT_ERROR: &str = "Launch tracker has no verified instance. Recovery paused; use Stop, then Start after checking the client";
 const STARTUP_UNRESOLVED_ERROR: &str = "Roblox did not confirm client startup within the readiness window. Automatic launch is paused while watching for a late client; inspect Roblox or use Stop before retrying";
+const FASTFLAGS_BUSY_WAIT_ERROR: &str =
+    "Waiting for the FastFlag configuration operation to finish";
+const FASTFLAGS_LAUNCH_WARNING: &str =
+    "FastFlags could not be verified for this launch. Review Settings > Roblox.";
 const STARTUP_IN_PROGRESS_WAIT_ERROR: &str = "Roblox startup is still in progress; waiting for verified client ownership before starting the next account";
 const STARTUP_AMBIGUOUS_PROCESS_WAIT_ERROR: &str = "Waiting for an unverified Roblox process to finish startup inspection before launching the next account";
 const STARTUP_AMBIGUOUS_TIMEOUT_ERROR: &str = "Roblox startup verification timed out while an unverified process or bootstrapper remained present. Automatic launch is paused; inspect Roblox or use Stop before retrying";
@@ -2621,7 +2625,10 @@ impl Engine {
             }
             if matches!(
                 a.last_error.as_deref(),
-                Some(STARTUP_IN_PROGRESS_WAIT_ERROR) | Some(STARTUP_AMBIGUOUS_PROCESS_WAIT_ERROR)
+                Some(STARTUP_IN_PROGRESS_WAIT_ERROR)
+                    | Some(STARTUP_AMBIGUOUS_PROCESS_WAIT_ERROR)
+                    | Some(FASTFLAGS_BUSY_WAIT_ERROR)
+                    | Some(FASTFLAGS_LAUNCH_WARNING)
             ) {
                 a.last_error = None;
             }
@@ -2662,7 +2669,6 @@ impl Engine {
         if let Some(hook) = &self.0.pre_dispatch_hook {
             hook(&account.id, current_account.generation, &tracker);
         }
-        self.sync_fastflags_before_launch();
         self.sync_customization_before_launch();
         let launched =
             self.submit_launch_with_wait(&current_account, &target, slot_wait_ms, || {
@@ -2801,6 +2807,7 @@ impl Engine {
         generation: Uuid,
         tracker: &str,
         operation_id: Option<Uuid>,
+        defer_for_fastflags: bool,
     ) -> Result<(), String> {
         let context = serde_json::json!({
             "account_id": account_id.parse::<u64>().ok(),
@@ -2848,6 +2855,10 @@ impl Engine {
                 if clear_tracker {
                     account.tracker = None;
                     account.ownership_deadline = None;
+                    if defer_for_fastflags {
+                        account.next_retry = Some(Utc::now() + ChronoDuration::seconds(1));
+                        account.last_error = Some(FASTFLAGS_BUSY_WAIT_ERROR.into());
+                    }
                     if account.desired_running && account.status == Status::Launching {
                         account.status = if state.network_suspended {
                             Status::Backoff
@@ -2910,6 +2921,7 @@ impl Engine {
                 account.generation,
                 tracker,
                 account.operation_id,
+                reason == "fastflags_busy",
             )
             .map_err(|error| {
                 format!("Launch cancelled before dispatch: reservation cleanup failed: {error}")
@@ -2989,6 +3001,31 @@ impl Engine {
             );
         }
 
+        // The installation-wide settings transaction and protocol handoff must
+        // not overlap a configuration writer. Defer contention before taking
+        // the dispatch lock so Stop and shutdown can still proceed.
+        let (fastflags_guard, sync_warning) = match self.0.fastflag_sync_lock.try_lock() {
+            Ok(guard) => (guard, self.sync_fastflags_before_launch_locked().err()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return self.handle_launch_cancellation(account, wait_ms, "fastflags_busy", false);
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => {
+                (error.into_inner(), Some("configuration_lock_poisoned"))
+            }
+        };
+        if let Some(reason) = sync_warning {
+            self.0.journal.record(
+                "fastflags_launch_sync_skipped",
+                serde_json::json!({
+                    "account_id": account.id.parse::<u64>().ok(),
+                    "operation_id": account.operation_id,
+                    "generation": account.generation,
+                    "reason": reason,
+                    "dispatch_policy": "use_existing_configuration",
+                }),
+            );
+        }
+
         let _dispatch = self.0.dispatch_lock.lock().unwrap();
 
         let final_check = {
@@ -3029,10 +3066,20 @@ impl Engine {
                 "stage": "result",
                 "wait_ms": wait_ms,
                 "accepted_by_os": result.is_ok(),
+                "fastflags_sync_warning": sync_warning,
                 "reason": result.as_ref().err().map(|e| crate::diagnostics::reason(e)),
                 "error_code": result.as_ref().err().and_then(|e| crate::diagnostics::error_code(e)),
             }),
         );
+        drop(_dispatch);
+        drop(fastflags_guard);
+        if result.is_ok() && sync_warning.is_some() {
+            let _ = self.update(&account.id, account.generation, |current| {
+                if current.tracker == account.tracker && current.status == Status::Launching {
+                    current.last_error = Some(FASTFLAGS_LAUNCH_WARNING.into());
+                }
+            });
+        }
         result
     }
     fn expire_unowned_launches(&self, now: chrono::DateTime<Utc>) {
@@ -4894,6 +4941,193 @@ fn apply_failure(a: &mut Account, error: &Failure) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fastflags_busy_defers_dispatch_and_releases_the_launch_reservation() {
+        let (engine, path) = fixture(1);
+        engine.command("1", "start").unwrap();
+        let generation = engine.snapshot().accounts[0].generation;
+        engine
+            .update("1", generation, |account| {
+                account.tracker = Some("123456789012".into());
+                account.ownership_deadline = Some(Utc::now() + ChronoDuration::seconds(90));
+            })
+            .unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let versions = path.join("Versions");
+        let player = versions.join("version-a");
+        std::fs::create_dir_all(&player).unwrap();
+        std::fs::write(player.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        engine.set_fastflag_test_override(versions, Some("version-a".into()));
+        let settings = player.join("ClientSettings/ClientAppSettings.json");
+        let (locked, ready) = std::sync::mpsc::sync_channel(0);
+        let (release, done) = std::sync::mpsc::channel();
+        let writer = engine.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = writer.0.fastflag_sync_lock.lock().unwrap();
+            locked.send(()).unwrap();
+            done.recv_timeout(Duration::from_secs(10)).unwrap();
+            drop(_guard);
+            writer
+                .save_fastflags(fastflags::SaveFastFlagsRequest {
+                    sync_enabled: true,
+                    flags: std::collections::BTreeMap::from([(
+                        "FIntDebugForceMSAASamples".into(),
+                        "2".into(),
+                    )]),
+                    expected_revision: Some(0),
+                    conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+                })
+                .unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        let result = engine.submit_launch(&account, target, || {
+            Err("dispatch must wait for the configuration operation".into())
+        });
+        release.send(()).unwrap();
+        worker.join().unwrap();
+
+        assert_eq!(
+            result.unwrap_err(),
+            "Launch cancelled before dispatch: fastflags_busy"
+        );
+        let queued = engine.snapshot().accounts.remove(0);
+        assert!(queued.desired_running);
+        assert_eq!(queued.failures, 0);
+        assert!(queued.tracker.is_none());
+        assert!(queued.ownership_deadline.is_none());
+        assert_eq!(
+            queued.last_error.as_deref(),
+            Some(FASTFLAGS_BUSY_WAIT_ERROR)
+        );
+        assert!(launch_ready(&queued, queued.next_retry.unwrap()));
+        assert!(engine.0.journal.recent().iter().any(|row| {
+            row["event"] == "launch_cancelled" && row["details"]["reason"] == "fastflags_busy"
+        }));
+        assert!(
+            !engine
+                .0
+                .journal
+                .recent()
+                .iter()
+                .any(|row| row["event"] == "launch_submitted")
+        );
+        assert!(
+            engine
+                .submit_launch(&queued, target, || {
+                    let disk: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+                    assert_eq!(disk["FIntDebugForceMSAASamples"], "2");
+                    Ok(())
+                })
+                .is_ok()
+        );
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn fastflags_configuration_lock_stays_held_through_dispatch() {
+        let (engine, path) = fixture(1);
+        engine.command("1", "start").unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let versions = path.join("Versions");
+        for version in ["version-a", "version-b"] {
+            let player = versions.join(version);
+            std::fs::create_dir_all(&player).unwrap();
+            std::fs::write(player.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        }
+        engine.set_fastflag_test_override(versions.clone(), Some("version-a".into()));
+        engine
+            .save_fastflags(fastflags::SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: std::collections::BTreeMap::from([(
+                    "FIntDebugForceMSAASamples".into(),
+                    "2".into(),
+                )]),
+                expected_revision: None,
+                conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        engine.set_fastflag_test_override(versions.clone(), Some("version-b".into()));
+        engine.fail_next_database_save_for_test();
+        let new_settings = versions.join("version-b/ClientSettings/ClientAppSettings.json");
+
+        let writer = engine.clone();
+        engine
+            .submit_launch(&account, target, || {
+                assert!(
+                    !new_settings.exists(),
+                    "failed sync must roll back before dispatch"
+                );
+                assert!(
+                    engine
+                        .0
+                        .journal
+                        .recent()
+                        .iter()
+                        .any(|row| { row["event"] == "fastflags_launch_sync_skipped" })
+                );
+                let blocked = std::thread::spawn(move || {
+                    matches!(
+                        writer.0.fastflag_sync_lock.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    )
+                });
+                assert!(blocked.join().unwrap());
+                Ok(())
+            })
+            .unwrap();
+        assert!(engine.0.fastflag_sync_lock.try_lock().is_ok());
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn fastflags_same_version_external_edit_is_reported_at_dispatch() {
+        let (engine, path) = fixture(1);
+        engine.command("1", "start").unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let versions = path.join("Versions");
+        let player = versions.join("version-a");
+        std::fs::create_dir_all(&player).unwrap();
+        std::fs::write(player.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        engine.set_fastflag_test_override(versions, Some("version-a".into()));
+        engine
+            .save_fastflags(fastflags::SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: std::collections::BTreeMap::from([(
+                    "FIntDebugForceMSAASamples".into(),
+                    "2".into(),
+                )]),
+                expected_revision: Some(0),
+                conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        let settings = player.join("ClientSettings/ClientAppSettings.json");
+        let external = br#"{"FIntDebugForceMSAASamples":"4"}"#;
+        std::fs::write(&settings, external).unwrap();
+
+        engine
+            .submit_launch(&account, target, || {
+                assert_eq!(std::fs::read(&settings).unwrap(), external);
+                assert!(engine.0.journal.recent().iter().any(|row| {
+                    row["event"] == "fastflags_launch_sync_skipped"
+                        && row["details"]["reason"] == "external_configuration"
+                }));
+                Ok(())
+            })
+            .unwrap();
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn recovery_journal_correlates_commands_launches_signals_and_pause_without_secrets() {
         let (engine, path) = fixture(1);

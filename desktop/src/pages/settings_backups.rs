@@ -1,7 +1,7 @@
 //! Encrypted configuration backups: create, inspect, and restore snapshots safely.
 
 use crate::app::{RoLauncherApp, on_action};
-use crate::components::menu::settings_dropdown;
+use crate::components::menu::{info_tip, settings_dropdown};
 use crate::components::primitives::{ButtonVariant, button, card, section_title};
 use crate::state::{ActiveModal, ConfirmAction, ConfirmModal, OpenMenu};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
@@ -45,12 +45,27 @@ pub fn render(
     let restore_target = selected.clone();
 
     let backup_card = card(&theme, &density)
-        .child(section_title(
-            "Encrypted backups",
-            Some("Keeps 10 encrypted backups for this OS user. Stop all accounts before restoring; restored accounts stay stopped.".into()),
-            &theme,
-            &density,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(section_title("Encrypted backups", None, &theme, &density))
+                .child(info_tip(
+                    ("account-backups", 0),
+                    "Keeps 10 backups for this Windows user. Restored accounts stay stopped.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(density.font_caption))
+                .text_color(theme.text_secondary)
+                .child("Stop all accounts before restoring."),
+        )
         .child(
             div()
                 .flex()

@@ -1,7 +1,7 @@
 //! General settings page: appearance theme and close-to-tray behavior.
 
 use crate::app::{RoLauncherApp, on_action};
-use crate::components::menu::settings_dropdown;
+use crate::components::menu::{info_tip, settings_dropdown};
 use crate::components::primitives::{ButtonVariant, button, card, section_title};
 use crate::platform::appearance::AppearancePreference;
 use crate::state::OpenMenu;
@@ -56,10 +56,24 @@ pub fn render(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(density.font_caption))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child("On close"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(density.font_caption))
+                                .text_color(theme.text_secondary)
+                                .child("On close"),
+                        )
+                        .child(info_tip(
+                            ("close-behavior", 0),
+                            "Closing to the tray keeps automatic rejoin running. Roblox stays open when RoLauncher exits.",
+                            app.open_menu,
+                            &theme,
+                            &density,
+                            cx,
+                        )),
                 )
                 .child(settings_dropdown(
                     OpenMenu::SettingsClose,
@@ -79,7 +93,7 @@ pub fn render(
                     div()
                         .text_size(px(density.font_caption))
                         .text_color(theme.text_muted)
-                        .child("Exiting stops automatic rejoin; running Roblox windows stay open."),
+                        .child("Exit stops automatic rejoin."),
                 ),
         )
         .child(div().flex().flex_row().pt(px(4.0)).child(button(

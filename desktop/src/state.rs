@@ -4,9 +4,9 @@ use crate::components::primitives::BannerTone;
 use crate::components::text_input::TextInput;
 use crate::domain::customization::{CustomizationView, FontMappingConfig, ManagedAssetRecord};
 use crate::domain::fastflags::{FastFlagsView, ValidationIssueView};
-use crate::domain::models::{GameLookupResponse, LaunchProfile};
+use crate::domain::models::{GameLookupResponse, LaunchProfile, Target};
 use crate::platform::appearance::AppearancePreference;
-use gpui::{Entity, RenderImage};
+use gpui::{Entity, FocusHandle, RenderImage};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -132,6 +132,7 @@ pub enum OpenMenu {
     SettingsJoinType,
     SettingsServer,
     SettingsBackup,
+    Info(&'static str, usize),
     RobloxMsaa,
     RobloxTexture,
     RobloxRenderer,
@@ -168,6 +169,9 @@ pub struct AccountEditorModal {
     pub private_input: Entity<TextInput>,
     pub group_input: Entity<TextInput>,
     pub game_profile_id: Option<String>,
+    pub saved_game_label: Option<String>,
+    pub selected_game_snapshot: Option<Target>,
+    pub choose_game_focus: FocusHandle,
     pub auto_recovery: bool,
     pub fallback_policy: String,
     pub lookup_preview: Option<GameLookupResponse>,
@@ -253,6 +257,7 @@ pub struct RobloxFastFlagsState {
     pub loaded: bool,
     pub draft_sync_enabled: bool,
     pub draft_flags: BTreeMap<String, String>,
+    pub draft_revision: Option<u64>,
     pub unsupported_draft: BTreeMap<String, String>,
     pub validation_issues: Vec<ValidationIssueView>,
     pub warnings: Vec<String>,
@@ -339,6 +344,7 @@ pub struct RobloxCustomizationState {
     pub loaded: bool,
     pub section: RobloxSection,
     pub category: CustomizationCategory,
+    pub show_advanced: bool,
     pub draft_sync_enabled: bool,
     pub draft_slots: BTreeMap<String, ManagedAssetRecord>,
     pub draft_font_mapping: FontMappingConfig,

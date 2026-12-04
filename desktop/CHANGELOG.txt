@@ -6,6 +6,8 @@
 - Added FastFlag backups, prior disk snapshot restoration, reset to Roblox defaults, and restart notices without closing running clients.
 - Added Settings -> Roblox -> Customization for opt-in cosmetic cursors, Shift Lock cursor, game fonts, emoji font, and character/death sounds.
 - Added asset validation, visual cursor/font/emoji previews, Windows MP3 preview playback, .rocustom.json packages, overlay .zip export, and per-version backups.
+- Added searchable, sortable, paginated saved-game lookup in Account Editor with draft-only selection and inline Edit account action.
+- Simplified Settings and Resources layouts with trailing contextual help buttons, three-section Roblox settings, and safer pre-launch FastFlag sync.
 
 2.0.4 — 2026-11-23
 

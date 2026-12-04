@@ -4621,6 +4621,7 @@ fn manual_restart_unsubmitted_cleanup_clears_retired_intent_and_close_retired_de
             retired2.generation,
             &retired2.tracker,
             retired2.close_intent.as_ref().and_then(|i| i.operation_id),
+            false,
         )
         .unwrap();
     assert!(!retired_blocks_launch(

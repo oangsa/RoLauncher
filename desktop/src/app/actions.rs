@@ -100,7 +100,7 @@ impl RoLauncherApp {
         self.refresh_customization(false, cx);
     }
 
-    fn refresh_snapshot_tick(
+    pub(crate) fn refresh_snapshot_tick(
         &mut self,
         include_activity_on_dashboard: bool,
         cx: &mut Context<Self>,
@@ -199,6 +199,7 @@ impl RoLauncherApp {
 
         self.snapshot = Some(snap);
         self.prune_hidden_selection(cx);
+        crate::lookup::refresh_active_session(self, cx);
     }
 
     fn fetch_game_metadata_cached(&mut self, place_id: u64, cx: &mut Context<Self>) {
@@ -732,6 +733,40 @@ impl RoLauncherApp {
         let ActiveModal::AccountEditor(ae) = &self.modal else {
             return;
         };
+        if !clear_target && let Some(ref gp_id) = ae.game_profile_id {
+            let live = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.game_profiles.iter().find(|g| &g.id == gp_id));
+            match live {
+                None => {
+                    if let ActiveModal::AccountEditor(ae) = &mut self.modal {
+                        ae.error = Some(
+                            "The selected saved game is no longer available. Choose another saved game or switch to Custom destination."
+                                .to_string(),
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                Some(gp)
+                    if ae
+                        .selected_game_snapshot
+                        .as_ref()
+                        .is_some_and(|snap| snap != &gp.target) =>
+                {
+                    if let ActiveModal::AccountEditor(ae) = &mut self.modal {
+                        ae.error = Some(
+                            "The selected saved game changed while the editor was open. Re-select it in Choose game… or switch to Custom destination."
+                                .to_string(),
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
         let account_id = ae.account_id.clone();
         let draft = EditorDraft {
             alias: ae.alias_input.read(cx).text().to_string(),
@@ -1924,6 +1959,7 @@ impl RoLauncherApp {
     ) {
         let should_overwrite_draft = force_sync_draft || !self.fastflags.has_unsaved_changes();
         if should_overwrite_draft {
+            self.fastflags.draft_revision = Some(view.revision);
             self.fastflags.draft_sync_enabled = view.sync_enabled;
             self.fastflags.draft_flags = view.flags.clone();
             self.fastflags.unsupported_draft.clear();
@@ -2087,7 +2123,7 @@ impl RoLauncherApp {
         let req = SaveFastFlagsRequest {
             sync_enabled: self.fastflags.draft_sync_enabled,
             flags: self.fastflags.draft_flags.clone(),
-            expected_revision: self.fastflags.view.as_ref().map(|v| v.revision),
+            expected_revision: self.fastflags.draft_revision,
             conflict_policy: conflict_policy.to_string(),
         };
         let api = self.api.clone();

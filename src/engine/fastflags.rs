@@ -286,6 +286,28 @@ impl Engine {
             .map_err(|e| e.to_string())?
             .flatten();
 
+        let previous_bytes = rollback
+            .as_ref()
+            .and_then(ClientSettingsRollback::previous_bytes);
+        let core_will_back_up = next_saved.sync_enabled
+            && previous_bytes.is_some_and(|bytes| {
+                current_saved.last_applied_version != install.active_version
+                    || current_saved.last_applied_sha256.as_deref()
+                        != Some(&crate::fastflags::sha256_hex(bytes))
+            });
+        if !core_will_back_up
+            && (current_saved.flags != next_saved.flags
+                || current_saved.sync_enabled != next_saved.sync_enabled)
+        {
+            let touches_disk = current_saved.sync_enabled || next_saved.sync_enabled;
+            backups.create(
+                "pre_save",
+                &current_saved,
+                install.active_version.as_deref().filter(|_| touches_disk),
+                previous_bytes.filter(|_| touches_disk),
+            )?;
+        }
+
         if let Some(root) = root_opt.as_ref() {
             synchronize_client_settings(
                 root,
@@ -510,81 +532,61 @@ impl Engine {
         Ok(self.build_fastflags_view(&next_saved, root_opt.as_ref(), &refreshed_install))
     }
 
-    /// Best-effort pre-launch sync when Roblox updated to a new `version-*` directory.
-    /// Never blocks or fails account launches if sync is disabled, clean, or encounters an error.
+    #[cfg(test)]
     pub(crate) fn sync_fastflags_before_launch(&self) {
-        let Ok(_sync_guard) = self.0.fastflag_sync_lock.try_lock() else {
-            return;
-        };
+        let _guard = self.0.fastflag_sync_lock.lock().unwrap();
+        let _ = self.sync_fastflags_before_launch_locked();
+    }
+
+    /// Check the existing settings or sync a new Roblox installation.
+    /// The caller keeps the lock through protocol dispatch.
+    pub(super) fn sync_fastflags_before_launch_locked(&self) -> Result<(), &'static str> {
         let current = self.0.state.lock().unwrap().database.fastflags.clone();
         if !current.sync_enabled || current.flags.is_empty() {
-            return;
+            return Ok(());
         }
-        let (Some(root), install) = self.discover_fastflag_installations() else {
-            return;
+        let (root, install) = self.discover_fastflag_installations();
+        let (Some(root), Some(active_ver)) = (root, install.active_version.as_deref()) else {
+            return Err("active_player_installation_unavailable");
         };
-        let Some(active_ver) = install.active_version.as_deref() else {
-            return;
-        };
-        if current.last_applied_version.as_deref() == Some(active_ver)
-            && install.client_settings_exists
-        {
-            return;
+        if current.last_applied_version.as_deref() == Some(active_ver) {
+            use crate::fastflags::SyncStatusKind;
+            return match inspect_sync_status(&root, &install, &current, 0).kind {
+                SyncStatusKind::Applied => Ok(()),
+                SyncStatusKind::MalformedExternalJson => Err("malformed_external_configuration"),
+                _ => Err("external_configuration"),
+            };
         }
         let backups = self.fastflag_backup_store();
-        let rollback = match ClientSettingsRollback::capture(&root, &install) {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                self.0.journal.record(
-                    "fastflags_launch_sync_skipped",
-                    serde_json::json!({
-                        "reason": err.to_string(),
-                    }),
-                );
-                return;
-            }
-        };
+        let rollback = ClientSettingsRollback::capture(&root, &install)
+            .map_err(|_| "configuration_snapshot_failed")?;
         let mut next_saved = current.clone();
-        match synchronize_client_settings(
+        synchronize_client_settings(
             &root,
             &install,
             &backups,
             &current,
             &mut next_saved,
             ConflictPolicy::RequireClean,
-        ) {
-            Ok(()) => {
-                match self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
-                    s.database.fastflags = next_saved.clone();
-                    Ok(())
-                }) {
-                    Ok(()) => {
-                        self.0.journal.record(
-                            "fastflags_launch_synced",
-                            serde_json::json!({
-                                "flag_count": next_saved.flags.len(),
-                            }),
-                        );
-                    }
-                    Err(err) => {
-                        self.0.journal.record(
-                            "fastflags_launch_sync_skipped",
-                            serde_json::json!({
-                                "reason": err,
-                            }),
-                        );
-                    }
-                }
+        )
+        .map_err(|err| match err {
+            crate::fastflags::SyncError::ExternalModification(_) => "external_configuration",
+            crate::fastflags::SyncError::MalformedExistingJson(_) => {
+                "malformed_external_configuration"
             }
-            Err(err) => {
-                self.0.journal.record(
-                    "fastflags_launch_sync_skipped",
-                    serde_json::json!({
-                        "reason": err.to_string(),
-                    }),
-                );
-            }
-        }
+            _ => "configuration_sync_failed",
+        })?;
+        let flag_count = next_saved.flags.len();
+        self.commit_fastflags_or_rollback(rollback.as_ref(), |state| {
+            state.database.fastflags = next_saved;
+            Ok(())
+        })
+        .map_err(|_| "configuration_commit_failed")?;
+        self.0.journal.record(
+            "fastflags_launch_synced",
+            serde_json::json!({"flag_count": flag_count}),
+        );
+        Ok(())
     }
 }
 
@@ -599,6 +601,43 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
         dir
+    }
+
+    #[test]
+    fn fastflag_profile_switch_keeps_the_previous_applied_configuration_restorable() {
+        let root = std::env::temp_dir().join(format!("ff-switch-{}", uuid::Uuid::new_v4()));
+        let versions = root.join("Versions");
+        let player = create_player_dir(&versions, "version-a");
+        let settings = player.join("ClientSettings");
+        std::fs::create_dir_all(&settings).unwrap();
+        let file = settings.join("ClientAppSettings.json");
+        std::fs::write(&file, br#"{"ExternalSetting":true}"#).unwrap();
+        let engine =
+            Engine::open(Store::new(root.join("launcher")).unwrap(), "fixture".into()).unwrap();
+        engine.set_fastflag_test_override(versions, Some("version-a".into()));
+        for (revision, msaa) in [(0, "1"), (1, "4")] {
+            engine
+                .save_fastflags(SaveFastFlagsRequest {
+                    sync_enabled: true,
+                    flags: BTreeMap::from([("FIntDebugForceMSAASamples".into(), msaa.into())]),
+                    expected_revision: Some(revision),
+                    conflict_policy: ConflictPolicy::RequireClean,
+                })
+                .unwrap();
+        }
+        let view = engine.fastflags_view();
+        let backup = view
+            .backups
+            .iter()
+            .find(|entry| entry.reason == "pre_save")
+            .unwrap();
+        engine.restore_fastflag_backup(&backup.name).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(disk["FIntDebugForceMSAASamples"], "1");
+        assert_eq!(disk["ExternalSetting"], true);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

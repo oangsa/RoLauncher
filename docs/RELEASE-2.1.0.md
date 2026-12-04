@@ -12,3 +12,5 @@
 - **Settings → Roblox → Customization**: Added opt-in cosmetic customization for mouse/Shift Lock cursors, game fonts with family mapping, emoji font (`TwemojiMozilla.ttf`), and character/death sounds.
 - **Validation, previews & packages**: Added strict format/size/safety validation, visual cursor/font/emoji previews, Windows MP3 audio playback, `.rocustom.json` import/export, and overlay `.zip` export.
 - **Backups & safe restoration**: Added per-version original asset capture, external-edit protection, transactional rollback, and customization backups.
+- **Account Editor & saved-game lookup**: Added searchable, sortable, paginated saved-game lookup with draft-only selection and an inline **Edit account** row action.
+- **Settings & Resources polish**: Simplified Settings pages and Resources headers with trailing contextual help buttons, three-section Roblox settings, and coordinated pre-launch FastFlag sync.

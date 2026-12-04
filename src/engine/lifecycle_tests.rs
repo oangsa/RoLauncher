@@ -5080,7 +5080,7 @@ async fn f11_13_multi_account_selective_cleanup() {
 
     // Clean up only account 2's unsubmitted launch
     engine
-        .cleanup_unsubmitted_launch("2", gen2, &tracker2, None)
+        .cleanup_unsubmitted_launch("2", gen2, &tracker2, None, false)
         .unwrap();
 
     {

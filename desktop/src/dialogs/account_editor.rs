@@ -3,11 +3,32 @@
 use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::modal::modal_frame;
 use crate::components::primitives::{ButtonVariant, button, checkbox, segmented_control};
+use crate::components::text_input::TextInput;
 use crate::components::thumbnail::render_thumbnail_box;
 use crate::domain::drafts::EditorDraft;
 use crate::domain::models::Target;
 use crate::state::ActiveModal;
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Window, div, prelude::*, px};
+
+fn attach_destination_clear_hook(input: &Entity<TextInput>, cx: &mut Context<RoLauncherApp>) {
+    let owner = cx.entity().downgrade();
+    input.update(cx, |ti, _| {
+        ti.set_on_change(move |_, _, cx| {
+            let _ = owner.update(cx, |app, cx| {
+                if let ActiveModal::AccountEditor(ed) = &mut app.modal
+                    && (ed.game_profile_id.is_some()
+                        || ed.saved_game_label.is_some()
+                        || ed.selected_game_snapshot.is_some())
+                {
+                    ed.game_profile_id = None;
+                    ed.saved_game_label = None;
+                    ed.selected_game_snapshot = None;
+                    cx.notify();
+                }
+            });
+        });
+    });
+}
 
 /// Builds modal inputs from an existing account record cleanly without retaining secrets.
 pub fn open_for_account(
@@ -54,9 +75,11 @@ pub fn open_for_account(
 
     let place_input = app.new_text_input("Place ID (e.g. 1818)", false, false, false, None, cx);
     place_input.update(cx, |ti, cx| ti.set_text(place_val.clone(), cx));
+    attach_destination_clear_hook(&place_input, cx);
 
     let job_input = app.new_text_input("Optional Job UUID", false, false, false, Some(true), cx);
     job_input.update(cx, |ti, cx| ti.set_text(job_val, cx));
+    attach_destination_clear_hook(&job_input, cx);
 
     let private_input = app.new_text_input(
         "Optional https://www.roblox.com/...",
@@ -67,6 +90,7 @@ pub fn open_for_account(
         cx,
     );
     private_input.update(cx, |ti, cx| ti.set_text(priv_val, cx));
+    attach_destination_clear_hook(&private_input, cx);
 
     let group_input = app.new_text_input("Optional group name", false, false, false, None, cx);
     group_input.update(cx, |ti, cx| ti.set_text(group_val, cx));
@@ -77,6 +101,29 @@ pub fn open_for_account(
         .ok()
         .and_then(|pid| app.game_cache.resolved.get(&pid).cloned());
 
+    let matched_game = game_profile_id.as_deref().and_then(|gp_id| {
+        app.snapshot
+            .as_ref()
+            .and_then(|s| s.game_profiles.iter().find(|g| g.id == gp_id))
+    });
+    let saved_game_label = matched_game.map(|gp| {
+        let resolved_title = app
+            .game_cache
+            .display_name(gp.target.place_id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let gname = gp.game_name.trim();
+                if !gname.is_empty() {
+                    gname.to_string()
+                } else {
+                    format!("Place {}", gp.target.place_id)
+                }
+            });
+        format!("{} · {}", gp.name, resolved_title)
+    });
+    let selected_game_snapshot = matched_game.map(|gp| gp.target.clone());
+    let choose_game_focus = cx.focus_handle().tab_index(0).tab_stop(true);
+
     app.modal = ActiveModal::AccountEditor(crate::state::AccountEditorModal {
         account_id: acct.id,
         username: acct.username,
@@ -86,6 +133,9 @@ pub fn open_for_account(
         private_input,
         group_input,
         game_profile_id,
+        saved_game_label,
+        selected_game_snapshot,
+        choose_game_focus,
         auto_recovery,
         fallback_policy,
         lookup_preview,
@@ -115,6 +165,8 @@ pub fn render(
     let username = ed.username.clone();
     let error = ed.error.clone();
     let game_profile_id = ed.game_profile_id.clone();
+    let saved_game_label = ed.saved_game_label.clone();
+    let choose_game_focus = ed.choose_game_focus.clone();
     let auto_recovery = ed.auto_recovery;
     let fallback_policy = ed.fallback_policy.clone();
     let preview = ed.lookup_preview.clone();
@@ -124,64 +176,79 @@ pub fn render(
     let priv_el = ed.private_input.clone();
     let group_el = ed.group_input.clone();
 
-    let mut game_chips = div().flex().flex_row().flex_wrap().gap(px(6.0));
-    game_chips = game_chips.child(button(
-        "acct-ed-custom",
-        "Custom destination",
-        if game_profile_id.is_none() {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        },
+    let live_saved_game = game_profile_id
+        .as_deref()
+        .and_then(|gid| games.iter().find(|g| g.id == gid));
+    let (saved_primary, saved_secondary, saved_missing) = match (&game_profile_id, live_saved_game) {
+        (Some(_), Some(gp)) => {
+            let resolved = app
+                .game_cache
+                .display_name(gp.target.place_id)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    let gname = gp.game_name.trim();
+                    if !gname.is_empty() {
+                        gname.to_string()
+                    } else {
+                        format!("Place {}", gp.target.place_id)
+                    }
+                });
+            (
+                format!("{} · {resolved}", gp.name),
+                "Updates draft only; click Save changes below to keep this destination.".to_string(),
+                false,
+            )
+        }
+        (Some(id), None) => (
+            saved_game_label.unwrap_or_else(|| format!("Saved game ({id}) no longer exists")),
+            "This saved game was removed. Choose another saved game or switch to Custom destination."
+                .to_string(),
+            true,
+        ),
+        (None, _) => (
+            "No saved game chosen".to_string(),
+            "Choose a saved game or enter a custom Place ID below.".to_string(),
+            false,
+        ),
+    };
+
+    let choose_focus_for_btn = choose_game_focus.clone();
+    let saved_game_card = crate::lookup::lookup_field(
+        "ae-choose-game",
+        saved_primary,
+        saved_secondary,
+        saved_missing,
+        "Choose game…",
         busy,
-        true,
+        &choose_game_focus,
         &theme,
         &density,
-        on_action(cx, |this, _w, cx| {
-            if let ActiveModal::AccountEditor(ed) = &mut this.modal {
-                ed.game_profile_id = None;
-                cx.notify();
-            }
+        on_action(cx, move |this, window, cx| {
+            crate::lookup::open_editor_game(this, Some(choose_focus_for_btn.clone()), window, cx);
         }),
-    ));
-    for (idx, game) in games.iter().enumerate() {
-        let selected = game_profile_id.as_deref() == Some(game.id.as_str());
-        let g = game.clone();
-        game_chips = game_chips.child(button(
-            ("acct-ed-game", idx),
-            g.name.clone(),
-            if selected {
+        Some(button(
+            "ae-custom-destination",
+            "Custom destination",
+            if game_profile_id.is_none() {
                 ButtonVariant::Primary
             } else {
                 ButtonVariant::Secondary
             },
-            busy,
+            busy || game_profile_id.is_none(),
             true,
             &theme,
             &density,
-            on_action(cx, move |this, _w, cx| {
+            on_action(cx, |this, _w, cx| {
                 if let ActiveModal::AccountEditor(ed) = &mut this.modal {
-                    ed.game_profile_id = Some(g.id.clone());
-                    ed.place_input.update(cx, |ti, cx| {
-                        ti.set_text(g.target.place_id.to_string(), cx);
-                    });
-                    ed.job_input.update(cx, |ti, cx| {
-                        ti.set_text(g.target.job_id.clone().unwrap_or_default(), cx);
-                    });
-                    ed.private_input.update(cx, |ti, cx| {
-                        ti.set_text(g.target.private_server_link.clone().unwrap_or_default(), cx);
-                    });
-                    let pid = g.target.place_id;
-                    if let Some(cached) = this.game_cache.resolved.get(&pid).cloned() {
-                        ed.lookup_preview = Some(cached);
-                    } else {
-                        this.fetch_game_preview_for_modal(pid, cx);
-                    }
+                    ed.game_profile_id = None;
+                    ed.saved_game_label = None;
+                    ed.selected_game_snapshot = None;
+                    ed.error = None;
                     cx.notify();
                 }
             }),
-        ));
-    }
+        )),
+    );
 
     let preview_row = div()
         .flex()
@@ -267,16 +334,14 @@ pub fn render(
         })
         .child(field_block("Display alias", alias_el, &theme, &density))
         .child(field_block("Group", group_el, &theme, &density))
-        .when(!games.is_empty(), |col| {
-            col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(field_label("Saved game shortcut", &theme, &density))
-                    .child(game_chips),
-            )
-        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(field_label("Saved game", &theme, &density))
+                .child(saved_game_card),
+        )
         .child(preview_row)
         .child(field_block("Place ID", place_el, &theme, &density))
         .child(field_block("Server Job ID", job_el, &theme, &density))
@@ -363,8 +428,7 @@ pub fn render(
                     &theme,
                     &density,
                     on_action(cx, |this, _w, cx| {
-                        this.modal = ActiveModal::None;
-                        cx.notify();
+                        this.close_modal_clearing_secrets(cx);
                     }),
                 ))
                 .child(button(
@@ -391,8 +455,7 @@ pub fn render(
         &theme,
         &density,
         on_action(cx, |this, _w, cx| {
-            this.modal = ActiveModal::None;
-            cx.notify();
+            this.close_modal_clearing_secrets(cx);
         }),
         body,
         footer,

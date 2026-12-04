@@ -403,6 +403,38 @@ fn safe_sync_preserves_unrelated_keys_detects_conflicts_and_rolls_back_atomicall
 }
 
 #[test]
+fn sync_refuses_a_renderer_conflict_with_an_unowned_file_entry() {
+    let root = temp_dir("ff-renderer-versions");
+    let data = temp_dir("ff-renderer-data");
+    let version = create_player_version(&root, "version-a");
+    let dir = version.join("ClientSettings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ClientAppSettings.json");
+    let bytes = br#"{"fflagdebuggraphicsprefervulkan":true,"Unrelated":42}"#;
+    std::fs::write(&path, bytes).unwrap();
+    let installation = discover_installations_in(&root, Some("version-a"));
+    let previous = SavedFastFlags::default();
+    let mut next = SavedFastFlags {
+        sync_enabled: true,
+        flags: BTreeMap::from([("FFlagDebugGraphicsPreferD3D11".into(), "True".into())]),
+        ..Default::default()
+    };
+    let error = synchronize_client_settings(
+        &root,
+        &installation,
+        &FastFlagBackupStore::new(&data),
+        &previous,
+        &mut next,
+        ConflictPolicy::RequireClean,
+    )
+    .unwrap_err();
+    assert!(matches!(error, SyncError::ExternalModification(_)));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
 fn disabling_sync_preserves_external_keys_even_when_present_in_new_draft() {
     let root = temp_dir("ff-disable-draft-versions");
     let data = temp_dir("ff-disable-draft-data");
