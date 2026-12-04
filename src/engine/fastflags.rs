@@ -2,11 +2,12 @@
 
 use super::Engine;
 use crate::fastflags::{
-    CatalogEntryView, ConflictPolicy, FastFlagBackupSummary, FastFlagSyncStatus, GraphicsPresets,
-    ImportInspection, RobloxInstallationReport, SavedFastFlags, SelectionReason, ValidationIssue,
-    catalog_views, discover_installations_in, format_flags_json, inspect_import_json,
-    inspect_sync_status, read_active_client_settings_raw, read_registry_player_version,
-    restore_raw_disk_snapshot, synchronize_client_settings, validate_flags_strict,
+    CatalogEntryView, ClientSettingsRollback, ConflictPolicy, FastFlagBackupStore,
+    FastFlagBackupSummary, FastFlagSyncStatus, GraphicsPresets, ImportInspection,
+    RobloxInstallationReport, SavedFastFlags, SelectionReason, ValidationIssue, catalog_views,
+    discover_installations_in, format_flags_json, inspect_import_json, inspect_sync_status,
+    read_active_client_settings_raw, read_registry_player_version, restore_raw_disk_snapshot,
+    synchronize_client_settings, validate_flags_strict,
 };
 use crate::platform;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -99,6 +100,55 @@ impl Engine {
         }));
     }
 
+    #[cfg(test)]
+    pub fn fail_next_database_save_for_test(&self) {
+        self.0
+            .store
+            .fail_next_save
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub fn fail_next_fastflag_backup_for_test(&self) {
+        self.0
+            .fail_next_fastflag_backup
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn fastflag_backup_store(&self) -> FastFlagBackupStore {
+        let store = FastFlagBackupStore::new(&self.0.store.directory);
+        #[cfg(test)]
+        let store = store.with_fail_next_create(self.0.fail_next_fastflag_backup.clone());
+        store
+    }
+
+    fn commit_fastflags_or_rollback(
+        &self,
+        rollback: Option<&ClientSettingsRollback>,
+        edit: impl FnOnce(&mut super::State) -> Result<(), String>,
+    ) -> Result<(), String> {
+        match self.transaction(edit) {
+            Ok(()) => Ok(()),
+            Err(persist_err) => {
+                if let Some(snapshot) = rollback
+                    && let Err(rollback_err) = snapshot.restore()
+                {
+                    self.0.journal.record(
+                        "fastflags_disk_rollback_failed",
+                        serde_json::json!({
+                            "persist_error": persist_err,
+                            "rollback_error": rollback_err.to_string(),
+                        }),
+                    );
+                    return Err(format!(
+                        "{persist_err}; failed to restore ClientAppSettings.json: {rollback_err}"
+                    ));
+                }
+                Err(persist_err)
+            }
+        }
+    }
+
     fn fastflag_versions_root_and_hint(&self) -> (Option<PathBuf>, Option<String>) {
         #[cfg(test)]
         if let Some((root, hint)) = self.0.fastflag_test_override.lock().unwrap().clone() {
@@ -144,9 +194,7 @@ impl Engine {
         versions_root: Option<&PathBuf>,
         install: &RobloxInstallationReport,
     ) -> FastFlagsView {
-        let backups = crate::fastflags::FastFlagBackupStore::new(&self.0.store.directory)
-            .list()
-            .unwrap_or_default();
+        let backups = self.fastflag_backup_store().list().unwrap_or_default();
         let running_count = self.running_roblox_count();
         let sync_status = match versions_root {
             Some(root) => inspect_sync_status(root, install, saved, running_count),
@@ -210,7 +258,7 @@ impl Engine {
 
         let _sync_guard = self.0.fastflag_sync_lock.lock().unwrap();
         let (root_opt, install) = self.discover_fastflag_installations();
-        let backups = crate::fastflags::FastFlagBackupStore::new(&self.0.store.directory);
+        let backups = self.fastflag_backup_store();
 
         let (current_saved, mut next_saved) = {
             let state = self.0.state.lock().unwrap();
@@ -229,6 +277,13 @@ impl Engine {
             (current.clone(), next)
         };
 
+        let rollback = root_opt
+            .as_deref()
+            .map(|root| ClientSettingsRollback::capture(root, &install))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .flatten();
+
         if let Some(root) = root_opt.as_ref() {
             synchronize_client_settings(
                 root,
@@ -246,7 +301,7 @@ impl Engine {
             );
         }
 
-        let persisted = self.transaction(|s| {
+        self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
             if let Some(expected) = req.expected_revision
                 && expected != s.database.fastflags.revision
             {
@@ -256,8 +311,7 @@ impl Engine {
             }
             s.database.fastflags = next_saved.clone();
             Ok(())
-        });
-        persisted?;
+        })?;
 
         self.0.journal.record(
             "fastflags_updated",
@@ -276,21 +330,25 @@ impl Engine {
     pub fn reset_fastflags(&self) -> Result<FastFlagsView, String> {
         let _sync_guard = self.0.fastflag_sync_lock.lock().unwrap();
         let (root_opt, install) = self.discover_fastflag_installations();
-        let backups = crate::fastflags::FastFlagBackupStore::new(&self.0.store.directory);
+        let backups = self.fastflag_backup_store();
 
         let current = self.0.state.lock().unwrap().database.fastflags.clone();
-        if !current.flags.is_empty() {
-            let disk_raw = root_opt.as_ref().and_then(|root| {
-                read_active_client_settings_raw(root, &install)
-                    .ok()
-                    .flatten()
-            });
-            let _ = backups.create(
-                "pre_reset",
-                &current,
-                install.active_version.as_deref(),
-                disk_raw.as_deref(),
-            );
+        let rollback = root_opt
+            .as_deref()
+            .map(|root| ClientSettingsRollback::capture(root, &install))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .flatten();
+
+        if !current.flags.is_empty() || !current.managed_keys_on_disk.is_empty() {
+            backups
+                .create(
+                    "pre_reset",
+                    &current,
+                    install.active_version.as_deref(),
+                    rollback.as_ref().and_then(|r| r.previous_bytes()),
+                )
+                .map_err(|err| format!("Unable to create pre-reset FastFlag backup: {err}"))?;
         }
 
         let mut next_saved = current.clone();
@@ -309,7 +367,7 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         }
 
-        self.transaction(|s| {
+        self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
             s.database.fastflags = next_saved.clone();
             Ok(())
         })?;
@@ -347,7 +405,7 @@ impl Engine {
     pub fn create_fastflag_backup(&self) -> Result<FastFlagsView, String> {
         let _sync_guard = self.0.fastflag_sync_lock.lock().unwrap();
         let (root_opt, install) = self.discover_fastflag_installations();
-        let backups = crate::fastflags::FastFlagBackupStore::new(&self.0.store.directory);
+        let backups = self.fastflag_backup_store();
         let saved = self.0.state.lock().unwrap().database.fastflags.clone();
         let disk_raw = root_opt.as_ref().and_then(|root| {
             read_active_client_settings_raw(root, &install)
@@ -366,7 +424,7 @@ impl Engine {
     pub fn restore_fastflag_backup(&self, name: &str) -> Result<FastFlagsView, String> {
         let _sync_guard = self.0.fastflag_sync_lock.lock().unwrap();
         let (root_opt, install) = self.discover_fastflag_installations();
-        let backups = crate::fastflags::FastFlagBackupStore::new(&self.0.store.directory);
+        let backups = self.fastflag_backup_store();
         let record = backups.read(name)?;
         let (normalized_flags, _) =
             validate_flags_strict(&record.rolauncher_flags).map_err(|issues| {
@@ -377,19 +435,6 @@ impl Engine {
                     .join(" ")
             })?;
 
-        let current = self.0.state.lock().unwrap().database.fastflags.clone();
-        let disk_raw = root_opt.as_ref().and_then(|root| {
-            read_active_client_settings_raw(root, &install)
-                .ok()
-                .flatten()
-        });
-        let _ = backups.create(
-            "pre_restore",
-            &current,
-            install.active_version.as_deref(),
-            disk_raw.as_deref(),
-        );
-
         let raw_bytes = record
             .disk_raw_base64
             .as_deref()
@@ -399,6 +444,23 @@ impl Engine {
                     .map_err(|_| "Backed-up disk snapshot is corrupted.".to_string())
             })
             .transpose()?;
+
+        let current = self.0.state.lock().unwrap().database.fastflags.clone();
+        let rollback = root_opt
+            .as_deref()
+            .map(|root| ClientSettingsRollback::capture(root, &install))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .flatten();
+
+        backups
+            .create(
+                "pre_restore",
+                &current,
+                install.active_version.as_deref(),
+                rollback.as_ref().and_then(|r| r.previous_bytes()),
+            )
+            .map_err(|err| format!("Unable to create pre-restore FastFlag backup: {err}"))?;
 
         let mut next_saved = current.clone();
         next_saved.flags = normalized_flags;
@@ -416,7 +478,10 @@ impl Engine {
                 next_saved.last_applied_version = None;
                 next_saved.managed_keys_on_disk.clear();
                 next_saved.last_applied_at = None;
-            } else if next_saved.sync_enabled || !current.managed_keys_on_disk.is_empty() {
+            } else if next_saved.sync_enabled
+                || (current.last_applied_version == install.active_version
+                    && !current.managed_keys_on_disk.is_empty())
+            {
                 synchronize_client_settings(
                     root,
                     &install,
@@ -426,10 +491,15 @@ impl Engine {
                     ConflictPolicy::BackupAndMerge,
                 )
                 .map_err(|e| e.to_string())?;
+            } else if !next_saved.sync_enabled {
+                next_saved.last_applied_sha256 = None;
+                next_saved.last_applied_version = None;
+                next_saved.managed_keys_on_disk.clear();
+                next_saved.last_applied_at = None;
             }
         }
 
-        self.transaction(|s| {
+        self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
             s.database.fastflags = next_saved.clone();
             Ok(())
         })?;
@@ -459,7 +529,19 @@ impl Engine {
         {
             return;
         }
-        let backups = crate::fastflags::FastFlagBackupStore::new(&self.0.store.directory);
+        let backups = self.fastflag_backup_store();
+        let rollback = match ClientSettingsRollback::capture(&root, &install) {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                self.0.journal.record(
+                    "fastflags_launch_sync_skipped",
+                    serde_json::json!({
+                        "reason": err.to_string(),
+                    }),
+                );
+                return;
+            }
+        };
         let mut next_saved = current.clone();
         match synchronize_client_settings(
             &root,
@@ -470,16 +552,27 @@ impl Engine {
             ConflictPolicy::RequireClean,
         ) {
             Ok(()) => {
-                let _ = self.transaction(|s| {
+                match self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
                     s.database.fastflags = next_saved.clone();
                     Ok(())
-                });
-                self.0.journal.record(
-                    "fastflags_launch_synced",
-                    serde_json::json!({
-                        "flag_count": next_saved.flags.len(),
-                    }),
-                );
+                }) {
+                    Ok(()) => {
+                        self.0.journal.record(
+                            "fastflags_launch_synced",
+                            serde_json::json!({
+                                "flag_count": next_saved.flags.len(),
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        self.0.journal.record(
+                            "fastflags_launch_sync_skipped",
+                            serde_json::json!({
+                                "reason": err,
+                            }),
+                        );
+                    }
+                }
             }
             Err(err) => {
                 self.0.journal.record(
@@ -490,5 +583,301 @@ impl Engine {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use std::path::Path;
+
+    fn create_player_dir(versions_root: &Path, version: &str) -> PathBuf {
+        let dir = versions_root.join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        dir
+    }
+
+    #[test]
+    fn database_persistence_failure_rolls_back_disk_for_save_reset_restore_and_prelaunch_sync() {
+        let data_dir =
+            std::env::temp_dir().join(format!("ff-engine-rb-data-{}", uuid::Uuid::new_v4()));
+        let versions_dir =
+            std::env::temp_dir().join(format!("ff-engine-rb-ver-{}", uuid::Uuid::new_v4()));
+        let ver_a = create_player_dir(&versions_dir, "version-a");
+        let settings_a = ver_a.join("ClientSettings").join("ClientAppSettings.json");
+
+        let store = Store::new(data_dir.clone()).unwrap();
+        let engine = Engine::open(store, "fixture".into()).unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+
+        // 1. Save failure when creating a new ClientAppSettings.json removes the new file.
+        engine.fail_next_database_save_for_test();
+        let err = engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: BTreeMap::from([("FIntDebugForceMSAASamples".into(), "2".into())]),
+                expected_revision: Some(0),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .unwrap_err();
+        assert!(err.contains("Injected"));
+        assert!(!settings_a.exists());
+        assert_eq!(engine.fastflags_view().revision, 0);
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .revision,
+            0
+        );
+
+        // Successful initial save with external key + manual backup for restore tests.
+        std::fs::create_dir_all(settings_a.parent().unwrap()).unwrap();
+        std::fs::write(&settings_a, br#"{"ExternalKeep":"ok"}"#).unwrap();
+        let saved_v1 = engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: BTreeMap::from([("FIntDebugForceMSAASamples".into(), "2".into())]),
+                expected_revision: Some(0),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        let bytes_v1 = std::fs::read(&settings_a).unwrap();
+        let pre_apply_backup = saved_v1
+            .backups
+            .iter()
+            .find(|b| b.reason == "pre_first_apply")
+            .unwrap()
+            .name
+            .clone();
+        let manual_v1_backup = engine.create_fastflag_backup().unwrap().backups[0]
+            .name
+            .clone();
+
+        // 2. Save failure when updating an existing ClientAppSettings.json restores previous bytes.
+        engine.fail_next_database_save_for_test();
+        engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: BTreeMap::from([("FIntDebugForceMSAASamples".into(), "4".into())]),
+                expected_revision: Some(saved_v1.revision),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .unwrap_err();
+        assert_eq!(std::fs::read(&settings_a).unwrap(), bytes_v1);
+        assert_eq!(engine.fastflags_view().revision, saved_v1.revision);
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .revision,
+            saved_v1.revision
+        );
+
+        // 3. Reset failure restores previous ClientAppSettings.json bytes and keeps DB intact.
+        engine.fail_next_database_save_for_test();
+        engine.reset_fastflags().unwrap_err();
+        assert_eq!(std::fs::read(&settings_a).unwrap(), bytes_v1);
+        assert_eq!(
+            engine
+                .fastflags_view()
+                .flags
+                .get("FIntDebugForceMSAASamples")
+                .map(String::as_str),
+            Some("2")
+        );
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .revision,
+            saved_v1.revision
+        );
+
+        // 4. Restore failure (raw snapshot backup with sync_enabled=false) restores previous bytes.
+        engine.fail_next_database_save_for_test();
+        engine
+            .restore_fastflag_backup(&pre_apply_backup)
+            .unwrap_err();
+        assert_eq!(std::fs::read(&settings_a).unwrap(), bytes_v1);
+        assert!(engine.fastflags_view().sync_enabled);
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .revision,
+            saved_v1.revision
+        );
+
+        // Update to v2, then test synced Restore failure (sync_enabled=true backup).
+        let saved_v2 = engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: BTreeMap::from([("DFFlagDisableDPIScale".into(), "True".into())]),
+                expected_revision: Some(saved_v1.revision),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        let bytes_v2 = std::fs::read(&settings_a).unwrap();
+
+        engine.fail_next_database_save_for_test();
+        engine
+            .restore_fastflag_backup(&manual_v1_backup)
+            .unwrap_err();
+        assert_eq!(std::fs::read(&settings_a).unwrap(), bytes_v2);
+        assert_eq!(engine.fastflags_view().revision, saved_v2.revision);
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .revision,
+            saved_v2.revision
+        );
+
+        // 5. Save failure when disabling sync (which deletes or rewrites disk) restores previous bytes.
+        engine.fail_next_database_save_for_test();
+        engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: false,
+                flags: saved_v2.flags.clone(),
+                expected_revision: Some(saved_v2.revision),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .unwrap_err();
+        assert_eq!(std::fs::read(&settings_a).unwrap(), bytes_v2);
+        assert!(engine.fastflags_view().sync_enabled);
+
+        // 6. Pre-launch Sync failure on new version-b (no prior file) removes newly created file.
+        let ver_b = create_player_dir(&versions_dir, "version-b");
+        let settings_b = ver_b.join("ClientSettings").join("ClientAppSettings.json");
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+
+        engine.fail_next_database_save_for_test();
+        engine.sync_fastflags_before_launch();
+        assert!(!settings_b.exists());
+        assert_eq!(
+            engine.fastflags_view().last_applied_version.as_deref(),
+            Some("version-a")
+        );
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .last_applied_version
+                .as_deref(),
+            Some("version-a")
+        );
+
+        // 7. Pre-launch Sync failure on new version-b with pre-existing external file restores it.
+        std::fs::create_dir_all(settings_b.parent().unwrap()).unwrap();
+        let external_b = br#"{"ExternalB":"keep"}"#;
+        std::fs::write(&settings_b, external_b).unwrap();
+        engine.fail_next_database_save_for_test();
+        engine.sync_fastflags_before_launch();
+        assert_eq!(std::fs::read(&settings_b).unwrap(), external_b);
+        assert_eq!(
+            engine.fastflags_view().last_applied_version.as_deref(),
+            Some("version-a")
+        );
+
+        drop(engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(versions_dir).unwrap();
+    }
+
+    #[test]
+    fn reset_and_restore_abort_without_modifying_disk_or_database_when_backup_fails() {
+        let data_dir =
+            std::env::temp_dir().join(format!("ff-engine-bk-data-{}", uuid::Uuid::new_v4()));
+        let versions_dir =
+            std::env::temp_dir().join(format!("ff-engine-bk-ver-{}", uuid::Uuid::new_v4()));
+        let ver_a = create_player_dir(&versions_dir, "version-a");
+        let settings_a = ver_a.join("ClientSettings").join("ClientAppSettings.json");
+
+        let store = Store::new(data_dir.clone()).unwrap();
+        let engine = Engine::open(store, "fixture".into()).unwrap();
+        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+
+        let v1 = engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: BTreeMap::from([("FIntDebugForceMSAASamples".into(), "2".into())]),
+                expected_revision: Some(0),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        let backup_name = engine.create_fastflag_backup().unwrap().backups[0]
+            .name
+            .clone();
+        let v2 = engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: BTreeMap::from([("DFFlagDisableDPIScale".into(), "True".into())]),
+                expected_revision: Some(v1.revision),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        let disk_before = std::fs::read(&settings_a).unwrap();
+
+        // Reset aborts cleanly when backup creation fails.
+        engine.fail_next_fastflag_backup_for_test();
+        let reset_err = engine.reset_fastflags().unwrap_err();
+        assert!(reset_err.contains("pre-reset FastFlag backup"));
+        assert_eq!(std::fs::read(&settings_a).unwrap(), disk_before);
+        assert_eq!(engine.fastflags_view().flags, v2.flags);
+        assert_eq!(engine.fastflags_view().revision, v2.revision);
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .flags,
+            v2.flags
+        );
+
+        // Restore aborts cleanly when backup creation fails.
+        engine.fail_next_fastflag_backup_for_test();
+        let restore_err = engine.restore_fastflag_backup(&backup_name).unwrap_err();
+        assert!(restore_err.contains("pre-restore FastFlag backup"));
+        assert_eq!(std::fs::read(&settings_a).unwrap(), disk_before);
+        assert_eq!(engine.fastflags_view().flags, v2.flags);
+        assert_eq!(engine.fastflags_view().revision, v2.revision);
+        assert_eq!(
+            Store::new(data_dir.clone())
+                .unwrap()
+                .load()
+                .unwrap()
+                .fastflags
+                .flags,
+            v2.flags
+        );
+
+        // Also verify real filesystem failure when fastflag-backups cannot be created as a dir.
+        let backup_dir = data_dir.join("fastflag-backups");
+        std::fs::remove_dir_all(&backup_dir).unwrap();
+        std::fs::write(&backup_dir, b"not-a-directory").unwrap();
+        let fs_reset_err = engine.reset_fastflags().unwrap_err();
+        assert!(fs_reset_err.contains("pre-reset FastFlag backup"));
+        assert_eq!(std::fs::read(&settings_a).unwrap(), disk_before);
+        assert_eq!(engine.fastflags_view().flags, v2.flags);
+
+        drop(engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(versions_dir).unwrap();
     }
 }

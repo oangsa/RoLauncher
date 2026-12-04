@@ -206,6 +206,8 @@ struct Inner {
     clock: Option<ClockHook>,
     #[cfg(test)]
     fastflag_test_override: Mutex<Option<(std::path::PathBuf, Option<String>)>>,
+    #[cfg(test)]
+    fail_next_fastflag_backup: Arc<AtomicBool>,
 }
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
@@ -867,6 +869,8 @@ impl Engine {
             clock: None,
             #[cfg(test)]
             fastflag_test_override: Mutex::new(None),
+            #[cfg(test)]
+            fail_next_fastflag_backup: Default::default(),
             state: Mutex::new(State {
                 active_multi_instance,
                 launch_allowed: initial_launch_allowed,

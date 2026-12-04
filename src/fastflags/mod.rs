@@ -15,11 +15,12 @@ pub use presets::{
     apply_preset_patch,
 };
 pub use sync::{
-    ConflictPolicy, FastFlagBackupRecord, FastFlagBackupStore, FastFlagBackupSummary,
-    FastFlagSyncStatus, RobloxInstallationReport, SavedFastFlags, SelectionReason, SyncError,
-    SyncStatusKind, discover_default_installations, discover_installations_in, inspect_sync_status,
-    read_active_client_settings_raw, read_registry_player_version, restore_raw_disk_snapshot,
-    sha256_hex, synchronize_client_settings, validate_saved_fastflags,
+    ClientSettingsRollback, ConflictPolicy, FastFlagBackupRecord, FastFlagBackupStore,
+    FastFlagBackupSummary, FastFlagSyncStatus, RobloxInstallationReport, SavedFastFlags,
+    SelectionReason, SyncError, SyncStatusKind, discover_default_installations,
+    discover_installations_in, inspect_sync_status, read_active_client_settings_raw,
+    read_registry_player_version, restore_raw_disk_snapshot, sha256_hex,
+    synchronize_client_settings, validate_saved_fastflags,
 };
 pub use validation::{
     ImportInspection, MAX_FLAGS, MAX_JSON_BYTES, ValidationCode, ValidationIssue,

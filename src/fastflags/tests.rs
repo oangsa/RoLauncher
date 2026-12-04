@@ -401,3 +401,225 @@ fn safe_sync_preserves_unrelated_keys_detects_conflicts_and_rolls_back_atomicall
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(data).unwrap();
 }
+
+#[test]
+fn disabling_sync_preserves_external_keys_even_when_present_in_new_draft() {
+    let root = temp_dir("ff-disable-draft-versions");
+    let data = temp_dir("ff-disable-draft-data");
+    let ver_dir = create_player_version(&root, "version-aaa");
+    let settings_path = ver_dir
+        .join("ClientSettings")
+        .join("ClientAppSettings.json");
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings_path,
+        br#"{"ExternalCustomKey":"keep-me","DFIntDebugFRMQualityLevelOverride":2}"#,
+    )
+    .unwrap();
+
+    let install = discover_installations_in(&root, Some("version-aaa"));
+    let backups = FastFlagBackupStore::new(&data);
+
+    let prev = SavedFastFlags::default();
+    let mut applied = SavedFastFlags {
+        sync_enabled: true,
+        flags: BTreeMap::from([("FIntDebugForceMSAASamples".into(), "2".into())]),
+        revision: 1,
+        ..Default::default()
+    };
+    synchronize_client_settings(
+        &root,
+        &install,
+        &backups,
+        &prev,
+        &mut applied,
+        ConflictPolicy::RequireClean,
+    )
+    .expect("initial apply succeeds");
+
+    // Disable sync while the user's new draft includes a flag already owned externally on disk.
+    let mut disabled = applied.clone();
+    disabled.sync_enabled = false;
+    disabled
+        .flags
+        .insert("DFIntDebugFRMQualityLevelOverride".into(), "10".into());
+    disabled.revision = 2;
+
+    synchronize_client_settings(
+        &root,
+        &install,
+        &backups,
+        &applied,
+        &mut disabled,
+        ConflictPolicy::RequireClean,
+    )
+    .expect("disable cleanup succeeds");
+
+    let disk_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(disk_json["ExternalCustomKey"], "keep-me");
+    assert_eq!(disk_json["DFIntDebugFRMQualityLevelOverride"], 2);
+    assert!(disk_json.get("FIntDebugForceMSAASamples").is_none());
+
+    // Also verify when the draft-overlapping external key is the sole remaining key on disk.
+    let ver_b = create_player_version(&root, "version-bbb");
+    let settings_b = ver_b.join("ClientSettings").join("ClientAppSettings.json");
+    std::fs::create_dir_all(settings_b.parent().unwrap()).unwrap();
+    std::fs::write(&settings_b, br#"{"DFIntDebugFRMQualityLevelOverride":2}"#).unwrap();
+
+    let install_b = discover_installations_in(&root, Some("version-bbb"));
+    let mut applied_b = SavedFastFlags {
+        sync_enabled: true,
+        flags: BTreeMap::from([("FIntDebugForceMSAASamples".into(), "2".into())]),
+        revision: 1,
+        ..Default::default()
+    };
+    synchronize_client_settings(
+        &root,
+        &install_b,
+        &backups,
+        &SavedFastFlags::default(),
+        &mut applied_b,
+        ConflictPolicy::RequireClean,
+    )
+    .expect("initial apply on version-bbb succeeds");
+
+    let mut disabled_b = applied_b.clone();
+    disabled_b.sync_enabled = false;
+    disabled_b
+        .flags
+        .insert("DFIntDebugFRMQualityLevelOverride".into(), "10".into());
+    synchronize_client_settings(
+        &root,
+        &install_b,
+        &backups,
+        &applied_b,
+        &mut disabled_b,
+        ConflictPolicy::RequireClean,
+    )
+    .expect("disable cleanup preserves sole external key");
+    assert!(settings_b.is_file());
+    let disk_b: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&settings_b).unwrap()).unwrap();
+    assert_eq!(disk_b["DFIntDebugFRMQualityLevelOverride"], 2);
+    assert!(disk_b.get("FIntDebugForceMSAASamples").is_none());
+
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn version_transition_preserves_external_keys_matching_previous_version_managed_keys() {
+    let root = temp_dir("ff-version-scope-versions");
+    let data = temp_dir("ff-version-scope-data");
+    let ver_old = create_player_version(&root, "version-old");
+    let old_settings = ver_old
+        .join("ClientSettings")
+        .join("ClientAppSettings.json");
+    let install_old = discover_installations_in(&root, Some("version-old"));
+    let backups = FastFlagBackupStore::new(&data);
+
+    let mut applied_old = SavedFastFlags {
+        sync_enabled: true,
+        flags: BTreeMap::from([
+            ("FIntDebugForceMSAASamples".into(), "2".into()),
+            ("DFFlagDisableDPIScale".into(), "True".into()),
+        ]),
+        revision: 1,
+        ..Default::default()
+    };
+    synchronize_client_settings(
+        &root,
+        &install_old,
+        &backups,
+        &SavedFastFlags::default(),
+        &mut applied_old,
+        ConflictPolicy::RequireClean,
+    )
+    .expect("initial apply in version-old succeeds");
+    let old_disk_before = std::fs::read(&old_settings).unwrap();
+
+    // Roblox updates to version-new, which already has an external ClientAppSettings.json
+    // containing a key that RoLauncher happened to manage in version-old.
+    let ver_new = create_player_version(&root, "version-new");
+    let new_settings = ver_new
+        .join("ClientSettings")
+        .join("ClientAppSettings.json");
+    std::fs::create_dir_all(new_settings.parent().unwrap()).unwrap();
+    let new_external_bytes = br#"{"FIntDebugForceMSAASamples":4,"ExternalNewKey":"keep-new"}"#;
+    std::fs::write(&new_settings, new_external_bytes).unwrap();
+    let install_new = discover_installations_in(&root, Some("version-new"));
+
+    // Resetting (sync_enabled=true, empty flags) or disabling sync in version-new must not strip
+    // keys that were only managed in version-old.
+    let mut reset_new = applied_old.clone();
+    reset_new.flags.clear();
+    synchronize_client_settings(
+        &root,
+        &install_new,
+        &backups,
+        &applied_old,
+        &mut reset_new,
+        ConflictPolicy::BackupAndMerge,
+    )
+    .expect("reset in version-new preserves external keys");
+    let after_reset: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&new_settings).unwrap()).unwrap();
+    assert_eq!(after_reset["FIntDebugForceMSAASamples"], 4);
+    assert_eq!(after_reset["ExternalNewKey"], "keep-new");
+
+    // Restore original external bytes and test disabling sync in version-new.
+    std::fs::write(&new_settings, new_external_bytes).unwrap();
+    let mut disabled_new = applied_old.clone();
+    disabled_new.sync_enabled = false;
+    synchronize_client_settings(
+        &root,
+        &install_new,
+        &backups,
+        &applied_old,
+        &mut disabled_new,
+        ConflictPolicy::RequireClean,
+    )
+    .expect("disable in version-new leaves external file intact");
+    assert_eq!(std::fs::read(&new_settings).unwrap(), new_external_bytes);
+
+    // Applying a different flag in version-new preserves FIntDebugForceMSAASamples: 4 from version-new.
+    let mut next_new = applied_old.clone();
+    next_new.flags = BTreeMap::from([("DFFlagDisableDPIScale".into(), "True".into())]);
+    next_new.revision = 2;
+    synchronize_client_settings(
+        &root,
+        &install_new,
+        &backups,
+        &applied_old,
+        &mut next_new,
+        ConflictPolicy::RequireClean,
+    )
+    .expect("save in version-new preserves external key from new install");
+
+    let new_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&new_settings).unwrap()).unwrap();
+    assert_eq!(new_json["FIntDebugForceMSAASamples"], 4);
+    assert_eq!(new_json["ExternalNewKey"], "keep-new");
+    assert_eq!(new_json["DFFlagDisableDPIScale"], "True");
+    assert_eq!(
+        next_new.last_applied_version.as_deref(),
+        Some("version-new")
+    );
+    assert_eq!(
+        next_new.managed_keys_on_disk,
+        BTreeSet::from(["DFFlagDisableDPIScale".to_string()])
+    );
+    assert_eq!(std::fs::read(&old_settings).unwrap(), old_disk_before);
+    assert!(
+        backups
+            .list()
+            .unwrap()
+            .iter()
+            .any(|b| b.reason == "pre_first_apply"
+                && b.disk_version.as_deref() == Some("version-new"))
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(data).unwrap();
+}

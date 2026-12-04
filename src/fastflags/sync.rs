@@ -499,13 +499,26 @@ fn write_atomic_json_file(settings_dir: &Path, dest: &Path, bytes: &[u8]) -> Res
 #[derive(Clone, Debug)]
 pub struct FastFlagBackupStore {
     directory: PathBuf,
+    #[cfg(test)]
+    fail_next_create: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FastFlagBackupStore {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             directory: data_dir.join("fastflag-backups"),
+            #[cfg(test)]
+            fail_next_create: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_fail_next_create(
+        mut self,
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.fail_next_create = flag;
+        self
     }
 
     pub fn valid_name(name: &str) -> bool {
@@ -557,6 +570,13 @@ impl FastFlagBackupStore {
         disk_version: Option<&str>,
         disk_raw_bytes: Option<&[u8]>,
     ) -> Result<FastFlagBackupSummary, String> {
+        #[cfg(test)]
+        if self
+            .fail_next_create
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("Injected FastFlag backup creation failure".into());
+        }
         std::fs::create_dir_all(&self.directory)
             .map_err(|_| "Unable to create FastFlag backup folder")?;
         let now = Utc::now();
@@ -577,14 +597,17 @@ impl FastFlagBackupStore {
         };
         let bytes = serde_json::to_vec_pretty(&record)
             .map_err(|_| "Unable to serialize FastFlag backup")?;
+        let path = self.directory.join(&name);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(self.directory.join(&name))
+            .open(&path)
             .map_err(|_| "Unable to create FastFlag backup")?;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|_| "Unable to flush FastFlag backup")?;
+        if let Err(err) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("Unable to flush FastFlag backup: {err}"));
+        }
 
         let mut all_names = std::fs::read_dir(&self.directory)
             .map_err(|_| "Unable to list FastFlag backups")?
@@ -674,21 +697,29 @@ pub fn synchronize_client_settings(
     let (settings_dir, dest) = verified_client_settings_paths(versions_root, ver_dir)?;
     let existing_bytes = read_active_client_settings_raw(versions_root, install)?;
 
+    let same_applied_version =
+        previous_saved.last_applied_version.as_deref() == Some(active_ver.as_str());
+    let empty_managed = BTreeSet::new();
+    let previous_managed_keys = if same_applied_version {
+        &previous_saved.managed_keys_on_disk
+    } else {
+        &empty_managed
+    };
+
     let mut unrelated_keys: Map<String, Value> = Map::new();
     let mut disk_matches_last_apply = false;
 
     if let Some(bytes) = &existing_bytes {
         let disk_sha = sha256_hex(bytes);
-        disk_matches_last_apply = previous_saved.last_applied_sha256.as_deref()
-            == Some(disk_sha.as_str())
-            && previous_saved.last_applied_version.as_deref() == Some(active_ver.as_str());
+        disk_matches_last_apply = same_applied_version
+            && previous_saved.last_applied_sha256.as_deref() == Some(disk_sha.as_str());
 
         let parsed: Result<Value, _> = serde_json::from_slice(bytes);
         match parsed {
             Ok(Value::Object(map)) => {
                 if !disk_matches_last_apply
                     && previous_saved.last_applied_sha256.is_some()
-                    && previous_saved.last_applied_version.as_deref() == Some(active_ver.as_str())
+                    && same_applied_version
                     && policy == ConflictPolicy::RequireClean
                 {
                     return Err(SyncError::ExternalModification(
@@ -696,18 +727,17 @@ pub fn synchronize_client_settings(
                     ));
                 }
                 for (k, v) in map {
-                    if !previous_saved.managed_keys_on_disk.contains(&k)
-                        && !saved.flags.contains_key(&k)
-                    {
+                    if !previous_managed_keys.contains(&k) {
                         unrelated_keys.insert(k, v);
                     }
                 }
                 if saved.sync_enabled && !disk_matches_last_apply {
-                    let reason = if previous_saved.last_applied_sha256.is_none() {
-                        "pre_first_apply"
-                    } else {
-                        "pre_external_overwrite"
-                    };
+                    let reason =
+                        if previous_saved.last_applied_sha256.is_none() || !same_applied_version {
+                            "pre_first_apply"
+                        } else {
+                            "pre_external_overwrite"
+                        };
                     backups
                         .create(reason, previous_saved, Some(active_ver), Some(bytes))
                         .map_err(SyncError::Io)?;
@@ -768,7 +798,7 @@ pub fn synchronize_client_settings(
         Ok(())
     } else {
         // Sync disabled: clean up only keys RoLauncher previously wrote when disk is still clean.
-        if disk_matches_last_apply && !previous_saved.managed_keys_on_disk.is_empty() {
+        if disk_matches_last_apply && !previous_managed_keys.is_empty() {
             if unrelated_keys.is_empty() {
                 if dest.exists() {
                     std::fs::remove_file(&dest).map_err(|e| {
@@ -787,6 +817,59 @@ pub fn synchronize_client_settings(
         saved.last_applied_version = None;
         saved.managed_keys_on_disk.clear();
         saved.last_applied_at = None;
+        Ok(())
+    }
+}
+
+/// Captures the active installation's `ClientAppSettings.json` state for transactional rollback.
+#[derive(Clone, Debug)]
+pub struct ClientSettingsRollback {
+    versions_root: PathBuf,
+    active_version_dir: PathBuf,
+    settings_dir_existed: bool,
+    previous_bytes: Option<Vec<u8>>,
+}
+
+impl ClientSettingsRollback {
+    pub fn capture(
+        versions_root: &Path,
+        install: &RobloxInstallationReport,
+    ) -> Result<Option<Self>, SyncError> {
+        let Some(ver_dir) = &install.active_version_dir else {
+            return Ok(None);
+        };
+        let (settings_dir, _) = verified_client_settings_paths(versions_root, ver_dir)?;
+        let settings_dir_existed = settings_dir.exists();
+        let previous_bytes = read_active_client_settings_raw(versions_root, install)?;
+        Ok(Some(Self {
+            versions_root: versions_root.to_path_buf(),
+            active_version_dir: ver_dir.clone(),
+            settings_dir_existed,
+            previous_bytes,
+        }))
+    }
+
+    pub fn previous_bytes(&self) -> Option<&[u8]> {
+        self.previous_bytes.as_deref()
+    }
+
+    pub fn restore(&self) -> Result<(), SyncError> {
+        let (settings_dir, dest) =
+            verified_client_settings_paths(&self.versions_root, &self.active_version_dir)?;
+        if let Some(bytes) = &self.previous_bytes {
+            if dest.exists() && std::fs::read(&dest).ok().as_deref() == Some(bytes.as_slice()) {
+                return Ok(());
+            }
+            return write_atomic_json_file(&settings_dir, &dest, bytes);
+        }
+        if dest.exists() {
+            std::fs::remove_file(&dest).map_err(|e| {
+                SyncError::Io(format!("Unable to roll back ClientAppSettings.json: {e}"))
+            })?;
+        }
+        if !self.settings_dir_existed {
+            let _ = std::fs::remove_dir(&settings_dir);
+        }
         Ok(())
     }
 }
