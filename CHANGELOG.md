@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0] — Unreleased
+
+- Added **Settings → Roblox** with allowlist-backed graphics presets for MSAA, textures, renderer, DPI scaling, fullscreen, FRM quality, mesh detail, and grass.
+- Added an allowlist-aware FastFlag editor with live search, JSON import/export, duplicate/type validation, and reviewable quarantine for unsupported flags.
+- Added opt-in atomic `ClientAppSettings.json` synchronization that preserves unrelated keys, detects external edits, and syncs across Roblox updates on launch.
+- Added FastFlag backups, prior disk snapshot restoration, reset to Roblox defaults, and clear restart notices without closing running clients.
+
 ## [2.0.4] — 2026-11-23
 
 - Fixed process-exit reconciliation waiting up to 90 seconds or blocking on unrelated accounts' bootstrappers and metadata failures.

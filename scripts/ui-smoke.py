@@ -25,6 +25,31 @@ game_profiles = []
 close_to_tray = True
 game_settings = dict(server_selection="smart", join_type="random")
 backups = []
+fastflags_state = dict(
+    sync_enabled=False,
+    flags={},
+    revision=0,
+    backups=[],
+)
+FASTFLAG_ALLOWLIST = [
+    dict(name="FIntDebugForceMSAASamples", label="Anti-aliasing (MSAA samples)", summary="Overrides MSAA samples.", category="rendering", value_kind="int", min_value=0, max_value=4, allowed_values=[0, 1, 2, 4], restart_required=True, caution=None, preset_managed=True),
+    dict(name="DFFlagTextureQualityOverrideEnabled", label="Texture quality override enabled", summary="Enables texture quality override.", category="rendering", value_kind="bool", min_value=None, max_value=None, allowed_values=None, restart_required=True, caution=None, preset_managed=True),
+    dict(name="DFIntTextureQualityOverride", label="Texture quality level", summary="Sets texture level 0-3.", category="rendering", value_kind="int", min_value=0, max_value=3, allowed_values=None, restart_required=True, caution=None, preset_managed=True),
+    dict(name="DFFlagDisableDPIScale", label="Disable display DPI scaling", summary="Renders at native resolution.", category="rendering", value_kind="bool", min_value=None, max_value=None, allowed_values=None, restart_required=True, caution=None, preset_managed=True),
+]
+def _fastflags_view():
+    return dict(
+        sync_enabled=fastflags_state["sync_enabled"],
+        flags=fastflags_state["flags"],
+        formatted_json=json.dumps(fastflags_state["flags"], indent=2) if fastflags_state["flags"] else "{}",
+        revision=fastflags_state["revision"],
+        presets=dict(),
+        catalog=FASTFLAG_ALLOWLIST,
+        installation=dict(installed_versions=["version-fixture1234"], active_version="version-fixture1234", selection_reason="registry", client_settings_relative_path="Versions\\version-fixture1234\\ClientSettings\\ClientAppSettings.json", client_settings_exists=fastflags_state["sync_enabled"]),
+        sync_status=dict(kind="applied" if fastflags_state["sync_enabled"] else "sync_disabled", message="Fixture sync status.", running_roblox_count=0, shared_scope_notice="Shared globally across instances.", restart_required=False),
+        backups=fastflags_state["backups"],
+        last_applied_version="version-fixture1234" if fastflags_state["sync_enabled"] else None,
+    )
 include_beta_updates = False
 bot = dict(enabled=True, configured=True, guild_id="42", allowed_users=["123"], status="Bot stopped. Use Start to connect.", connection_state="offline")
 activity = [dict(timestamp="2026-10-05T09:20:00+07:00", account_id="1", place_id=1818, status="backoff", failures=1, message="Retry scheduled; inspect the next retry time")]
@@ -51,6 +76,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply(dict(enabled=False, configured=True, notify_recovery=True, delivery_status="Ready for a test.",
                 recent=[dict(timestamp="2026-10-05T09:20:00+07:00", account="Test account (@sample_1)",
                     title="Automatic rejoin scheduled", message="Waiting for the next retry. Your other accounts are still monitored.", place_id=1818)], bot=bot))
+        elif self.path == "/v1/settings/fastflags":
+            self.reply(_fastflags_view())
         elif self.path == "/v1/test/commands": self.reply(commands)
         elif self.path == "/v1/test/import-count": self.reply(len(imported_cookies))
         else: self.reply({}, 404)
@@ -93,10 +120,37 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path == "/v1/backups":
             backups.insert(0, "20261005T092000123456789-00000000-0000-0000-0000-000000000000.rolbackup")
             self.reply(backups[0]); return
+        if self.path == "/v1/settings/fastflags/validate":
+            raw = json.loads(body["json"])
+            allowed = {c["name"] for c in FASTFLAG_ALLOWLIST}
+            sup = {k: ("True" if v is True else "False" if v is False else str(v)) for k, v in raw.items() if k in allowed}
+            unsup = {k: str(v) for k, v in raw.items() if k not in allowed}
+            issues = [dict(code="unsupported_not_allowlisted", flag=k, message=f"'{k}' is not on the allowlist.") for k in unsup]
+            self.reply(dict(valid=len(issues) == 0, inspection=dict(supported=sup, unsupported=unsup, issues=issues, warnings=[]), formatted_supported_json=json.dumps(sup, indent=2) if sup else "{}", errors=issues)); return
+        if self.path == "/v1/settings/fastflags/reset":
+            fastflags_state["flags"] = {}
+            fastflags_state["revision"] += 1
+            self.reply(_fastflags_view()); return
+        if self.path == "/v1/settings/fastflags/backups":
+            bname = f"20261204T120000000000000-{uuid.uuid4()}.ffbackup.json"
+            fastflags_state["backups"].insert(0, dict(name=bname, created_at="2026-12-04T05:00:00Z", reason="manual", flag_count=len(fastflags_state["flags"]), disk_version="version-fixture1234", has_disk_snapshot=False))
+            self.reply(_fastflags_view()); return
+        if self.path.startswith("/v1/settings/fastflags/backups/") and self.path.endswith("/restore"):
+            fastflags_state["revision"] += 1
+            self.reply(_fastflags_view()); return
         if self.path.endswith("/stop"):
             account = next(a for a in accounts if a["id"] == self.path.split("/")[-2])
             account.update(status="stopped", process=None)
         self.reply({}, 202)
+    def do_PUT(self):
+        data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = json.loads(data) if data else {}
+        if self.path == "/v1/settings/fastflags":
+            fastflags_state["sync_enabled"] = bool(body.get("sync_enabled", False))
+            fastflags_state["flags"] = dict(body.get("flags", {}))
+            fastflags_state["revision"] += 1
+            self.reply(_fastflags_view()); return
+        self.reply({}, 404)
     def do_PATCH(self):
         global include_beta_updates, close_to_tray
         patch = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))

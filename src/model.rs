@@ -369,6 +369,8 @@ pub struct Database {
     pub update_repository: String,
     #[serde(default)]
     pub include_beta_updates: bool,
+    #[serde(default)]
+    pub fastflags: crate::fastflags::SavedFastFlags,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RetiredLaunch {

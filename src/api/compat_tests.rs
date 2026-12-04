@@ -387,3 +387,248 @@ async fn resources_endpoints_enforce_auth_redact_secrets_and_serve_concurrent_re
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[tokio::test]
+async fn fastflags_api_persists_validates_detects_running_clients_and_restores_backups() {
+    let data_path = std::env::temp_dir().join(format!("rbx-ff-data-{}", uuid::Uuid::new_v4()));
+    let versions_path =
+        std::env::temp_dir().join(format!("rbx-ff-versions-{}", uuid::Uuid::new_v4()));
+    let ver_a = versions_path.join("version-a");
+    std::fs::create_dir_all(ver_a.join("ClientSettings")).unwrap();
+    std::fs::write(ver_a.join("RobloxPlayerBeta.exe"), b"player-a").unwrap();
+    let initial_disk = br#"{"ExternalKeep":"ok"}"#;
+    std::fs::write(
+        ver_a.join("ClientSettings").join("ClientAppSettings.json"),
+        initial_disk,
+    )
+    .unwrap();
+
+    // Legacy v2 database without `fastflags` field must load cleanly.
+    let store = Store::new(data_path.clone()).unwrap();
+    let mut legacy = serde_json::to_value(crate::model::Database::default()).unwrap();
+    legacy["version"] = serde_json::json!(2);
+    legacy.as_object_mut().unwrap().remove("fastflags");
+    store
+        .save(&serde_json::from_value(legacy).unwrap())
+        .unwrap();
+
+    let mut engine = Engine::open(store, "fixture".into()).unwrap();
+    engine.set_fastflag_test_override(versions_path.clone(), Some("version-a".into()));
+    engine.set_running_players_for_test(2);
+    let app = api::router(engine.clone());
+
+    // 401 without bearer token.
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/settings/fastflags")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // GET returns defaults + 18-flag catalog + discovered version-a.
+    let get_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/settings/fastflags")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_res.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_res.into_body(), 128 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(view["sync_enabled"], false);
+    assert_eq!(view["catalog"].as_array().unwrap().len(), 18);
+    assert_eq!(view["installation"]["active_version"], "version-a");
+
+    // Validate mixed supported + unsupported JSON.
+    let val_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/fastflags/validate")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"json":"{\"FIntDebugForceMSAASamples\":2,\"DFIntTaskSchedulerTargetFps\":120}"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(val_res.status(), StatusCode::OK);
+    let val_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(val_res.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(val_json["valid"], false);
+    assert_eq!(
+        val_json["inspection"]["supported"]["FIntDebugForceMSAASamples"],
+        "2"
+    );
+    assert_eq!(
+        val_json["inspection"]["unsupported"]["DFIntTaskSchedulerTargetFps"],
+        "120"
+    );
+
+    // PUT rejects unsupported flags.
+    let bad_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/settings/fastflags")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"sync_enabled":true,"flags":{"DFIntTaskSchedulerTargetFps":"120"},"expected_revision":0,"conflict_policy":"require_clean"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_put.status(), StatusCode::BAD_REQUEST);
+
+    // PUT valid allowlisted flag -> writes ClientAppSettings.json, creates pre_first_apply backup, and reports restart_required for 2 running players.
+    let ok_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/settings/fastflags")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"sync_enabled":true,"flags":{"FIntDebugForceMSAASamples":"2"},"expected_revision":0,"conflict_policy":"require_clean"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_put.status(), StatusCode::OK);
+    let saved_view: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ok_put.into_body(), 128 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved_view["revision"], 1);
+    assert_eq!(saved_view["sync_status"]["kind"], "restart_required");
+    assert_eq!(saved_view["sync_status"]["running_roblox_count"], 2);
+    assert_eq!(saved_view["sync_status"]["restart_required"], true);
+    let pre_apply_backup = saved_view["backups"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Stale revision rejected.
+    let stale_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/settings/fastflags")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"sync_enabled":true,"flags":{"FIntDebugForceMSAASamples":"4"},"expected_revision":0,"conflict_policy":"require_clean"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale_put.status(), StatusCode::BAD_REQUEST);
+
+    // Restoring pre_first_apply backup restores original disk bytes and sync_enabled=false.
+    let restore_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/v1/settings/fastflags/backups/{pre_apply_backup}/restore"
+                ))
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_res.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read(ver_a.join("ClientSettings").join("ClientAppSettings.json")).unwrap(),
+        initial_disk
+    );
+
+    // Re-apply and test persistence across Engine restart + version update detection + pre-launch sync.
+    let ok_put2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/settings/fastflags")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"sync_enabled":true,"flags":{"DFFlagDisableDPIScale":"True"},"expected_revision":2,"conflict_policy":"require_clean"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_put2.status(), StatusCode::OK);
+
+    drop(app);
+    drop(engine);
+
+    let reopened = Engine::open(Store::new(data_path.clone()).unwrap(), "fixture".into()).unwrap();
+    let ver_b = versions_path.join("version-b");
+    std::fs::create_dir_all(&ver_b).unwrap();
+    std::fs::write(ver_b.join("RobloxPlayerBeta.exe"), b"player-b").unwrap();
+    reopened.set_fastflag_test_override(versions_path.clone(), Some("version-b".into()));
+
+    let after_reopen = reopened.fastflags_view();
+    assert!(after_reopen.sync_enabled);
+    assert_eq!(
+        after_reopen
+            .flags
+            .get("DFFlagDisableDPIScale")
+            .map(String::as_str),
+        Some("True")
+    );
+    assert_eq!(
+        after_reopen.sync_status.kind,
+        crate::fastflags::SyncStatusKind::VersionUpdateDetected
+    );
+
+    // Pre-launch sync writes ClientAppSettings.json into newly active version-b.
+    reopened.sync_fastflags_before_launch();
+    let ver_b_settings = ver_b.join("ClientSettings").join("ClientAppSettings.json");
+    assert!(ver_b_settings.is_file());
+    let ver_b_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ver_b_settings).unwrap()).unwrap();
+    assert_eq!(ver_b_json["DFFlagDisableDPIScale"], "True");
+
+    // Reset clears managed flags.
+    let reset_view = reopened.reset_fastflags().unwrap();
+    assert!(reset_view.flags.is_empty());
+
+    drop(reopened);
+    std::fs::remove_dir_all(data_path).unwrap();
+    std::fs::remove_dir_all(versions_path).unwrap();
+}

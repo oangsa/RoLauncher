@@ -1,0 +1,11 @@
+# RoLauncher 2.1.0
+
+**Status:** Upcoming / Unreleased (development build)
+
+## User-visible changes
+
+- **Settings → Roblox**: Added native Graphics Settings presets, allowlist-validated FastFlag editor, and progressive-disclosure JSON import/export.
+- **Allowlist safety**: Enforced Roblox Player's 18-flag local allowlist, type/range checks, duplicate-key rejection, and reviewable quarantine for unsupported imported flags.
+- **Opt-in ClientSettings sync**: Added opt-in atomic `ClientAppSettings.json` synchronization with unrelated-key preservation, external-edit detection, automatic backups, and pre-launch sync across Roblox updates.
+- **Backup, restore, and reset**: Added FastFlag snapshots (including prior on-disk `ClientAppSettings.json` restoration) and one-click reset to Roblox defaults.
+- **Multi-instance scope**: Running Roblox clients are never auto-terminated; changes apply to new client startups and are shared globally across instances.

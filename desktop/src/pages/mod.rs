@@ -9,6 +9,7 @@ pub mod settings_backups;
 pub mod settings_discord;
 pub mod settings_general;
 pub mod settings_joining;
+pub mod settings_roblox;
 pub mod settings_updates;
 pub mod support;
 
@@ -31,6 +32,7 @@ pub fn render_active_page(
         NavTab::Presets => presets::render(app, window, cx),
         NavTab::General => settings_general::render(app, window, cx),
         NavTab::Joining => settings_joining::render(app, window, cx),
+        NavTab::Roblox => settings_roblox::render(app, window, cx),
         NavTab::Discord => settings_discord::render(app, window, cx),
         NavTab::Backups => settings_backups::render(app, window, cx),
         NavTab::Updates => settings_updates::render(app, window, cx),

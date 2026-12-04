@@ -6,6 +6,9 @@ use crate::components::thumbnail::ThumbnailCache;
 use crate::dialogs::{account_editor, bulk_editor, game_editor, token};
 use crate::domain::cookie_batch::{import_batches, parse_cookie_lines};
 use crate::domain::drafts::EditorDraft;
+use crate::domain::fastflags::{
+    FastFlagsView, ImportValidationResponse, SaveFastFlagsRequest, format_flags_json,
+};
 use crate::domain::filter::matches_account;
 use crate::domain::models::{LaunchProfile, ResourceSnapshotResponse, Snapshot, can_retry};
 use crate::domain::resources::merge_history;
@@ -89,6 +92,7 @@ impl RoLauncherApp {
         self.refresh_snapshot_tick(true, cx);
         self.refresh_backups(cx);
         self.refresh_activity(cx);
+        self.refresh_fastflags(false, cx);
     }
 
     fn refresh_snapshot_tick(
@@ -1265,6 +1269,15 @@ impl RoLauncherApp {
             ConfirmAction::InstallUpdate => {
                 self.apply_downloaded_update(window, cx);
             }
+            ConfirmAction::ResetFastFlags => {
+                self.reset_fastflags_confirmed(cx);
+            }
+            ConfirmAction::OverwriteExternalFastFlags => {
+                self.save_fastflags_with_policy("backup_and_replace", cx);
+            }
+            ConfirmAction::RestoreFastFlagBackup(name) => {
+                self.restore_fastflag_backup_confirmed(name, cx);
+            }
         }
     }
 
@@ -1883,6 +1896,358 @@ impl RoLauncherApp {
                     }
                 }
             });
+        })
+        .detach();
+    }
+
+    // ---- Roblox FastFlags Actions ----
+
+    pub fn apply_fastflags_view(
+        &mut self,
+        view: FastFlagsView,
+        force_sync_draft: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let should_overwrite_draft = force_sync_draft || !self.fastflags.has_unsaved_changes();
+        if should_overwrite_draft {
+            self.fastflags.draft_sync_enabled = view.sync_enabled;
+            self.fastflags.draft_flags = view.flags.clone();
+            self.fastflags.unsupported_draft.clear();
+            self.fastflags.validation_issues.clear();
+            self.fastflags.warnings.clear();
+            self.fastflags.edit_flag_name = None;
+            let formatted = format_flags_json(&self.fastflags.draft_flags);
+            self.fastflags
+                .json_editor_input
+                .update(cx, |ti, cx| ti.set_text(formatted, cx));
+        }
+        if self
+            .fastflags
+            .selected_backup
+            .as_ref()
+            .is_none_or(|name| !view.backups.iter().any(|b| &b.name == name))
+        {
+            self.fastflags.selected_backup = view.backups.first().map(|b| b.name.clone());
+        }
+        self.fastflags.view = Some(view);
+        self.fastflags.loaded = true;
+        cx.notify();
+    }
+
+    pub fn refresh_fastflags(&mut self, force_sync_draft: bool, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.fastflags().await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(view) => app.apply_fastflags_view(view, force_sync_draft, cx),
+                Err(err) => {
+                    if app.active_tab == NavTab::Roblox {
+                        app.show_error(err, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_json_editor_from_draft(&mut self, cx: &mut Context<Self>) {
+        let formatted = format_flags_json(&self.fastflags.draft_flags);
+        self.fastflags
+            .json_editor_input
+            .update(cx, |ti, cx| ti.set_text(formatted, cx));
+        cx.notify();
+    }
+
+    pub fn discard_fastflags_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.fastflags.view.clone() {
+            self.apply_fastflags_view(view, true, cx);
+            self.show_info("Discarded unsaved FastFlag draft changes.", Some(4), cx);
+        }
+    }
+
+    pub fn set_draft_flag(&mut self, name: String, value: String, cx: &mut Context<Self>) {
+        self.fastflags.draft_flags.insert(name, value);
+        self.fastflags.validation_issues.clear();
+        self.sync_json_editor_from_draft(cx);
+    }
+
+    pub fn remove_draft_flag(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.fastflags.draft_flags.remove(name);
+        if self.fastflags.edit_flag_name.as_deref() == Some(name) {
+            self.fastflags.edit_flag_name = None;
+        }
+        self.fastflags.validation_issues.clear();
+        self.sync_json_editor_from_draft(cx);
+    }
+
+    pub fn remove_unsupported_draft_flag(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.fastflags.unsupported_draft.remove(name);
+        self.fastflags
+            .validation_issues
+            .retain(|issue| issue.flag.as_deref() != Some(name));
+        cx.notify();
+    }
+
+    pub fn clear_unsupported_draft_flags(&mut self, cx: &mut Context<Self>) {
+        let removed: HashSet<String> = self.fastflags.unsupported_draft.keys().cloned().collect();
+        self.fastflags.unsupported_draft.clear();
+        self.fastflags.validation_issues.retain(|issue| {
+            issue
+                .flag
+                .as_deref()
+                .is_none_or(|flag| !removed.contains(flag))
+        });
+        self.show_info("Removed unsupported flags from draft.", Some(4), cx);
+    }
+
+    pub fn apply_validation_response(
+        &mut self,
+        res: ImportValidationResponse,
+        merge_into_existing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.fastflags.validation_issues = res.errors.clone();
+        if let Some(inspection) = res.inspection {
+            self.fastflags.warnings = inspection.warnings;
+            if merge_into_existing {
+                for (k, v) in inspection.supported {
+                    self.fastflags.draft_flags.insert(k, v);
+                }
+            } else {
+                self.fastflags.draft_flags = inspection.supported;
+            }
+            self.fastflags.unsupported_draft = inspection.unsupported;
+            let formatted = format_flags_json(&self.fastflags.draft_flags);
+            self.fastflags
+                .json_editor_input
+                .update(cx, |ti, cx| ti.set_text(formatted, cx));
+            if self.fastflags.unsupported_draft.is_empty() && res.errors.is_empty() {
+                self.show_info(
+                    "FastFlag JSON validated and loaded into draft.",
+                    Some(4),
+                    cx,
+                );
+            } else {
+                self.show_info(
+                    "Draft updated. Review validation messages and unsupported flags before saving.",
+                    Some(6),
+                    cx,
+                );
+            }
+        } else if let Some(first) = res.errors.first() {
+            self.show_error(first.message.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn apply_json_editor_to_draft(&mut self, cx: &mut Context<Self>) {
+        let raw = self.fastflags.json_editor_input.read(cx).text().to_string();
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.validate_fastflags(&raw).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(validated) => app.apply_validation_response(validated, false, cx),
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_fastflags(&mut self, cx: &mut Context<Self>) {
+        self.save_fastflags_with_policy("require_clean", cx);
+    }
+
+    pub fn save_fastflags_with_policy(&mut self, conflict_policy: &str, cx: &mut Context<Self>) {
+        if !self.fastflags.unsupported_draft.is_empty() {
+            self.show_error(
+                "Remove unsupported flags from the review list before saving.",
+                cx,
+            );
+            return;
+        }
+        let req = SaveFastFlagsRequest {
+            sync_enabled: self.fastflags.draft_sync_enabled,
+            flags: self.fastflags.draft_flags.clone(),
+            expected_revision: self.fastflags.view.as_ref().map(|v| v.revision),
+            conflict_policy: conflict_policy.to_string(),
+        };
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.save_fastflags(&req).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        let msg = if view.sync_enabled {
+                            if view.sync_status.running_roblox_count > 0 {
+                                "FastFlags saved and applied. Restart running Roblox clients to pick up changes."
+                            } else {
+                                "FastFlags saved and applied to Roblox ClientSettings."
+                            }
+                        } else {
+                            "FastFlag configuration saved."
+                        };
+                        app.apply_fastflags_view(view, true, cx);
+                        app.show_info(msg, Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_fastflags_confirmed(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.reset_fastflags().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_fastflags_view(view, true, cx);
+                        app.show_info("FastFlags reset to Roblox defaults.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_external_fastflags(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.import_external_fastflags().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(validated) => app.apply_validation_response(validated, false, cx),
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_fastflag_backup(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.create_fastflag_backup().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_fastflags_view(view, false, cx);
+                        app.show_info("Created FastFlag backup.", Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn restore_fastflag_backup_confirmed(&mut self, name: String, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.restore_fastflag_backup(&name).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_fastflags_view(view, true, cx);
+                        app.show_info("FastFlag backup restored.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_fastflags_from_file(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let api = self.api.clone();
+        let dir = default_export_dir(&self.data_dir);
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import FastFlag JSON".into()),
+        });
+        let _ = dir;
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let content = match std::fs::metadata(&path)
+                .map_err(|err| format!("Unable to inspect file: {err}"))
+                .and_then(|meta| {
+                    if meta.len() > 64 * 1024 {
+                        Err("FastFlag JSON file exceeds 64 KiB.".to_string())
+                    } else {
+                        std::fs::read_to_string(&path)
+                            .map_err(|err| format!("Unable to read FastFlag JSON: {err}"))
+                    }
+                }) {
+                Ok(text) => text,
+                Err(err) => {
+                    entity.update(cx, |app, cx| app.show_error(err, cx));
+                    return;
+                }
+            };
+            match api.validate_fastflags(&content).await {
+                Ok(validated) => {
+                    entity.update(cx, |app, cx| {
+                        app.fastflags.show_json_editor = true;
+                        app.apply_validation_response(validated, false, cx);
+                    });
+                }
+                Err(err) => {
+                    entity.update(cx, |app, cx| app.show_error(err, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn export_fastflags_to_file(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let dir = default_export_dir(&self.data_dir);
+        let json = format_flags_json(&self.fastflags.draft_flags);
+        let receiver = cx.prompt_for_new_path(&dir, Some("ClientAppSettings.json"));
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(dest))) = receiver.await else {
+                return;
+            };
+            if let Err(err) = std::fs::write(&dest, json) {
+                entity.update(cx, |app, cx| {
+                    app.show_error(format!("Unable to export FastFlag JSON: {err}"), cx);
+                });
+            } else {
+                entity.update(cx, |app, cx| {
+                    app.show_info("FastFlag JSON exported.", Some(4), cx);
+                });
+            }
         })
         .detach();
     }

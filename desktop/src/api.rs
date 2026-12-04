@@ -1,5 +1,6 @@
 //! Authenticated loopback HTTP client and SSE resource stream for the RoLauncher supervisor.
 
+use crate::domain::fastflags::{FastFlagsView, ImportValidationResponse, SaveFastFlagsRequest};
 use crate::domain::models::{
     Account, Activity, DiscordView, GameLookupResponse, GameProfile, LaunchProfile,
     ResourceSnapshotResponse, Snapshot, UpdateView,
@@ -551,6 +552,94 @@ impl ApiClient {
         self.send_json::<(), DiscordView>(
             Method::POST,
             &["settings", "discord", "bot", action],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Fetches Roblox FastFlag settings, catalog, and sync status (`GET /v1/settings/fastflags`).
+    pub async fn fastflags(&self) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::GET,
+            &["settings", "fastflags"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Validates raw FastFlag JSON (`POST /v1/settings/fastflags/validate`).
+    pub async fn validate_fastflags(&self, json: &str) -> Result<ImportValidationResponse, String> {
+        let body = serde_json::json!({ "json": json });
+        self.send_json(
+            Method::POST,
+            &["settings", "fastflags", "validate"],
+            &[],
+            Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Saves and optionally synchronizes FastFlags (`PUT /v1/settings/fastflags`).
+    pub async fn save_fastflags(
+        &self,
+        req: &SaveFastFlagsRequest,
+    ) -> Result<FastFlagsView, String> {
+        self.send_json(
+            Method::PUT,
+            &["settings", "fastflags"],
+            &[],
+            Some(req),
+            None,
+        )
+        .await
+    }
+
+    /// Resets managed FastFlags to Roblox defaults (`POST /v1/settings/fastflags/reset`).
+    pub async fn reset_fastflags(&self) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::POST,
+            &["settings", "fastflags", "reset"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Reads and inspects the active disk ClientAppSettings.json (`POST /v1/settings/fastflags/import-external`).
+    pub async fn import_external_fastflags(&self) -> Result<ImportValidationResponse, String> {
+        self.send_json::<(), ImportValidationResponse>(
+            Method::POST,
+            &["settings", "fastflags", "import-external"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Creates a FastFlag configuration backup (`POST /v1/settings/fastflags/backups`).
+    pub async fn create_fastflag_backup(&self) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::POST,
+            &["settings", "fastflags", "backups"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Restores a named FastFlag backup (`POST /v1/settings/fastflags/backups/{name}/restore`).
+    pub async fn restore_fastflag_backup(&self, name: &str) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::POST,
+            &["settings", "fastflags", "backups", name, "restore"],
             &[],
             None,
             None,

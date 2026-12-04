@@ -20,7 +20,8 @@ use crate::platform::appearance::{
 use crate::platform::tray::NativeTray;
 use crate::platform::window::{apply_window_icon, hide_to_tray, hwnd_from_window, post_close};
 use crate::state::{
-    ActiveModal, FeedbackMessage, GameMetadataCache, NavTab, OpenMenu, UiPreferences,
+    ActiveModal, FeedbackMessage, GameMetadataCache, NavTab, OpenMenu, RobloxFastFlagsState,
+    UiPreferences,
 };
 use crate::theme::{AppTheme, DensityTokens};
 use crate::updater::downloader::{CachedInstaller, update_cache_dir};
@@ -127,6 +128,7 @@ pub struct RoLauncherApp {
     pub discord_bot_token_input: Entity<TextInput>,
     pub discord_guild_input: Entity<TextInput>,
     pub discord_users_input: Entity<TextInput>,
+    pub fastflags: RobloxFastFlagsState,
     pub tray: Option<NativeTray>,
     pub data_dir: PathBuf,
     pub update_cache_dir: PathBuf,
@@ -283,6 +285,69 @@ impl RoLauncherApp {
                 },
             )
         });
+        let ff_search_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                TextInputOptions {
+                    placeholder: "Search flags by name or label…".into(),
+                    max_len: Some(128),
+                    ..Default::default()
+                },
+            )
+        });
+        let ff_add_value_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                TextInputOptions {
+                    placeholder: "Value (e.g. True or 2)".into(),
+                    max_len: Some(64),
+                    monospace: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let ff_edit_value_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                TextInputOptions {
+                    placeholder: "New value".into(),
+                    max_len: Some(64),
+                    monospace: true,
+                    ..Default::default()
+                },
+            )
+        });
+        let ff_json_editor_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                TextInputOptions {
+                    placeholder: "{\n  \"FIntDebugForceMSAASamples\": \"2\"\n}".into(),
+                    multiline: true,
+                    height_px: Some(180.0),
+                    monospace: true,
+                    max_len: Some(32 * 1024),
+                    ..Default::default()
+                },
+            )
+        });
+        let fastflags = RobloxFastFlagsState {
+            view: None,
+            loaded: false,
+            draft_sync_enabled: false,
+            draft_flags: std::collections::BTreeMap::new(),
+            unsupported_draft: std::collections::BTreeMap::new(),
+            validation_issues: Vec::new(),
+            warnings: Vec::new(),
+            show_preset_flags: true,
+            show_json_editor: false,
+            selected_catalog_flag: "FIntDebugForceMSAASamples".to_string(),
+            selected_backup: None,
+            search_input: ff_search_input,
+            add_value_input: ff_add_value_input,
+            edit_flag_name: None,
+            edit_value_input: ff_edit_value_input,
+            json_editor_input: ff_json_editor_input,
+        };
 
         let mut app = Self {
             bootstrap,
@@ -339,6 +404,7 @@ impl RoLauncherApp {
             discord_bot_token_input,
             discord_guild_input,
             discord_users_input,
+            fastflags,
             tray,
             data_dir,
             update_cache_dir: cache_dir,
@@ -462,6 +528,8 @@ impl RoLauncherApp {
             self.refresh_activity(cx);
         } else if tab == NavTab::Backups {
             self.refresh_backups(cx);
+        } else if tab == NavTab::Roblox {
+            self.refresh_fastflags(false, cx);
         }
 
         if animations_enabled() {

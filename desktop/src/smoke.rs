@@ -25,11 +25,14 @@ pub fn maybe_start(window: &mut Window, cx: &mut Context<RoLauncherApp>) {
     let output_dir = PathBuf::from(dir);
     let _ = std::fs::create_dir_all(&output_dir);
     let bridge_only = std::env::var("ROLAUNCHER_UI_BRIDGE_SMOKE").as_deref() == Ok("1");
+    let fastflags_only = std::env::var("ROLAUNCHER_UI_FASTFLAGS_SMOKE").as_deref() == Ok("1");
     let win_handle = window.window_handle();
 
     cx.spawn(async move |this, cx| {
         let outcome = if bridge_only {
             run_bridge_smoke(&this, cx).await
+        } else if fastflags_only {
+            run_fastflags_engine_smoke(&this, win_handle, cx).await
         } else {
             run_full_smoke(&this, win_handle, cx).await
         };
@@ -90,6 +93,180 @@ async fn run_bridge_smoke(
     Ok("GPUI bridge passed: inherited pipe bootstrap, authenticated Rust API and clean desktop exit.".to_string())
 }
 
+async fn run_fastflags_engine_smoke(
+    this: &WeakEntity<RoLauncherApp>,
+    win_handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    wait_until(cx, Duration::from_secs(10), |cx| {
+        this.read_with(cx, |app, _| {
+            app.snapshot.is_some() && !app.refresh_in_flight && app.fastflags.loaded
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+
+    // Exercise all 12 tabs across desktop and minimum responsive viewports.
+    win_handle
+        .update(cx, |_, window, _cx| {
+            window.resize(size(px(1020.0), px(780.0)));
+            window.refresh();
+        })
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(60))
+        .await;
+    for tab in NavTab::ALL {
+        this.update(cx, |app, cx| app.switch_tab(tab, cx))
+            .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(45))
+            .await;
+    }
+
+    win_handle
+        .update(cx, |_, window, _cx| {
+            window.resize(size(px(1440.0), px(920.0)));
+            window.refresh();
+        })
+        .map_err(|e| e.to_string())?;
+    this.update(cx, |app, cx| app.switch_tab(NavTab::Roblox, cx))
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(160))
+        .await;
+
+    this.update(cx, |app, cx| {
+        crate::domain::fastflags::apply_msaa_preset(
+            &mut app.fastflags.draft_flags,
+            crate::domain::fastflags::MsaaPreset::X2,
+        );
+        crate::domain::fastflags::apply_texture_preset(
+            &mut app.fastflags.draft_flags,
+            crate::domain::fastflags::TextureQualityPreset::Low1,
+        );
+        crate::domain::fastflags::apply_dpi_preset(
+            &mut app.fastflags.draft_flags,
+            crate::domain::fastflags::DpiScalingPreset::PreserveFullResolution,
+        );
+        app.fastflags.draft_sync_enabled = true;
+        app.sync_json_editor_from_draft(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    let unsaved = this
+        .read_with(cx, |app, _| app.fastflags.has_unsaved_changes())
+        .map_err(|e| e.to_string())?;
+    check(
+        unsaved,
+        "Roblox FastFlags draft should report unsaved changes.",
+    )?;
+
+    if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
+        let cap_dir = PathBuf::from(cap_dir);
+        let _ = std::fs::create_dir_all(&cap_dir);
+        cx.background_executor()
+            .timer(Duration::from_millis(180))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox.png"));
+        });
+        this.update(cx, |app, cx| {
+            app.fastflags.show_json_editor = true;
+            if let Some(handle) = app.tab_scroll_handles.get(&NavTab::Roblox) {
+                handle.set_offset(gpui::point(px(0.0), px(-420.0)));
+            }
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(180))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-json.png"));
+        });
+    }
+
+    // Validate JSON with an unsupported flag -> quarantined in unsupported_draft, then cleared & saved.
+    this.update(cx, |app, cx| {
+        app.fastflags.json_editor_input.update(cx, |ti, cx| {
+            ti.set_text(
+                r#"{"FIntDebugForceMSAASamples": 2, "FFlagUnsupportedTestFlag": true}"#,
+                cx,
+            );
+        });
+        app.apply_json_editor_to_draft(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+    let quarantined = this
+        .read_with(cx, |app, _| {
+            app.fastflags
+                .unsupported_draft
+                .contains_key("FFlagUnsupportedTestFlag")
+                && app
+                    .fastflags
+                    .draft_flags
+                    .get("FIntDebugForceMSAASamples")
+                    .map(String::as_str)
+                    == Some("2")
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        quarantined,
+        "Unsupported imported FastFlags must remain reviewable in unsupported_draft.",
+    )?;
+
+    this.update(cx, |app, cx| {
+        app.clear_unsupported_draft_flags(cx);
+        app.save_fastflags(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| app.create_fastflag_backup(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
+        let cap_dir = PathBuf::from(cap_dir);
+        this.update(cx, |app, cx| {
+            if let Some(handle) = app.tab_scroll_handles.get(&NavTab::Roblox) {
+                handle.set_offset(gpui::point(px(0.0), px(-900.0)));
+            }
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(180))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-editor-backups.png"));
+        });
+    }
+
+    let ff_backup_name = this
+        .read_with(cx, |app, _| app.fastflags.selected_backup.clone())
+        .map_err(|e| e.to_string())?;
+    check(
+        ff_backup_name.is_some(),
+        "FastFlag backup creation must populate selected_backup.",
+    )?;
+    this.update(cx, |app, cx| {
+        app.restore_fastflag_backup_confirmed(ff_backup_name.unwrap(), cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+    this.update(cx, |app, cx| app.reset_fastflags_confirmed(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+    let reset_ok = this
+        .read_with(cx, |app, _| app.fastflags.draft_flags.is_empty())
+        .map_err(|e| e.to_string())?;
+    check(reset_ok, "FastFlags reset must clear draft flags.")?;
+
+    Ok("GPUI FastFlags smoke passed: real Rust API, isolated install discovery, presets, JSON quarantine, save, backup/restore, reset, and clean desktop exit.".to_string())
+}
+
 async fn run_full_smoke(
     this: &WeakEntity<RoLauncherApp>,
     win_handle: AnyWindowHandle,
@@ -106,7 +283,7 @@ async fn run_full_smoke(
     })
     .await?;
 
-    // 1. Verify all 11 navigation tabs and animation settling cleanly across viewports.
+    // 1. Verify all 12 navigation tabs and animation settling cleanly across viewports.
     for tab in NavTab::ALL {
         this.update(cx, |app, cx| app.switch_tab(tab, cx))
             .map_err(|e| e.to_string())?;
@@ -772,8 +949,255 @@ async fn run_full_smoke(
         "Deleting running account must fail with 409.",
     )?;
 
-    Ok("GPUI smoke passed: all 11 destinations, animations/scroll retention, resize viewports, Resource Monitor SSE & sorting, 50-cookie batching/errors, account & bulk editors, saved games, presets & lookup filters, Discord bot controls, backups, light/dark/system themes, update safety, token zeroization, and account deletion.".to_string())
+    // 9. Settings -> Roblox FastFlags presets, editor, unsupported draft quarantine, save, backup/restore, reset.
+    this.update(cx, |app, cx| app.switch_tab(NavTab::Roblox, cx))
+        .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(6), |cx| {
+        this.read_with(cx, |app, _| app.fastflags.loaded)
+            .unwrap_or(false)
+    })
+    .await?;
+
+    this.update(cx, |app, cx| {
+        crate::domain::fastflags::apply_msaa_preset(
+            &mut app.fastflags.draft_flags,
+            crate::domain::fastflags::MsaaPreset::X2,
+        );
+        crate::domain::fastflags::apply_texture_preset(
+            &mut app.fastflags.draft_flags,
+            crate::domain::fastflags::TextureQualityPreset::Low1,
+        );
+        app.fastflags.draft_sync_enabled = true;
+        app.sync_json_editor_from_draft(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    let unsaved = this
+        .read_with(cx, |app, _| app.fastflags.has_unsaved_changes())
+        .map_err(|e| e.to_string())?;
+    check(
+        unsaved,
+        "Roblox FastFlags draft should report unsaved changes.",
+    )?;
+
+    // Capture screenshot of Settings -> Roblox if requested.
+    if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
+        let cap_dir = PathBuf::from(cap_dir);
+        let _ = std::fs::create_dir_all(&cap_dir);
+        cx.background_executor()
+            .timer(Duration::from_millis(120))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox.png"));
+        });
+        this.update(cx, |app, cx| {
+            app.fastflags.show_json_editor = true;
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(120))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-json.png"));
+        });
+    }
+
+    // Validate JSON with an unsupported flag -> quarantined in unsupported_draft, then removed.
+    this.update(cx, |app, cx| {
+        app.fastflags.json_editor_input.update(cx, |ti, cx| {
+            ti.set_text(
+                r#"{"FIntDebugForceMSAASamples": 2, "FFlagUnsupportedTestFlag": true}"#,
+                cx,
+            );
+        });
+        app.apply_json_editor_to_draft(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+    let quarantined = this
+        .read_with(cx, |app, _| {
+            app.fastflags
+                .unsupported_draft
+                .contains_key("FFlagUnsupportedTestFlag")
+                && app
+                    .fastflags
+                    .draft_flags
+                    .get("FIntDebugForceMSAASamples")
+                    .map(String::as_str)
+                    == Some("2")
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        quarantined,
+        "Unsupported imported FastFlags must remain reviewable in unsupported_draft.",
+    )?;
+    this.update(cx, |app, cx| {
+        app.clear_unsupported_draft_flags(cx);
+        app.save_fastflags(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| app.create_fastflag_backup(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+    let ff_backup_name = this
+        .read_with(cx, |app, _| app.fastflags.selected_backup.clone())
+        .map_err(|e| e.to_string())?;
+    check(
+        ff_backup_name.is_some(),
+        "FastFlag backup creation must populate selected_backup.",
+    )?;
+    this.update(cx, |app, cx| {
+        app.restore_fastflag_backup_confirmed(ff_backup_name.unwrap(), cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+    this.update(cx, |app, cx| app.reset_fastflags_confirmed(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+    let reset_ok = this
+        .read_with(cx, |app, _| app.fastflags.draft_flags.is_empty())
+        .map_err(|e| e.to_string())?;
+    check(reset_ok, "FastFlags reset must clear draft flags.")?;
+
+    Ok("GPUI smoke passed: all 12 destinations, animations/scroll retention, resize viewports, Resource Monitor SSE & sorting, 50-cookie batching/errors, account & bulk editors, saved games, presets & lookup filters, Roblox FastFlags, Discord bot controls, backups, light/dark/system themes, update safety, token zeroization, and account deletion.".to_string())
 }
+
+#[cfg(windows)]
+fn capture_window_png(window: &Window, dest: &std::path::Path) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, SetForegroundWindow,
+    };
+
+    let Some(hwnd) = crate::platform::window::hwnd_from_window(window) else {
+        return;
+    };
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let mut rect: RECT = std::mem::zeroed();
+        let (dc, x_off, y_off, width, height, is_screen) = if GetWindowRect(hwnd, &mut rect) != 0 {
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if !screen_dc.is_null() && w > 0 && h > 0 {
+                (screen_dc, rect.left, rect.top, w, h, true)
+            } else {
+                if !screen_dc.is_null() {
+                    ReleaseDC(std::ptr::null_mut(), screen_dc);
+                }
+                if GetClientRect(hwnd, &mut rect) == 0 {
+                    return;
+                }
+                (
+                    GetDC(hwnd),
+                    0,
+                    0,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    false,
+                )
+            }
+        } else {
+            if GetClientRect(hwnd, &mut rect) == 0 {
+                return;
+            }
+            (
+                GetDC(hwnd),
+                0,
+                0,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                false,
+            )
+        };
+        if dc.is_null() || width <= 0 || height <= 0 {
+            if !dc.is_null() {
+                ReleaseDC(
+                    if is_screen {
+                        std::ptr::null_mut()
+                    } else {
+                        hwnd
+                    },
+                    dc,
+                );
+            }
+            return;
+        }
+        let mem = CreateCompatibleDC(dc);
+        let bmp = CreateCompatibleBitmap(dc, width, height);
+        if mem.is_null() || bmp.is_null() {
+            if !mem.is_null() {
+                DeleteDC(mem);
+            }
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            ReleaseDC(
+                if is_screen {
+                    std::ptr::null_mut()
+                } else {
+                    hwnd
+                },
+                dc,
+            );
+            return;
+        }
+        let prev = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, width, height, dc, x_off, y_off, SRCCOPY) != 0;
+        SelectObject(mem, prev);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+        let rows = if ok {
+            GetDIBits(
+                dc,
+                bmp,
+                0,
+                height as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(
+            if is_screen {
+                std::ptr::null_mut()
+            } else {
+                hwnd
+            },
+            dc,
+        );
+        if rows != height {
+            return;
+        }
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        let _ = image::save_buffer(
+            dest,
+            &pixels,
+            width as u32,
+            height as u32,
+            image::ColorType::Rgba8,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn capture_window_png(_window: &Window, _dest: &std::path::Path) {}
 
 fn check(cond: bool, msg: &str) -> Result<(), String> {
     if cond { Ok(()) } else { Err(msg.to_string()) }

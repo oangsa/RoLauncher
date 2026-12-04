@@ -2,10 +2,11 @@
 
 use crate::components::primitives::BannerTone;
 use crate::components::text_input::TextInput;
+use crate::domain::fastflags::{FastFlagsView, ValidationIssueView};
 use crate::domain::models::{GameLookupResponse, LaunchProfile};
 use crate::platform::appearance::AppearancePreference;
 use gpui::Entity;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -19,6 +20,7 @@ pub enum NavTab {
     Presets,
     General,
     Joining,
+    Roblox,
     Discord,
     Backups,
     Updates,
@@ -27,7 +29,7 @@ pub enum NavTab {
 
 impl NavTab {
     /// Ordered navigation items across the fixed sidebar.
-    pub const ALL: [NavTab; 11] = [
+    pub const ALL: [NavTab; 12] = [
         NavTab::Accounts,
         NavTab::Games,
         NavTab::Dashboard,
@@ -35,6 +37,7 @@ impl NavTab {
         NavTab::Presets,
         NavTab::General,
         NavTab::Joining,
+        NavTab::Roblox,
         NavTab::Discord,
         NavTab::Backups,
         NavTab::Updates,
@@ -46,9 +49,12 @@ impl NavTab {
         match self {
             Self::Accounts | Self::Games | Self::Dashboard | Self::Resources => "WORKSPACE",
             Self::Presets => "ACCOUNTS",
-            Self::General | Self::Joining | Self::Discord | Self::Backups | Self::Updates => {
-                "SETTINGS"
-            }
+            Self::General
+            | Self::Joining
+            | Self::Roblox
+            | Self::Discord
+            | Self::Backups
+            | Self::Updates => "SETTINGS",
             Self::Support => "TOOLS",
         }
     }
@@ -63,6 +69,7 @@ impl NavTab {
             Self::Presets => "Account presets",
             Self::General => "General",
             Self::Joining => "Game joining",
+            Self::Roblox => "Roblox",
             Self::Discord => "Discord",
             Self::Backups => "Backups",
             Self::Updates => "Updates",
@@ -80,6 +87,7 @@ impl NavTab {
             Self::Presets | Self::Backups => "\u{e8f1}",
             Self::General => "\u{e713}",
             Self::Joining => "\u{e768}",
+            Self::Roblox => "\u{e9e9}",
             Self::Discord => "\u{e8f2}",
             Self::Updates => "\u{e895}",
             Self::Support => "\u{e90f}",
@@ -122,6 +130,16 @@ pub enum OpenMenu {
     SettingsJoinType,
     SettingsServer,
     SettingsBackup,
+    RobloxMsaa,
+    RobloxTexture,
+    RobloxRenderer,
+    RobloxDpi,
+    RobloxFullscreen,
+    RobloxFrmQuality,
+    RobloxMeshDetail,
+    RobloxGrass,
+    RobloxAddCatalogFlag,
+    RobloxBackup,
 }
 
 /// Currently active modal dialog overlay.
@@ -218,6 +236,40 @@ pub enum ConfirmAction {
     ExportPresetsNotice,
     RestoreBackup(String),
     InstallUpdate,
+    ResetFastFlags,
+    OverwriteExternalFastFlags,
+    RestoreFastFlagBackup(String),
+}
+
+/// Interactive draft & view state for Settings → Roblox (Graphics Settings + FastFlag Editor).
+pub struct RobloxFastFlagsState {
+    pub view: Option<FastFlagsView>,
+    pub loaded: bool,
+    pub draft_sync_enabled: bool,
+    pub draft_flags: BTreeMap<String, String>,
+    pub unsupported_draft: BTreeMap<String, String>,
+    pub validation_issues: Vec<ValidationIssueView>,
+    pub warnings: Vec<String>,
+    pub show_preset_flags: bool,
+    pub show_json_editor: bool,
+    pub selected_catalog_flag: String,
+    pub selected_backup: Option<String>,
+    pub search_input: Entity<TextInput>,
+    pub add_value_input: Entity<TextInput>,
+    pub edit_flag_name: Option<String>,
+    pub edit_value_input: Entity<TextInput>,
+    pub json_editor_input: Entity<TextInput>,
+}
+
+impl RobloxFastFlagsState {
+    pub fn has_unsaved_changes(&self) -> bool {
+        let Some(view) = &self.view else {
+            return !self.draft_flags.is_empty() || !self.unsupported_draft.is_empty();
+        };
+        self.draft_sync_enabled != view.sync_enabled
+            || self.draft_flags != view.flags
+            || !self.unsupported_draft.is_empty()
+    }
 }
 
 /// Reusable yes/no confirmation modal state.
