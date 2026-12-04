@@ -153,14 +153,23 @@ def evaluate(kind, report, code, *, now=None):
         findings = vulnerabilities["list"]
         if vulnerabilities["count"] != len(findings) or vulnerabilities["found"] != bool(findings):
             raise ValueError("Incomplete vulnerability report")
-        def advisory(item):
-            return {"advisory": {key: item["advisory"].get(key) for key in
-                    ("id", "title", "url", "date", "aliases", "cvss", "informational")},
+        def advisory(item, *, require_advisory=True):
+            metadata = item["advisory"] if require_advisory else item.get("advisory")
+            if metadata is None:
+                if require_advisory:
+                    raise ValueError("Missing advisory metadata")
+                filtered = None
+            elif isinstance(metadata, dict):
+                filtered = {key: metadata.get(key) for key in
+                            ("id", "title", "url", "date", "aliases", "cvss", "informational")}
+            else:
+                raise ValueError("Invalid advisory metadata")
+            return {"advisory": filtered,
                     "package": {key: item["package"][key] for key in ("name", "version")},
                     "versions": item.get("versions"), "affected": item.get("affected")}
         result = {"status": "findings" if findings or report.get("warnings") else "clean",
                 "database": report["database"], "findings": [advisory(item) for item in findings],
-                "warnings": {key: [advisory(item) for item in items] for key, items in report.get("warnings", {}).items()}}
+                "warnings": {key: [advisory(item, require_advisory=False) for item in items] for key, items in report.get("warnings", {}).items()}}
         assessed_at = now if now is not None else datetime.now(timezone.utc)
         freshness = {"status": "invalid", "assessed_at": assessed_at.isoformat(),
                      "max_age_seconds": int(ADVISORY_MAX_AGE.total_seconds()),

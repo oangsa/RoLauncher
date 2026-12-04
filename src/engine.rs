@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 mod close_safety;
 mod connectivity;
+pub mod fastflags;
 #[cfg(test)]
 mod import_tests;
 mod inspection;
@@ -176,6 +177,7 @@ struct Inner {
     discord: crate::discord::Discord,
     resources: crate::resources::ResourceMonitor,
     journal: crate::diagnostics::Journal,
+    fastflag_sync_lock: Mutex<()>,
     launch_slot: tokio::sync::Mutex<()>,
     dispatch_lock: Mutex<()>,
     launch_coordinator: Mutex<LaunchCoordinator>,
@@ -202,6 +204,10 @@ struct Inner {
     owned_logs_hook: Option<OwnedLogsHook>,
     #[cfg(test)]
     clock: Option<ClockHook>,
+    #[cfg(test)]
+    fastflag_test_override: Mutex<Option<(std::path::PathBuf, Option<String>)>>,
+    #[cfg(test)]
+    fail_next_fastflag_backup: Arc<AtomicBool>,
 }
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
@@ -861,6 +867,10 @@ impl Engine {
             owned_logs_hook: None,
             #[cfg(test)]
             clock: None,
+            #[cfg(test)]
+            fastflag_test_override: Mutex::new(None),
+            #[cfg(test)]
+            fail_next_fastflag_backup: Default::default(),
             state: Mutex::new(State {
                 active_multi_instance,
                 launch_allowed: initial_launch_allowed,
@@ -882,6 +892,7 @@ impl Engine {
             discord,
             resources: crate::resources::ResourceMonitor::new(),
             journal,
+            fastflag_sync_lock: Mutex::new(()),
         })))
     }
     pub fn token(&self) -> &str {
@@ -2634,6 +2645,7 @@ impl Engine {
         if let Some(hook) = &self.0.pre_dispatch_hook {
             hook(&account.id, current_account.generation, &tracker);
         }
+        self.sync_fastflags_before_launch();
         let launched =
             self.submit_launch_with_wait(&current_account, &target, slot_wait_ms, || {
                 #[cfg(test)]

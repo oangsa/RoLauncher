@@ -96,6 +96,16 @@ Under **Settings → General → Game joining**:
 - Hidden friend presence can use the managed peer's own session; the place must match.
 - Missing presence or full servers trigger retry/attention. Roblox enforces access and capacity; slots are not reserved.
 
+## Roblox FastFlags and graphics
+
+Under **Settings → Roblox**:
+
+- Choose **Graphics settings** presets for MSAA, textures, renderer, DPI scaling, fullscreen, FRM quality, mesh detail, and grass.
+- Use the **FastFlag editor** to search, add, edit, or import/export JSON validated against Roblox Player's 18-flag allowlist.
+- Unsupported imported flags stay in a reviewable draft instead of applying silently.
+- Enable **Sync to Roblox ClientSettings** to write `ClientAppSettings.json` atomically while preserving unrelated keys and creating backups.
+- Settings apply globally to the active Roblox installation at client startup; running clients keep startup flags until restarted.
+
 ## Backups and data
 
 - **Settings → Backups** keeps ten encrypted backups. Restore requires stopped accounts and leaves them stopped.

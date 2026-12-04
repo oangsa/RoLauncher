@@ -57,6 +57,13 @@
 | GET | `/v1/settings/discord` | Enabled/configured flags, recovery preference, delivery status, recent activity; no webhook URL |
 | PATCH | `/v1/settings/discord` | Optional `enabled`, `notify_recovery`, `webhook_url`; empty URL removes it (also set `enabled:false`) |
 | POST | `/v1/settings/discord/test` | Queue a test to the saved webhook, even with notifications off; HTTP 202 means queued |
+| GET | `/v1/settings/fastflags` | Saved FastFlags, 18-flag allowlist catalog, presets, discovered Roblox installation, sync status, backups |
+| PUT | `/v1/settings/fastflags` | Validate allowlisted flags, save `sync_enabled` + `flags` with `expected_revision` and `conflict_policy`, and sync |
+| POST | `/v1/settings/fastflags/validate` | Parse JSON `{ "json": "..." }` and return supported flags, quarantined unsupported flags, and validation issues |
+| POST | `/v1/settings/fastflags/reset` | Back up current flags, clear managed flags, and clean managed keys from `ClientAppSettings.json` |
+| POST | `/v1/settings/fastflags/import-external` | Read and validate the active installation's existing `ClientAppSettings.json` without mutating state |
+| POST | `/v1/settings/fastflags/backups` | Create a manual FastFlag backup including any current `ClientAppSettings.json` bytes |
+| POST | `/v1/settings/fastflags/backups/NAME/restore` | Restore a FastFlag backup (including prior raw disk snapshot when `sync_enabled` was off) |
 
 ## Records and operations
 

@@ -94,4 +94,52 @@ mod tests {
         assert!(result.starts_with("GPUI bridge passed"), "{result}");
         std::fs::remove_dir_all(path).unwrap();
     }
+
+    #[test]
+    #[ignore = "Requires the compiled ui-smoke desktop shell; run after scripts/build-desktop.ps1 -Smoke"]
+    fn desktop_fastflags_smoke_connects_to_real_rust_api_and_isolated_install() {
+        let shell =
+            std::env::var_os("ROLAUNCHER_DESKTOP_TEST_EXE").expect("Set the smoke shell path");
+        let path = std::env::temp_dir().join(format!("rbx-desktop-ff-{}", uuid::Uuid::new_v4()));
+        let versions_path =
+            std::env::temp_dir().join(format!("rbx-desktop-ff-ver-{}", uuid::Uuid::new_v4()));
+        let ver_dir = versions_path.join("version-fixture1234");
+        std::fs::create_dir_all(&ver_dir).unwrap();
+        std::fs::write(ver_dir.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+
+        let engine = Engine::open(
+            crate::store::Store::new(path.clone()).unwrap(),
+            "UI FastFlags smoke test".into(),
+        )
+        .unwrap();
+        engine
+            .set_fastflag_test_override(versions_path.clone(), Some("version-fixture1234".into()));
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind((
+                std::net::Ipv4Addr::LOCALHOST,
+                0,
+            )))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_engine = engine.clone();
+        let server = runtime.spawn(crate::api::serve_on(server_engine, listener));
+        assert!(run_shell(engine.clone(), port, &std::path::PathBuf::from(shell)).is_ok());
+        engine.shutdown();
+        runtime.block_on(server).unwrap().unwrap();
+        drop(engine);
+        drop(runtime);
+        let result = std::fs::read_to_string(
+            std::path::PathBuf::from(std::env::var_os("ROLAUNCHER_UI_SMOKE_DIR").unwrap())
+                .join("result.txt"),
+        )
+        .unwrap();
+        assert!(
+            result.starts_with("GPUI FastFlags smoke passed"),
+            "{result}"
+        );
+        std::fs::remove_dir_all(path).unwrap();
+        std::fs::remove_dir_all(versions_path).unwrap();
+    }
 }

@@ -6,6 +6,7 @@ mod diagnostics;
 pub mod discord;
 pub mod discord_bot;
 pub mod engine;
+pub mod fastflags;
 #[cfg(windows)]
 pub mod login;
 #[cfg(target_os = "linux")]

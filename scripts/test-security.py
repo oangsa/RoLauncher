@@ -70,6 +70,36 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(result["findings"][0]["advisory"]["id"], "RUSTSEC-2099-0001")
             self.assertEqual(result["warnings"]["unmaintained"][0]["advisory"]["id"], "RUSTSEC-2099-0001")
 
+    def test_yanked_warning_without_advisory_metadata_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "audit.json"
+            database = {"last-commit": "a" * 40, "advisory-count": 1,
+                        "last-updated": datetime.now(timezone.utc).isoformat()}
+            report.write_text(json.dumps({"database": database,
+                "vulnerabilities": {"found": False, "count": 0, "list": []},
+                "warnings": {"yanked": [{"kind": "yanked",
+                    "package": {"name": "pin-project-lite", "version": "0.2.17"},
+                    "advisory": None, "affected": None, "versions": None}]}}))
+            result = self.cli("evaluate", "--kind", "rust", "--report", report, "--exit-code", 0)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["status"], "findings")
+            self.assertEqual(data["findings"], [])
+            self.assertEqual(data["warnings"]["yanked"], [{
+                "advisory": None,
+                "package": {"name": "pin-project-lite", "version": "0.2.17"},
+                "versions": None,
+                "affected": None,
+            }])
+            report.write_text(json.dumps({"database": database,
+                "vulnerabilities": {"found": True, "count": 1, "list": [{
+                    "advisory": None,
+                    "package": {"name": "synthetic-package", "version": "1.0.0"}}]},
+                "warnings": {}}))
+            invalid = self.cli("evaluate", "--kind", "rust", "--report", report, "--exit-code", 1)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertEqual(json.loads(invalid.stdout)["status"], "unverified")
+
     def test_stale_rustsec_cli_exits_unverified_and_preserves_findings(self):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "audit.json"

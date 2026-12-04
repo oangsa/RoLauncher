@@ -78,6 +78,24 @@ pub fn router(engine: Engine) -> Router {
         )
         .route("/v1/settings/discord/test", post(discord_test))
         .route("/v1/settings/discord/bot/{action}", post(bot_control))
+        .route(
+            "/v1/settings/fastflags",
+            get(fastflags_get).put(fastflags_save),
+        )
+        .route("/v1/settings/fastflags/validate", post(fastflags_validate))
+        .route("/v1/settings/fastflags/reset", post(fastflags_reset))
+        .route(
+            "/v1/settings/fastflags/import-external",
+            post(fastflags_import_external),
+        )
+        .route(
+            "/v1/settings/fastflags/backups",
+            post(fastflags_backup_create),
+        )
+        .route(
+            "/v1/settings/fastflags/backups/{name}/restore",
+            post(fastflags_backup_restore),
+        )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(engine.clone(), authenticate))
         .with_state(engine)
@@ -1084,4 +1102,83 @@ async fn close_all_instances(
         .map_err(|_| error("Instance cleanup task failed".into()))?
         .map(|closed| Json(serde_json::json!({"closed": closed})))
         .map_err(error)
+}
+
+async fn fastflags_get(State(engine): State<Engine>) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.fastflags_view())
+        .await
+        .map_err(|_| error("FastFlag inspection task failed".into()))?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode FastFlag state".into())
+    })?))
+}
+
+async fn fastflags_save(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::fastflags::SaveFastFlagsRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.save_fastflags(req))
+        .await
+        .map_err(|_| error("FastFlag save task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode FastFlag state".into())
+    })?))
+}
+
+async fn fastflags_validate(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::fastflags::FastFlagsValidateRequest>,
+) -> Json<serde_json::Value> {
+    let res = engine.validate_fastflags_input(req);
+    Json(serde_json::to_value(res).unwrap_or_default())
+}
+
+async fn fastflags_reset(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.reset_fastflags())
+        .await
+        .map_err(|_| error("FastFlag reset task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode FastFlag state".into())
+    })?))
+}
+
+async fn fastflags_import_external(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let res = tokio::task::spawn_blocking(move || engine.import_external_fastflags())
+        .await
+        .map_err(|_| error("FastFlag external import task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(res).map_err(|_| {
+        error("Unable to encode FastFlag import result".into())
+    })?))
+}
+
+async fn fastflags_backup_create(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.create_fastflag_backup())
+        .await
+        .map_err(|_| error("FastFlag backup task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode FastFlag state".into())
+    })?))
+}
+
+async fn fastflags_backup_restore(
+    State(engine): State<Engine>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.restore_fastflag_backup(&name))
+        .await
+        .map_err(|_| error("FastFlag restore task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode FastFlag state".into())
+    })?))
 }

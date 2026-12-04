@@ -2,6 +2,7 @@
 
 pub mod cookie_batch;
 pub mod drafts;
+pub mod fastflags;
 pub mod filter;
 pub mod models;
 pub mod resources;
