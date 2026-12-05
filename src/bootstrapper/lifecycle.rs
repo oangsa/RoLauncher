@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 /// Launches `RobloxPlayerBeta.exe` directly with `uri` as its argument and closes the
 /// spawned `Child` process handle immediately (required for Hyperion/Byfron compatibility).
-pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<(), String> {
+pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<u32, String> {
     if is_reparse_or_symlink(exe_path) || !exe_path.is_file() {
         return Err("Managed Roblox Player executable is missing or unsafe.".to_string());
     }
@@ -46,6 +46,5 @@ pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<(), String
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start Roblox Player: {e}"))?;
-    drop(child);
-    Ok(())
+    Ok(child.id())
 }

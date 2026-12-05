@@ -94,7 +94,7 @@ pub fn launch_for(uri: &str, _account_id: &str) -> Result<(), String> {
 
 #[cfg(not(target_os = "linux"))]
 pub fn launch_managed_player(exe_path: &std::path::Path, uri: &str) -> Result<(), String> {
-    crate::bootstrapper::lifecycle::launch_player_executable(exe_path, uri)
+    crate::bootstrapper::lifecycle::launch_player_executable(exe_path, uri).map(|_| ())
 }
 
 #[cfg(target_os = "linux")]

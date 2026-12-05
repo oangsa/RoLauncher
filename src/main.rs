@@ -236,7 +236,7 @@ fn run() -> Result<(), String> {
                 "saved_launches_pending",
             );
             }
-            if !saved.external_background_cleanup_enabled {
+            if protocol_uri.is_some() || !saved.external_background_cleanup_enabled {
                 let Err(error) = platform::close_startup_background_players(&[], false, true)
                 else {
                     return (Ok(0), "no_conflict");

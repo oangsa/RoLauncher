@@ -1289,7 +1289,7 @@ async fn protocol_launch_api_requires_auth_rejects_origins_and_redacts_uri() {
     let seen_clone = seen_exe.clone();
     engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |exe, _uri| {
         *seen_clone.lock().unwrap() = Some(exe.to_path_buf());
-        Ok(())
+        Ok(42)
     })));
 
     let app = api::router(engine.clone());

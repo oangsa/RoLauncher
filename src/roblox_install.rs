@@ -400,6 +400,16 @@ pub fn read_registry_player_version() -> Option<String> {
     })
 }
 
+#[cfg(windows)]
+pub(crate) fn read_registry_player_channel() -> Option<String> {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+    read_reg_sz(
+        HKEY_CURRENT_USER,
+        "Software\\ROBLOX Corporation\\Environments\\roblox-player",
+        "channel",
+    )
+}
+
 #[cfg(not(windows))]
 pub fn read_registry_player_version() -> Option<String> {
     None

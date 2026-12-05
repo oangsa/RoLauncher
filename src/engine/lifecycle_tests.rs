@@ -460,6 +460,150 @@ fn engine_fixture(count: usize, url: &str, explicit: bool) -> (Engine, std::path
 }
 
 #[tokio::test]
+async fn browser_and_desktop_serialize_startup_and_expire_waiting_handoffs() {
+    use crate::bootstrapper::{
+        AuthenticodePolicy, BootstrapperInstallState, InstallMode, ManagedLayout,
+    };
+    use crate::engine::bootstrapper::{
+        UpdateBootstrapperRequest, tests::populate_complete_player_dir,
+    };
+
+    let state = Preparation::default();
+    let (url, server) = http_fixture(state.clone()).await;
+    let (mut engine, path) = engine_fixture(1, &url, true);
+    let clock = Arc::new(Mutex::new(Instant::now()));
+    let observed_clock = clock.clone();
+    let desktop_dispatches = Arc::new(AtomicUsize::new(0));
+    let desktop_count = desktop_dispatches.clone();
+    let inner = Arc::get_mut(&mut engine.0).unwrap();
+    inner.clock = Some(Arc::new(move || *observed_clock.lock().unwrap()));
+    inner.launch_spacing = Duration::ZERO;
+    inner.launch_hook = Some(Arc::new(move |_, _| {
+        desktop_count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    let browser_dispatches = Arc::new(AtomicUsize::new(0));
+    let browser_count = browser_dispatches.clone();
+    engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |_, _| {
+        Ok(5100 + browser_count.fetch_add(1, Ordering::SeqCst) as u32)
+    })));
+    engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+        |_, _| Ok(()),
+    )));
+    engine
+        .update_bootstrapper_settings(UpdateBootstrapperRequest {
+            install_mode: Some(InstallMode::Managed),
+            auto_update: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let layout = ManagedLayout::from_data_dir(&path);
+    populate_complete_player_dir(&layout.version_dir("version-fixture"), b"fixture");
+    layout
+        .save_state(&BootstrapperInstallState {
+            active_version_guid: Some("version-fixture".into()),
+            active_client_version: Some("0.749.0.7491426".into()),
+            active_instance_id: Some("fixture".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let uri = "roblox-player:1+launchmode:play+gameinfo:TEST_FIRST";
+    engine.prepare_and_launch_protocol_uri(uri).await.unwrap();
+    engine.prepare_and_launch_protocol_uri(uri).await.unwrap();
+    assert_eq!(browser_dispatches.load(Ordering::SeqCst), 1);
+    let awaiting = engine.snapshot().accounts[0].clone();
+    let desktop_engine = engine.clone();
+    let desktop = tokio::spawn(async move { desktop_engine.launch_one(awaiting).await });
+    wait_for(&state.tickets, 1, &state.entered).await;
+    state.release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while engine.0.launch_slot.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let browser = platform::Player {
+        pid: 5100,
+        creation_time: "100".into(),
+        tracker: String::new(),
+    };
+    engine.observe_startup_scan(std::slice::from_ref(&browser), 1, 0, true, false);
+    assert_eq!(desktop_dispatches.load(Ordering::SeqCst), 0);
+    engine.observe_startup_scan(&[browser], 0, 0, false, false);
+    tokio::time::timeout(Duration::from_secs(2), desktop)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(desktop_dispatches.load(Ordering::SeqCst), 1);
+    assert!(engine.snapshot().accounts[0].process.is_none());
+
+    {
+        let next_browser = engine.prepare_and_launch_protocol_uri(
+            "roblox-player:1+launchmode:play+gameinfo:TEST_SECOND",
+        );
+        tokio::pin!(next_browser);
+        tokio::select! {
+            biased;
+            result = &mut next_browser => panic!("browser passed unverified Desktop handoff: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let tracker = engine.snapshot().accounts[0].tracker.clone().unwrap();
+        engine.observe_startup_scan(
+            &[platform::Player {
+                pid: 5200,
+                creation_time: "101".into(),
+                tracker,
+            }],
+            0,
+            0,
+            false,
+            false,
+        );
+        tokio::time::timeout(Duration::from_secs(2), next_browser)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(browser_dispatches.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        engine.snapshot().accounts[0].process.as_ref().unwrap().pid,
+        5200
+    );
+
+    {
+        let expiring = engine.prepare_and_launch_protocol_uri(
+            "roblox-player:1+launchmode:play+gameinfo:TEST_EXPIRING",
+        );
+        tokio::pin!(expiring);
+        tokio::select! {
+            biased;
+            result = &mut expiring => panic!("browser passed unverified Browser handoff: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        *clock.lock().unwrap() += Duration::from_secs(121);
+        engine.observe_startup_scan(&[], 1, 0, true, false);
+        assert!(
+            engine
+                .0
+                .launch_coordinator
+                .lock()
+                .unwrap()
+                .browser_startup
+                .is_some()
+        );
+        engine.observe_startup_scan(&[], 0, 0, false, false);
+        assert!(expiring.await.unwrap_err().contains("Start a fresh launch"));
+    }
+    assert_eq!(browser_dispatches.load(Ordering::SeqCst), 2);
+    assert_eq!(desktop_dispatches.load(Ordering::SeqCst), 1);
+    server.abort();
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
 async fn managed_bootstrapper_recovery_preserves_dispatch_and_stop_rules() {
     use crate::bootstrapper::distribution::VERSION_STUDIO_SENTINEL;
     use crate::bootstrapper::{

@@ -51,6 +51,69 @@ pub fn compare_numeric_versions(local: &str, remote: &str) -> Option<std::cmp::O
     Some(parse_numeric_version(local)?.cmp(&parse_numeric_version(remote)?))
 }
 
+#[cfg(windows)]
+pub(crate) fn player_product_version(path: &std::path::Path) -> Option<String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: The path is NUL-terminated, and the optional legacy handle is unused.
+    let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), null_mut()) };
+    if size == 0 {
+        return None;
+    }
+    let mut data = vec![0u8; size as usize];
+    // SAFETY: The output allocation has exactly the byte count passed to Windows.
+    if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+    let query = |key: &str| {
+        let key: Vec<_> = key.encode_utf16().chain([0]).collect();
+        let mut address: *mut c_void = null_mut();
+        let mut length = 0;
+        // SAFETY: All buffers are live and the query string is NUL-terminated.
+        let ok = unsafe {
+            VerQueryValueW(
+                data.as_ptr().cast(),
+                key.as_ptr(),
+                &mut address,
+                &mut length,
+            )
+        };
+        let offset = (address as usize).checked_sub(data.as_ptr() as usize)?;
+        (ok != 0 && offset < data.len()).then_some((offset, length as usize))
+    };
+    let (offset, bytes) = query(r"\VarFileInfo\Translation")?;
+    let translation = data.get(offset..offset.checked_add(bytes)?)?;
+    for locale in translation.as_chunks::<4>().0 {
+        let language = u16::from_le_bytes([locale[0], locale[1]]);
+        let code_page = u16::from_le_bytes([locale[2], locale[3]]);
+        let key = format!(r"\StringFileInfo\{language:04x}{code_page:04x}\ProductVersion");
+        let Some((offset, units)) = query(&key) else {
+            continue;
+        };
+        let text = data.get(offset..offset.checked_add(units.checked_mul(2)?)?)?;
+        let decoded: Vec<u16> = text
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .take_while(|&unit| unit != 0)
+            .collect();
+        let raw = String::from_utf16(&decoded).ok()?;
+        // Roblox's textual resource preserves the full build number, unlike VS_FIXEDFILEINFO.
+        let normalized = raw.split(',').map(str::trim).collect::<Vec<_>>().join(".");
+        if parse_numeric_version(&normalized).is_some() {
+            return Some(normalized);
+        }
+    }
+    None
+}
+
 pub(crate) fn reject_downgrade(
     installed: Option<&str>,
     remote: &ClientVersionInfo,
@@ -61,7 +124,7 @@ pub(crate) fn reject_downgrade(
         return Err(BootstrapperError::new(
             ErrorKind::Configuration,
             format!(
-                "Roblox version discrepancy: official metadata reports {} but Managed has {installed}. No downgrade was applied.",
+                "Roblox version discrepancy: official metadata reports {} but the selected installation has {installed}. No downgrade was applied.",
                 remote.version
             ),
         ));

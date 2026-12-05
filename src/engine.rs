@@ -114,9 +114,15 @@ struct PendingLaunchReadiness {
     observed_pid: Option<u32>,
     deferred_logged: bool,
 }
+struct PendingBrowserStartup {
+    pid: u32,
+    dispatched_at: Instant,
+    managed_version: Option<String>,
+}
 struct LaunchCoordinator {
     next_allowed_at: Instant,
     last_dispatched: Option<PendingLaunchReadiness>,
+    browser_startup: Option<PendingBrowserStartup>,
     unverified_processes: usize,
     inaccessible_processes: usize,
     bootstrapper_active: bool,
@@ -124,12 +130,14 @@ struct LaunchCoordinator {
     ambiguous_first_seen: Option<Instant>,
     ambiguous_timeout_logged_for: Option<String>,
     browser_dispatches: HashMap<u64, Instant>,
+    browser_in_flight: std::collections::HashSet<u64>,
 }
 impl Default for LaunchCoordinator {
     fn default() -> Self {
         Self {
             next_allowed_at: Instant::now(),
             last_dispatched: None,
+            browser_startup: None,
             unverified_processes: 0,
             inaccessible_processes: 0,
             bootstrapper_active: false,
@@ -137,6 +145,7 @@ impl Default for LaunchCoordinator {
             ambiguous_first_seen: None,
             ambiguous_timeout_logged_for: None,
             browser_dispatches: HashMap::new(),
+            browser_in_flight: std::collections::HashSet::new(),
         }
     }
 }
@@ -161,7 +170,7 @@ type OwnedLogsHook = Arc<
 >;
 #[cfg(test)]
 pub(crate) type ProtocolLaunchHook =
-    Arc<dyn Fn(&std::path::Path, &str) -> Result<(), String> + Send + Sync>;
+    Arc<dyn Fn(&std::path::Path, &str) -> Result<u32, String> + Send + Sync>;
 
 /// Strict Partial Lock Hierarchy (Level 1 -> Level 7)
 /// Locks must ALWAYS be acquired in top-to-bottom order to guarantee provable ordering and zero AB-BA deadlocks:
@@ -198,6 +207,7 @@ struct Inner {
     fastflag_runtime: Mutex<FastFlagRuntimeDiagnostics>,
     customization_sync_lock: Mutex<()>,
     bootstrapper_op_lock: Arc<tokio::sync::Mutex<()>>,
+    launch_version_metadata: Mutex<Option<bootstrapper::LaunchVersionMetadata>>,
     bootstrapper_progress: Arc<Mutex<crate::bootstrapper::BootstrapperProgress>>,
     bootstrapper_cancel: Arc<AtomicBool>,
     launch_pins: Mutex<bootstrapper::ActiveLaunchState>,
@@ -250,6 +260,10 @@ struct Inner {
         Mutex<Option<crate::bootstrapper::integrity::AuthenticodePolicy>>,
     #[cfg(test)]
     protocol_launch_hook: Mutex<Option<ProtocolLaunchHook>>,
+    #[cfg(all(windows, test))]
+    product_version_hook: Option<bootstrapper::ProductVersionHook>,
+    #[cfg(all(windows, test))]
+    update_failure_decision_hook: Option<bootstrapper::UpdateFailureDecisionHook>,
 }
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
@@ -949,6 +963,10 @@ impl Engine {
             bootstrapper_auth_policy_override: Mutex::new(None),
             #[cfg(test)]
             protocol_launch_hook: Mutex::new(None),
+            #[cfg(all(windows, test))]
+            product_version_hook: None,
+            #[cfg(all(windows, test))]
+            update_failure_decision_hook: None,
             state: Mutex::new(State {
                 active_multi_instance,
                 launch_allowed: initial_launch_allowed,
@@ -974,6 +992,7 @@ impl Engine {
             fastflag_runtime: Mutex::new(FastFlagRuntimeDiagnostics::default()),
             customization_sync_lock: Mutex::new(()),
             bootstrapper_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            launch_version_metadata: Mutex::new(None),
             bootstrapper_progress: Arc::new(Mutex::new(
                 crate::bootstrapper::BootstrapperProgress::default(),
             )),
@@ -2115,7 +2134,7 @@ impl Engine {
                     | Status::Backoff
             )
     }
-    pub(super) fn poll_launch_readiness(&self, waiting_account: &Account, now: Instant) -> bool {
+    fn reconcile_account_startup(&self, waiting_account: Option<&Account>, now: Instant) {
         let mut mark_unresolved = None;
         let mut notify_in_progress = None;
         let prev_candidate = {
@@ -2127,11 +2146,7 @@ impl Engine {
                 .clone()
         };
         let is_resolved = if let Some(prev) = &prev_candidate {
-            if prev.account_id == waiting_account.id {
-                true
-            } else {
-                self.previous_launch_resolved(prev)
-            }
+            self.previous_launch_resolved(prev)
         } else {
             false
         };
@@ -2142,16 +2157,18 @@ impl Engine {
                     && prev_candidate.as_ref().is_some_and(|c| {
                         c.account_id == prev.account_id && c.generation == prev.generation
                     }))
-                    || prev.account_id == waiting_account.id
+                    || waiting_account.is_some_and(|account| prev.account_id == account.id)
                 {
                     coord.last_dispatched = None;
                 } else {
                     let elapsed = now.saturating_duration_since(prev.dispatched_at);
-                    let startup_active = matches!(
-                        prev.stage,
-                        LaunchReadinessStage::BootstrapperStarted
-                            | LaunchReadinessStage::ProcessObserved
-                    ) || coord.bootstrapper_active
+                    let startup_active = waiting_account.is_none()
+                        || matches!(
+                            prev.stage,
+                            LaunchReadinessStage::BootstrapperStarted
+                                | LaunchReadinessStage::ProcessObserved
+                        )
+                        || coord.bootstrapper_active
                         || coord.unverified_processes > 0
                         || coord.inaccessible_processes > 0;
                     if startup_active {
@@ -2168,7 +2185,7 @@ impl Engine {
                                     "tracker": prev.tracker.parse::<u64>().ok(),
                                     "stage": prev.stage,
                                     "wait_ms": elapsed.as_millis(),
-                                    "next_account_id": waiting_account.id.parse::<u64>().ok(),
+                                    "next_account_id": waiting_account.and_then(|a| a.id.parse::<u64>().ok()),
                                     "reason": "startup_process_active_waiting_for_ownership",
                                 }),
                             );
@@ -2199,15 +2216,26 @@ impl Engine {
                     a.last_error = Some(STARTUP_IN_PROGRESS_WAIT_ERROR.into());
                 }
             });
-            let _ = self.update(&waiting_account.id, waiting_account.generation, |a| {
-                if a.process.is_none() && a.tracker.is_none() {
-                    a.last_error = Some(STARTUP_IN_PROGRESS_WAIT_ERROR.into());
-                }
-            });
+            if let Some(waiting_account) = waiting_account {
+                let _ = self.update(&waiting_account.id, waiting_account.generation, |a| {
+                    if a.process.is_none() && a.tracker.is_none() {
+                        a.last_error = Some(STARTUP_IN_PROGRESS_WAIT_ERROR.into());
+                    }
+                });
+            }
         }
         if let Some((prev, reason, wait_ms)) = mark_unresolved {
-            self.mark_startup_unresolved(&prev, reason, wait_ms, Some(&waiting_account.id));
+            self.mark_startup_unresolved(
+                &prev,
+                reason,
+                wait_ms,
+                waiting_account.map(|a| a.id.as_str()),
+            );
         }
+    }
+
+    pub(super) fn poll_launch_readiness(&self, waiting_account: &Account, now: Instant) -> bool {
+        self.reconcile_account_startup(Some(waiting_account), now);
         let mut notify_ambiguous = false;
         let mut notify_ambiguous_timeout = false;
         let ready = {
@@ -2215,7 +2243,7 @@ impl Engine {
             let has_unverified = coord.unverified_processes > 0
                 || coord.inaccessible_processes > 0
                 || coord.bootstrapper_active;
-            if coord.last_dispatched.is_some() {
+            if coord.last_dispatched.is_some() || coord.browser_startup.is_some() {
                 coord.ambiguous_first_seen = None;
                 coord.ambiguous_timeout_logged_for = None;
                 false
@@ -2527,14 +2555,28 @@ impl Engine {
                 return;
             }
         };
-        let launch_lease = match self.prepare_launch_target(false).await {
+        let preparation = if account.status == Status::Backoff {
+            self.prepare_launch_target(false).await
+        } else {
+            self.prepare_interactive_launch(false, None).await
+        };
+        let launch_lease = match preparation {
             Ok(lease) => lease,
             Err(err) => {
-                self.failure(
-                    &account.id,
-                    account.generation,
-                    bootstrapper_launch_failure(err),
-                );
+                let error = if account.status == Status::Backoff
+                    && account.transient_failures >= 4
+                    && err.kind == crate::bootstrapper::error::ErrorKind::Network
+                {
+                    Failure::new(
+                        FailureKind::Unsupported,
+                        &format!(
+                            "Roblox update needs attention. Check your connection and start the account to retry. {err}"
+                        ),
+                    )
+                } else {
+                    bootstrapper_launch_failure(err)
+                };
+                self.failure(&account.id, account.generation, error);
                 return;
             }
         };
@@ -3046,6 +3088,13 @@ impl Engine {
             return Err(LAUNCH_COORDINATION_ERROR.into());
         }
 
+        if reason == "launch_target_integrity_changed" {
+            self.failure(&account.id, account.generation, Failure::new(
+                FailureKind::Unsupported,
+                "Roblox installation verification changed before launch. Repair the installation and start the account again.",
+            ));
+        }
+
         self.0.journal.record(
             "launch_cancelled",
             serde_json::json!({
@@ -3406,6 +3455,16 @@ impl Engine {
             coord.unverified_processes = uninspected;
             coord.inaccessible_processes = inaccessible;
             coord.bootstrapper_active = bootstrapper_active;
+            if complete
+                && !bootstrapper_active
+                && let Some(pending) = coord.browser_startup.as_ref()
+                && (players.iter().any(|player| player.pid == pending.pid)
+                    || now.saturating_duration_since(pending.dispatched_at)
+                        >= self.0.startup_verification_timeout)
+            {
+                coord.browser_startup = None;
+                self.0.wake.notify_waiters();
+            }
             if uninspected == 0 && inaccessible == 0 && !bootstrapper_active {
                 coord.ambiguous_logged_for = None;
                 coord.ambiguous_first_seen = None;
@@ -3612,13 +3671,15 @@ impl Engine {
                     && a.status != Status::Stopped
                     && a.status != Status::Stopping
             });
+            let launch_slot_in_use = self.0.launch_slot.try_lock().is_err();
             let coord_needs_discovery = {
                 let coord = self.0.launch_coordinator.lock().unwrap();
-                (coord.unverified_processes > 0
-                    || coord.inaccessible_processes > 0
-                    || coord.bootstrapper_active
-                    || coord.last_dispatched.is_some())
-                    && (has_waiting_launch || has_unresolved_launch)
+                coord.browser_startup.is_some()
+                    || ((coord.last_dispatched.is_some()
+                        || coord.unverified_processes > 0
+                        || coord.inaccessible_processes > 0
+                        || coord.bootstrapper_active)
+                        && (has_waiting_launch || has_unresolved_launch || launch_slot_in_use))
             };
             let should_discover = has_unresolved_launch
                 || !retired.is_empty()

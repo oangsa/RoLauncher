@@ -768,6 +768,11 @@ pub async fn resolve_latest_and_official_paths(
     channel: &str,
 ) -> Result<(ClientVersionInfo, Option<PathBuf>, Option<PathBuf>), BootstrapperError> {
     let info = fetch_client_version(http, endpoints, channel).await?;
+    let (official_root, official_dl) = official_install_paths();
+    Ok((info, official_root, official_dl))
+}
+
+pub(crate) fn official_install_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     let official_root = std::env::var_os("LOCALAPPDATA")
         .map(|l| PathBuf::from(l).join("Roblox").join("Versions"))
         .filter(|p| p.is_dir());
@@ -775,5 +780,5 @@ pub async fn resolve_latest_and_official_paths(
         .map(|l| PathBuf::from(l).join("Roblox").join("Downloads"))
         .filter(|p| p.is_dir());
     let _ = discover_default_installations();
-    Ok((info, official_root, official_dl))
+    (official_root, official_dl)
 }
