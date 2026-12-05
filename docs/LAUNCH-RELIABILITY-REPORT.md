@@ -191,9 +191,25 @@ Shared package files matched, including Player EXE and DLL. The parsed XML field
 
 Neither log exposed a file-access failure or the flag fetch's result in enough detail to identify the mechanism. Process Monitor was unavailable from the current non-administrator Windows session, and no installed reference binary was found in the usual locations. The isolated run left no live Player or disposable installation.
 
-A filtered file/registry trace covering the two executable paths through flags-loaded or fatal, coupled with Player log timestamps, can test for a configuration-path or access-denial difference. Use unauthenticated stock launches for that trace and retain only path categories, access results, and phase timings.
-
 **Acceptance boundary.** The reproduced fatal stopped the focused native run before repair, reset, or authenticated cases. The cursor-only miss remains an unclassified historical observation. The startup harness reports renderer observation and slow rendering separately from a fatal, and records verified test closes, external test cleanup, and interference independently of Supervisor Stop. [Acceptance results](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#december-5-root-cause-recovery)
+
+### December 5 diagnostic environment recovery
+
+**Procmon comparison: BLOCKED by an invalid test environment.** Official, Froststrap, and Managed all exited within 0.6 seconds with `0xC0000424` (`STATUS_INCOMPATIBLE_DRIVER_BLOCKED`). The filtered trace contained zero events, and none of the Players produced a log. Procmon is the leading compatibility hypothesis. The blocked driver was unconfirmed. [Historical Roblox compatibility report](https://devforum.roblox.com/t/process-monitor-procmon-must-be-unloaded-before-continuing/2583700)
+
+Windows restarted at 21:55 local time. Preflight found neither a Procmon process nor a running Procmon driver. On the same Windows profile, all three copies used `--app`, their executable directories as working directories, and no local FastFlags or authentication arguments.
+
+| Installation | Flags loaded after launch | D3D11 after launch | Player log |
+| --- | ---: | ---: | --- |
+| Official, verified first | 10.97 s | 12.43 s | `6900F_last.log` |
+| Froststrap 2.0.8 | 10.54 s | 11.98 s | `BE932_last.log` |
+| RoLauncher Managed | 3.16 s | 4.57 s | `4DFCF_last.log` |
+
+All three used current Player `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). The four required signed binaries matched by SHA-256, and 59 cosmetic paths had equal hashes or were absent across all three copies. Froststrap and Managed had identical `AppSettings.xml`. Official had the same stock base URL and content folder.
+
+After restoring Froststrap's deployed FastFlags, both its `ClientSettings` directory and JSON file accounted for the two extra paths compared with Managed. Each test-owned Player exited after a window close. The runs measured stock Player startup and test teardown. Authenticated dispatch, Supervisor Stop, and repeated native acceptance remain outstanding.
+
+**Outcome.** The intermittent Managed TaskScheduler failure remains unresolved. The controls recovered after the restart, and the current comparison yielded no causal correction. The ExistingOfficial-first proposal remains an option for owner approval.
 
 ### Architecture decision
 
@@ -203,4 +219,4 @@ A filtered file/registry trace covering the two executable paths through flags-l
 | B. Narrow the Managed pipeline | Limit installation to official WindowsPlayer packages, a fixed version layout, stock XML, and only demonstrated Windows runtime setup before promotion. Reuse signature validation and leases. Move verified migration and optional configuration out of the first-start reference path, while preserving their opt-in behavior and existing backups. | More implementation and migration work. Compare with a same-version trusted reference control first. A successful reference start alone is insufficient to choose which differences the launcher should adopt. |
 | C. Isolate Managed behind its opt-in boundary | With owner authorization, disable new Managed activation and prevent automatic selection at the mode boundary while keeping ExistingOfficial launch, customization, FastFlags, and P1-05 restoration available. Preserve Managed roots, backups, and active account state so the feature can be restored later. | Limits exposure if the stable capabilities must move ahead independently. Requires a product decision and transition coverage for users already in Managed mode. |
 
-**Decision.** Keep the evidenced CDN correction on PR #84. Development merge, Managed by default, and Premium synchronization remain **NO-GO**. Pursue a single discriminating startup trace with the isolated reference control when available, then choose A, B, or C using its result.
+**Decision.** Keep the evidenced CDN correction on PR #84. Development merge, Managed by default, and Premium synchronization remain **NO-GO**. The stock comparison gives no basis for a production architecture change. Keep Managed available in its current opt-in mode pending an owner decision or new evidence.
