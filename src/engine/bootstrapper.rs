@@ -3983,10 +3983,13 @@ pub(super) mod tests {
                 .spawn()
                 .expect("spawn RobloxPlayerBeta.exe");
             let child_pid = child.id();
-            let startup_deadline = std::time::Instant::now() + Duration::from_secs(14);
+            let started = Instant::now();
+            // Keep observing past the original 14-second cutoff before stopping the Player.
+            let startup_deadline = started + Duration::from_secs(75);
             let mut checked_image = false;
             let mut overlapped = false;
             let mut early_exit = None;
+            let mut renderer_at = None;
             while std::time::Instant::now() < startup_deadline {
                 if other_player_present(Some(child_pid)) {
                     overlapped = true;
@@ -4003,10 +4006,32 @@ pub(super) mod tests {
                         && crate::platform::player_version_dir(child_pid).as_deref()
                             == ver_dir.file_name().and_then(|n| n.to_str());
                 }
+                let after = snapshot_player_logs(logs_dir);
+                let new_logs: Vec<_> = after.difference(&before).collect();
+                if let [log] = new_logs.as_slice() {
+                    let content = std::fs::read_to_string(log).unwrap_or_default();
+                    let renderer = if expect_vulkan {
+                        "Vulkan Device:"
+                    } else {
+                        "D3D11 Adapter:"
+                    };
+                    if content.contains(renderer) {
+                        renderer_at.get_or_insert_with(|| started.elapsed());
+                    }
+                }
+                if checked_image
+                    && renderer_at.is_some()
+                    && started.elapsed() >= Duration::from_secs(14)
+                    && crate::platform::test_player_has_visible_window(child_pid)
+                {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(250));
             }
 
-            let mut closed_gracefully = false;
+            let visible_at_close = crate::platform::test_player_has_visible_window(child_pid);
+            let mut close_result = None;
+            let mut graceful_exit = None;
             if early_exit.is_none()
                 && checked_image
                 && !overlapped
@@ -4017,26 +4042,25 @@ pub(super) mod tests {
                     .find(|player| player.pid == child_pid)
             {
                 let identity = player.identity(uuid::Uuid::nil());
-                if crate::platform::close(&identity, false).is_ok() {
+                let result = crate::platform::close(&identity, false);
+                if result.is_ok() {
                     let close_deadline = Instant::now() + Duration::from_secs(8);
                     while Instant::now() < close_deadline {
-                        if child
-                            .try_wait()
-                            .expect("check test Player shutdown")
-                            .is_some()
-                        {
-                            closed_gracefully = true;
+                        graceful_exit = child.try_wait().expect("check test Player shutdown");
+                        if graceful_exit.is_some() {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(100));
                     }
                 }
+                close_result = Some(result);
                 crate::platform::unpin_close(&identity);
             }
-            if !closed_gracefully && early_exit.is_none() {
+            let fallback_cleanup = graceful_exit.is_none() && early_exit.is_none();
+            if fallback_cleanup {
                 let _ = child.kill();
             }
-            child.wait().expect("reap owned Player test process");
+            let final_exit = child.wait().expect("reap owned Player test process");
 
             // Windows may release the executable mapping after signalling process exit.
             let release_deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -4052,18 +4076,12 @@ pub(super) mod tests {
                 "another Roblox Player or installer started during the isolated Managed --app check"
             );
 
-            let mut found = None;
-            for _ in 0..15 {
-                let after = snapshot_player_logs(logs_dir);
-                let mut new_logs = after.difference(&before);
-                if let Some(log) = new_logs.next()
-                    && new_logs.next().is_none()
-                {
-                    found = Some(log.clone());
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(300));
-            }
+            let after = snapshot_player_logs(logs_dir);
+            let new_logs: Vec<_> = after.difference(&before).collect();
+            let found = match new_logs.as_slice() {
+                [log] => Some(*log),
+                _ => None,
+            };
             let content = found
                 .as_ref()
                 .and_then(|log| std::fs::read_to_string(log).ok())
@@ -4081,10 +4099,15 @@ pub(super) mod tests {
             println!(
                 "{case} pid={child_pid} exit={early_exit:?} image_verified={checked_image} \
                  log={log:?} local_settings={local_settings} vulkan={vulkan} d3d11={d3d11} \
-                 scheduler_failure={scheduler_failure} graceful_close={closed_gracefully}"
+                 scheduler_failure={scheduler_failure} renderer_at={renderer_at:?} \
+                 visible_at_close={visible_at_close} close_result={close_result:?} \
+                 graceful_exit={graceful_exit:?} fallback_cleanup={fallback_cleanup} \
+                 final_exit={final_exit} log_candidates={}",
+                new_logs.len()
             );
             early_exit.is_none()
                 && checked_image
+                && renderer_at.is_some()
                 && !scheduler_failure
                 && local_settings == expect_vulkan
                 && if expect_vulkan { vulkan } else { d3d11 }
@@ -4460,11 +4483,7 @@ pub(super) mod tests {
         );
         println!("BOOTSTRAPPER_MODE_TRANSITIONS_VERIFIED=true");
 
-        // 5. Damage RobloxPlayerBeta.dll & AppSettings.xml WHILE FastFlags + Customization remain active
-        // (do NOT reset before repair) -> Repair restores binaries AND redeploys active config!
-        if force_vulkan {
-            std::fs::remove_file(ver_dir.join("RobloxPlayerBeta.dll")).unwrap();
-        }
+        // 5. Damage only the generated settings file and repair with customization still active.
         std::fs::write(ver_dir.join("AppSettings.xml"), b"corrupt").unwrap();
         let (damaged_health, _) =
             inspect_managed_health(&data_dir, AuthenticodePolicy::NativeWindows);

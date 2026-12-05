@@ -136,3 +136,27 @@ The stock comparison found a second acceptance failure. The cursor-customized Ma
 Managed uses a separate version root, but Windows Player and the stock installer use the same per-user environment. Managed launch preparation and dispatch defer during an active RoLauncher Official updater job, including after a mode change. Process ownership, cancellation, and account recovery use the existing Supervisor coordinator.
 
 See the [acceptance matrix](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-stabilization-follow-up) for native and fixture evidence. Development merge, Managed by default, and Premium synchronization remain **NO-GO**.
+
+## Remaining native blockers
+
+The follow-up started at `dd0492852d0846aa56ce12b6ed7b1cef52abb801` against PR #84’s `dev` base. The baseline ran on Windows with compilation and packaging idle. The installed Player and the Managed deployment both used `0.749.0.7491426` (`version-a6be0dc9d0dd480e`).
+
+The prebuilt harness was older than HEAD and ran its Vulkan scenario despite the stock-only setting. Fresh and repaired Managed reached Vulkan. Reset exited with Windows status `0x80000003` after logging the TaskScheduler fatal error at 7.39 seconds (`0BBDB_last.log`). The failed log reached flag fetching, with no successful flag-load milestone or renderer initialization. The successful neighboring logs reached both milestones despite reporting HTTP errors, so an HTTP error alone cannot explain the crash.
+
+The older harness removed a DLL from its disposable Managed copy for the repair test. The revised harness induces repair using only RoLauncher’s generated `AppSettings.xml`. It polls renderer milestones before cleanup, observes up to 75 seconds, and records window visibility, close submission, exit status, and fallback cleanup separately.
+
+The historical cursor-only log `EA252_last.log` was unavailable. The previous 14-second cutoff left open whether that Player would have reached D3D11 while still running. The raw `--app` harness also called the platform close primitive directly and skipped the Supervisor’s owned Stop workflow. Its fallback count cannot establish a defect in Supervisor Stop.
+
+The current instrumented test resolved the production version but twice stopped before dispatch because RoLauncher’s CDN probe rejected every mirror. Between attempts, two separate PowerShell sentinel probes returned HTTP 200. This establishes the harness-side download failure and leaves its transport or response-validation cause open.
+
+Both supplied sessions validated as distinct accounts, and the isolated Supervisor imported both. Account 1 joined the requested place from the verified Managed executable (`882A4_last.log`). Its Stop reconciled to `stopped` after five graceful submissions and one verified force submission, with no external cleanup.
+
+Account 2 dispatched and reached verified process ownership. The Player then hit the same TaskScheduler fatal error and exited with `0x80000003` before connection (`69990_last.log`). This reproduces the crash through the authenticated production launch path. The missing successful flag-load milestone narrows the failure interval, but the cause of the intermittent flag initialization failure remains open.
+
+The direct Official control reused the verified, installed same-version executable. D3D11 appeared at 12.76 seconds (`06EB4_last.log`), and the parent accepted a window close and exited. Windows process metadata tied a second same-version Player to that parent. The child outlived it and the isolation guard stopped the comparison before Managed dispatch. A parent-only check can therefore report a graceful exit while leaving an owned Player alive.
+
+The retry reused the already verified Managed deployment and checked the Player executable hash against Official. Stock Managed first showed D3D11 at 15.16 seconds (`0AAA9_last.log`), past the former cutoff. The close helper returned false and the process still had a main window after the wait. The trial required fallback cleanup.
+
+With only the backed-up cursor substituted, Managed reached D3D11 at 4.91 seconds (`FB943_last.log`). The close helper accepted the request, but the Player still had a main window after eight seconds and required fallback. The replay proves cursor-only startup can succeed and leaves the historical miss unclassified.
+
+After byte-for-byte cursor restoration, Managed reached D3D11 at 12.36 seconds and the test PID exited without fallback (`02B0B_last.log`). The isolation guard waited for another Player to exit before starting Official. The final Official start reached D3D11 in 4.77 seconds and its test PID required fallback after the close wait (`63025_last.log`). The mixed outcomes identify a parent-only observation gap and close timeouts in both modes. Supervisor ownership and Stop require separate evidence.

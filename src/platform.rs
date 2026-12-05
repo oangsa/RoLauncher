@@ -536,6 +536,10 @@ mod imp {
         }
         Ok(visible)
     }
+    #[cfg(test)]
+    pub(crate) fn test_player_has_visible_window(pid: u32) -> bool {
+        visible_processes().is_ok_and(|visible| visible.contains(&pid))
+    }
     pub fn startup_launch_conflict() -> Result<bool, String> {
         startup_launch_conflict_named("ROBLOX_singletonMutex")
     }

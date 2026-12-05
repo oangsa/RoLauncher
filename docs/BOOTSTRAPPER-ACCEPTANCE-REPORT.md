@@ -173,3 +173,25 @@ The minimum repeated validation requires five independent fresh deployments, ten
 The first package passed the standard verifier, but an additional binary check caught a build that predated the explicit recovery request. Packaging was restarted under development identity `2.1.0-dev.353a6c4b350d`. The final package and CI outcomes are recorded in the PR verification section. [PR #84](https://github.com/oangsa/RoLauncher/pull/84)
 
 **Readiness.** Development merge remains **NO-GO** pending a causal Managed startup correction, repeated Windows acceptance, and a native Official update with browser integration. Managed by default and Premium synchronization remain **NO-GO**.
+
+## Remaining native acceptance follow-up
+
+The current production endpoint and active Official registration selected `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). No compilation or packaging ran during the native comparisons. [Startup and shutdown evidence](LAUNCH-RELIABILITY-REPORT.md#remaining-native-blockers)
+
+| Gate | Decision | Evidence or prerequisite |
+| --- | --- | --- |
+| Managed TaskScheduler startup | **NO-GO** | Reproduced after a stock reset and through authenticated production launch. The failing Player exited before successful flag loading or renderer initialization. A causal correction remains open. |
+| Cursor-only startup | **NO-GO** | A controlled cursor-only replay reached D3D11 in 4.91 seconds. Stock Managed took 15.16 seconds. The old cutoff could truncate a valid start, and the historical cursor-only log is unavailable for confirmation. |
+| Clean Managed Stop | **NO-GO** | The authenticated Supervisor completed Stop with verified force escalation. The direct cursor-only trial also required fallback after a window close request. An Official control left a verified child when its parent exited gracefully. |
+| Five independent fresh Managed deployments | **NO-GO** | 0/5 after a causal correction. Two fresh CDN attempts with the instrumented harness stopped at mirror probing before launch. |
+| Ten clean Managed start/stop cycles | **NO-GO** | 0/10 after a causal correction. The authenticated Stop used force escalation. |
+| Five repair/startup cycles | **NO-GO** | 0/5 after a causal correction. Historical repair results remain baseline evidence. |
+| Five reset/startup cycles | **NO-GO** | 0/5 after a causal correction. The idle baseline reset reproduced the fatal error. |
+| Five same-version Official controls | **NO-GO** | 0/5 after a causal correction. Native comparisons are baseline evidence. |
+| Live Official update and browser class recovery (A02–A04, C11) | **BLOCKED** | Requires an isolated, selected, signed Official installation that Roblox’s stock updater currently reports as outdated. This host selects the latest version. The leftover `0.747.651.7470004` folder is inactive. |
+| Authenticated browser launch and handoff | **BLOCKED** | Requires an isolated Windows profile with RoLauncher selected as the effective handler and a signed-in browser for the supplied test accounts. The available profile uses the stock handler and the API sessions validated separately. |
+| Authenticated Managed accounts and overlap (B15, D03) | **NO-GO** | Two distinct sessions validated. Account 1 joined the supplied place and stopped. Account 2 reproduced the startup crash before connection. Concurrent acceptance requires both accounts to join using a supported configuration that permits concurrent Players. |
+
+Formatting, strict workspace Clippy, and `cargo test --workspace --locked` passed under the interactive Windows profile. Tests passed 422 Supervisor, 49 device identity, and 41 desktop, with 17 ignored. The restricted shell lacked the key-provider access required by 12 native device-identity tests, and the interactive rerun passed all 12.
+
+Development merge and Managed by default remain **NO-GO**.
