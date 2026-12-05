@@ -4,9 +4,10 @@ use super::Engine;
 use crate::fastflags::{
     CatalogEntryView, ClientSettingsRollback, ConflictPolicy, FastFlagBackupStore,
     FastFlagBackupSummary, FastFlagSyncStatus, GraphicsPresets, ImportInspection,
-    RobloxInstallationReport, SavedFastFlags, SelectionReason, ValidationIssue, catalog_views,
-    discover_installations_in, format_flags_json, inspect_import_json, inspect_sync_status,
-    read_active_client_settings_raw, read_registry_player_version, restore_raw_disk_snapshot,
+    ProtocolHandlerKind, RobloxInstallationReport, SavedFastFlags, SelectionReason,
+    ValidationIssue, catalog_views, discover_installations_with_protocol, format_flags_json,
+    inspect_import_json, inspect_sync_status_with_runtime, read_active_client_settings_raw,
+    read_protocol_handler_info, read_registry_player_version, restore_raw_disk_snapshot,
     synchronize_client_settings, validate_flags_strict,
 };
 use crate::platform;
@@ -22,6 +23,18 @@ pub struct RobloxInstallationView {
     pub selection_reason: SelectionReason,
     pub client_settings_relative_path: Option<String>,
     pub client_settings_exists: bool,
+    #[serde(default)]
+    pub protocol_handler_kind: ProtocolHandlerKind,
+    #[serde(default)]
+    pub protocol_handler_exe: Option<String>,
+    #[serde(default)]
+    pub protocol_target_version: Option<String>,
+    #[serde(default)]
+    pub target_mismatch: bool,
+    #[serde(default)]
+    pub mismatch_reason: Option<String>,
+    #[serde(default)]
+    pub active_executable_path: Option<String>,
 }
 
 impl From<&RobloxInstallationReport> for RobloxInstallationView {
@@ -32,6 +45,12 @@ impl From<&RobloxInstallationReport> for RobloxInstallationView {
             selection_reason: report.selection_reason,
             client_settings_relative_path: report.client_settings_relative_path.clone(),
             client_settings_exists: report.client_settings_exists,
+            protocol_handler_kind: report.protocol_handler_kind,
+            protocol_handler_exe: report.protocol_handler_exe.clone(),
+            protocol_target_version: report.protocol_target_version.clone(),
+            target_mismatch: report.target_mismatch,
+            mismatch_reason: report.mismatch_reason.clone(),
+            active_executable_path: report.active_executable_path.clone(),
         }
     }
 }
@@ -162,10 +181,22 @@ impl Engine {
     pub(super) fn discover_fastflag_installations(
         &self,
     ) -> (Option<PathBuf>, RobloxInstallationReport) {
+        #[cfg(test)]
+        if let Some((root, hint)) = self.0.fastflag_test_override.lock().unwrap().clone() {
+            let report = crate::fastflags::discover_installations_in(&root, hint.as_deref());
+            return (Some(root), report);
+        }
+        let protocol = read_protocol_handler_info();
         let (root_opt, hint) = self.fastflag_versions_root_and_hint();
-        match root_opt {
+        let root_resolved = match (&protocol.versions_root, root_opt) {
+            (Some(proto_root), _) if proto_root.is_dir() => Some(proto_root.clone()),
+            (_, Some(def)) => Some(def),
+            _ => None,
+        };
+        match root_resolved {
             Some(root) => {
-                let report = discover_installations_in(&root, hint.as_deref());
+                let report =
+                    discover_installations_with_protocol(&root, hint.as_deref(), Some(&protocol));
                 (Some(root), report)
             }
             None => (
@@ -177,6 +208,12 @@ impl Engine {
                     active_version_dir: None,
                     client_settings_relative_path: None,
                     client_settings_exists: false,
+                    protocol_handler_kind: protocol.kind,
+                    protocol_handler_exe: protocol.exe_path,
+                    protocol_target_version: protocol.target_version,
+                    target_mismatch: false,
+                    mismatch_reason: None,
+                    active_executable_path: None,
                 },
             ),
         }
@@ -198,9 +235,30 @@ impl Engine {
     ) -> FastFlagsView {
         let backups = self.fastflag_backup_store().list().unwrap_or_default();
         let running_count = self.running_roblox_count();
+        let (runtime_err, launch_mismatch) = {
+            let rt = self.0.fastflag_runtime.lock().unwrap();
+            (
+                rt.last_sync_error.clone(),
+                rt.launch_version_mismatch.clone(),
+            )
+        };
         let sync_status = match versions_root {
-            Some(root) => inspect_sync_status(root, install, saved, running_count),
-            None => inspect_sync_status(std::path::Path::new(""), install, saved, running_count),
+            Some(root) => inspect_sync_status_with_runtime(
+                root,
+                install,
+                saved,
+                running_count,
+                runtime_err.as_deref(),
+                launch_mismatch.as_deref(),
+            ),
+            None => inspect_sync_status_with_runtime(
+                std::path::Path::new(""),
+                install,
+                saved,
+                running_count,
+                runtime_err.as_deref(),
+                launch_mismatch.as_deref(),
+            ),
         };
         FastFlagsView {
             sync_enabled: saved.sync_enabled,
@@ -309,20 +367,25 @@ impl Engine {
         }
 
         if let Some(root) = root_opt.as_ref() {
-            synchronize_client_settings(
+            if let Err(err) = synchronize_client_settings(
                 root,
                 &install,
                 &backups,
                 &current_saved,
                 &mut next_saved,
                 req.conflict_policy,
-            )
-            .map_err(|e| e.to_string())?;
+            ) {
+                let msg = err.to_string();
+                let mut rt = self.0.fastflag_runtime.lock().unwrap();
+                rt.last_sync_error = Some(msg.clone());
+                return Err(msg);
+            }
         } else if next_saved.sync_enabled {
-            return Err(
-                "No Roblox Player installation found under %LOCALAPPDATA%\\Roblox\\Versions."
-                    .to_string(),
-            );
+            let msg = "No Roblox Player installation found under %LOCALAPPDATA%\\Roblox\\Versions."
+                .to_string();
+            let mut rt = self.0.fastflag_runtime.lock().unwrap();
+            rt.last_sync_error = Some(msg.clone());
+            return Err(msg);
         }
 
         self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
@@ -336,6 +399,11 @@ impl Engine {
             s.database.fastflags = next_saved.clone();
             Ok(())
         })?;
+        {
+            let mut rt = self.0.fastflag_runtime.lock().unwrap();
+            rt.last_sync_error = None;
+            rt.launch_version_mismatch = None;
+        }
 
         self.0.journal.record(
             "fastflags_updated",
@@ -538,28 +606,79 @@ impl Engine {
         let _ = self.sync_fastflags_before_launch_locked();
     }
 
+    pub(super) fn verify_launched_player_version(&self, pid: u32) {
+        let Some(observed_ver) = platform::player_version_dir(pid) else {
+            return;
+        };
+        let saved = self.0.state.lock().unwrap().database.fastflags.clone();
+        let mismatch = if saved.sync_enabled
+            && !saved.flags.is_empty()
+            && saved.last_applied_version.as_deref() != Some(observed_ver.as_str())
+        {
+            let msg = format!(
+                "Launched Roblox Player ({observed_ver}) differs from synced FastFlags target ({}).",
+                saved.last_applied_version.as_deref().unwrap_or("none")
+            );
+            self.0.journal.record(
+                "fastflags_launch_version_mismatch",
+                serde_json::json!({
+                    "observed_version": observed_ver,
+                    "synced_version": saved.last_applied_version,
+                }),
+            );
+            Some(msg)
+        } else {
+            None
+        };
+        let mut rt = self.0.fastflag_runtime.lock().unwrap();
+        rt.last_observed_launch_version = Some(observed_ver);
+        rt.launch_version_mismatch = mismatch;
+    }
+
     /// Check the existing settings or sync a new Roblox installation.
     /// The caller keeps the lock through protocol dispatch.
     pub(super) fn sync_fastflags_before_launch_locked(&self) -> Result<(), &'static str> {
         let current = self.0.state.lock().unwrap().database.fastflags.clone();
         if !current.sync_enabled || current.flags.is_empty() {
+            let mut rt = self.0.fastflag_runtime.lock().unwrap();
+            rt.last_sync_error = None;
+            rt.launch_version_mismatch = None;
             return Ok(());
         }
         let (root, install) = self.discover_fastflag_installations();
         let (Some(root), Some(active_ver)) = (root, install.active_version.as_deref()) else {
+            let mut rt = self.0.fastflag_runtime.lock().unwrap();
+            rt.last_sync_error = Some("Active Roblox Player installation unavailable.".into());
             return Err("active_player_installation_unavailable");
         };
+        if install.target_mismatch {
+            let mut rt = self.0.fastflag_runtime.lock().unwrap();
+            rt.last_sync_error = install.mismatch_reason.clone();
+            return Err("installation_mismatch");
+        }
         if current.last_applied_version.as_deref() == Some(active_ver) {
             use crate::fastflags::SyncStatusKind;
-            return match inspect_sync_status(&root, &install, &current, 0).kind {
-                SyncStatusKind::Applied => Ok(()),
-                SyncStatusKind::MalformedExternalJson => Err("malformed_external_configuration"),
-                _ => Err("external_configuration"),
+            let status = inspect_sync_status_with_runtime(&root, &install, &current, 0, None, None);
+            return match status.kind {
+                SyncStatusKind::WrittenToDisk | SyncStatusKind::RestartRequired => {
+                    self.0.fastflag_runtime.lock().unwrap().last_sync_error = None;
+                    Ok(())
+                }
+                SyncStatusKind::MalformedExternalJson => {
+                    self.0.fastflag_runtime.lock().unwrap().last_sync_error = Some(status.message);
+                    Err("malformed_external_configuration")
+                }
+                _ => {
+                    self.0.fastflag_runtime.lock().unwrap().last_sync_error = Some(status.message);
+                    Err("external_configuration")
+                }
             };
         }
         let backups = self.fastflag_backup_store();
-        let rollback = ClientSettingsRollback::capture(&root, &install)
-            .map_err(|_| "configuration_snapshot_failed")?;
+        let rollback = ClientSettingsRollback::capture(&root, &install).map_err(|err| {
+            self.0.fastflag_runtime.lock().unwrap().last_sync_error = Some(err.to_string());
+            "configuration_snapshot_failed"
+        })?;
         let mut next_saved = current.clone();
         synchronize_client_settings(
             &root,
@@ -569,19 +688,26 @@ impl Engine {
             &mut next_saved,
             ConflictPolicy::RequireClean,
         )
-        .map_err(|err| match err {
-            crate::fastflags::SyncError::ExternalModification(_) => "external_configuration",
-            crate::fastflags::SyncError::MalformedExistingJson(_) => {
-                "malformed_external_configuration"
+        .map_err(|err| {
+            self.0.fastflag_runtime.lock().unwrap().last_sync_error = Some(err.to_string());
+            match err {
+                crate::fastflags::SyncError::ExternalModification(_) => "external_configuration",
+                crate::fastflags::SyncError::MalformedExistingJson(_) => {
+                    "malformed_external_configuration"
+                }
+                _ => "configuration_sync_failed",
             }
-            _ => "configuration_sync_failed",
         })?;
         let flag_count = next_saved.flags.len();
         self.commit_fastflags_or_rollback(rollback.as_ref(), |state| {
             state.database.fastflags = next_saved;
             Ok(())
         })
-        .map_err(|_| "configuration_commit_failed")?;
+        .map_err(|err| {
+            self.0.fastflag_runtime.lock().unwrap().last_sync_error = Some(err);
+            "configuration_commit_failed"
+        })?;
+        self.0.fastflag_runtime.lock().unwrap().last_sync_error = None;
         self.0.journal.record(
             "fastflags_launch_synced",
             serde_json::json!({"flag_count": flag_count}),
@@ -920,5 +1046,213 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(data_dir).unwrap();
         std::fs::remove_dir_all(versions_dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Live Roblox acceptance test against installed RobloxPlayerBeta.exe"]
+    fn live_roblox_fastflag_deployment_vulkan_and_clean_reset() {
+        use crate::fastflags::SyncStatusKind;
+        use std::collections::BTreeSet;
+        use std::process::Command;
+        use std::time::Duration;
+
+        struct LiveCleanupGuard {
+            settings_path: PathBuf,
+            original_bytes: Option<Vec<u8>>,
+            data_dir: PathBuf,
+        }
+        impl Drop for LiveCleanupGuard {
+            fn drop(&mut self) {
+                match &self.original_bytes {
+                    Some(bytes) => {
+                        if let Some(parent) = self.settings_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(&self.settings_path, bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&self.settings_path);
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&self.data_dir);
+            }
+        }
+
+        fn snapshot_player_logs(logs_dir: &std::path::Path) -> BTreeSet<PathBuf> {
+            std::fs::read_dir(logs_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.contains("_Player_")
+                            && n.ends_with("_last.log")
+                            && !n.contains("_CrashHandler_")
+                    })
+                })
+                .collect()
+        }
+
+        fn launch_and_capture_new_log(
+            exe: &std::path::Path,
+            logs_dir: &std::path::Path,
+        ) -> (PathBuf, String) {
+            let before = snapshot_player_logs(logs_dir);
+            let mut child = Command::new(exe)
+                .arg("--app")
+                .spawn()
+                .expect("spawn RobloxPlayerBeta.exe --app");
+            std::thread::sleep(Duration::from_secs(14));
+            let _ = child.kill();
+            let _ = child.wait();
+
+            let mut found = None;
+            for _ in 0..10 {
+                let after = snapshot_player_logs(logs_dir);
+                if let Some(new_log) = after.difference(&before).max().cloned() {
+                    found = Some(new_log);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let log_path = found.expect("expected a new Player log file after launch");
+            let content = std::fs::read_to_string(&log_path).expect("read new Player log");
+            (log_path, content)
+        }
+
+        let data_dir =
+            std::env::temp_dir().join(format!("ff-live-accept-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(data_dir.clone()).unwrap();
+        let engine = Engine::open(store, "live acceptance".into()).unwrap();
+
+        let initial = engine.fastflags_view();
+        let active_ver = initial
+            .installation
+            .active_version
+            .clone()
+            .expect("live Roblox active_version must be present");
+        let exe_path = PathBuf::from(
+            initial
+                .installation
+                .active_executable_path
+                .clone()
+                .expect("live Roblox active_executable_path must be present"),
+        );
+        assert!(exe_path.is_file(), "RobloxPlayerBeta.exe must exist");
+        assert!(
+            !initial.installation.target_mismatch,
+            "unexpected target mismatch: {:?}",
+            initial.installation.mismatch_reason
+        );
+
+        let local_app_data = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let settings_path = local_app_data
+            .join("Roblox")
+            .join("Versions")
+            .join(&active_ver)
+            .join("ClientSettings")
+            .join("ClientAppSettings.json");
+        let logs_dir = local_app_data.join("Roblox").join("logs");
+        let original_bytes = std::fs::read(&settings_path).ok();
+
+        let _guard = LiveCleanupGuard {
+            settings_path: settings_path.clone(),
+            original_bytes,
+            data_dir: data_dir.clone(),
+        };
+
+        let saved = engine
+            .save_fastflags(SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: BTreeMap::from([("FFlagDebugGraphicsPreferVulkan".into(), "True".into())]),
+                expected_revision: Some(initial.revision),
+                conflict_policy: ConflictPolicy::RequireClean,
+            })
+            .expect("save_fastflags Vulkan");
+
+        assert!(
+            matches!(
+                saved.sync_status.kind,
+                SyncStatusKind::WrittenToDisk | SyncStatusKind::RestartRequired
+            ),
+            "unexpected sync status: {:?}",
+            saved.sync_status
+        );
+        assert!(
+            !saved.sync_status.runtime_effect_verified,
+            "runtime_effect_verified must remain false after disk write"
+        );
+        assert!(settings_path.is_file(), "ClientAppSettings.json missing");
+        let raw = std::fs::read(&settings_path).unwrap();
+        let parsed: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(
+            parsed.get("FFlagDebugGraphicsPreferVulkan"),
+            Some(&serde_json::json!("True"))
+        );
+        println!(
+            "ROLAUNCHER_ACCEPTANCE_WRITE version={active_ver} bytes={} status={:?}",
+            raw.len(),
+            saved.sync_status.kind
+        );
+
+        let (vulkan_log_path, vulkan_log) = launch_and_capture_new_log(&exe_path, &logs_dir);
+        let vulkan_log_name = vulkan_log_path.file_name().unwrap().to_string_lossy();
+        println!("ROLAUNCHER_ACCEPTANCE_VULKAN_LOG={vulkan_log_name}");
+        for line in vulkan_log.lines() {
+            if line.contains("LoadClientSettingsFromLocal")
+                || line.contains("Vulkan Device:")
+                || line.contains("vulkan_desktop")
+                || line.contains("D3D11 Adapter:")
+            {
+                let redacted =
+                    line.replace(local_app_data.to_string_lossy().as_ref(), "%LOCALAPPDATA%");
+                println!("  {redacted}");
+            }
+        }
+        assert!(
+            vulkan_log.contains("LoadClientSettingsFromLocal"),
+            "expected LoadClientSettingsFromLocal in {vulkan_log_name}"
+        );
+        assert!(
+            vulkan_log.contains("FFlagDebugGraphicsPreferVulkan"),
+            "expected FFlagDebugGraphicsPreferVulkan in {vulkan_log_name}"
+        );
+        assert!(
+            vulkan_log.contains("Vulkan Device:"),
+            "expected Vulkan Device initialization in {vulkan_log_name}"
+        );
+
+        let reset = engine.reset_fastflags().expect("reset_fastflags");
+        assert!(reset.flags.is_empty());
+        assert!(
+            !settings_path.exists(),
+            "ClientAppSettings.json must be removed after reset"
+        );
+
+        let (stock_log_path, stock_log) = launch_and_capture_new_log(&exe_path, &logs_dir);
+        let stock_log_name = stock_log_path.file_name().unwrap().to_string_lossy();
+        println!("ROLAUNCHER_ACCEPTANCE_RESET_LOG={stock_log_name}");
+        for line in stock_log.lines() {
+            if line.contains("LoadClientSettingsFromLocal")
+                || line.contains("D3D11 Adapter:")
+                || line.contains("shaders from pack d3d11")
+                || line.contains("Vulkan Device:")
+            {
+                let redacted =
+                    line.replace(local_app_data.to_string_lossy().as_ref(), "%LOCALAPPDATA%");
+                println!("  {redacted}");
+            }
+        }
+        assert!(
+            !stock_log.contains("LoadClientSettingsFromLocal"),
+            "did not expect LoadClientSettingsFromLocal after reset in {stock_log_name}"
+        );
+        assert!(
+            stock_log.contains("D3D11 Adapter:"),
+            "expected stock D3D11 Adapter after reset in {stock_log_name}"
+        );
     }
 }

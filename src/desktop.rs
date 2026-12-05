@@ -115,6 +115,10 @@ mod tests {
         engine
             .set_fastflag_test_override(versions_path.clone(), Some("version-fixture1234".into()));
 
+        unsafe {
+            std::env::set_var("ROLAUNCHER_UI_FASTFLAGS_SMOKE", "1");
+        }
+
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind((

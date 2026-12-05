@@ -1,6 +1,13 @@
 //! Roblox Player installation discovery, backup management, and safe ClientAppSettings.json sync.
 
+use super::catalog::{FlagRuntimeStatus, lookup_flag};
 use super::validation::{normalize_bool_value, validate_flags_strict};
+pub use crate::roblox_install::{
+    ProtocolHandlerInfo, ProtocolHandlerKind, RobloxInstallationReport, SelectionReason,
+    discover_default_installations, discover_installations_in,
+    discover_installations_with_protocol, is_reparse_or_symlink, read_protocol_handler_info,
+    read_registry_player_version, valid_version_dir_name,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,7 +15,6 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use uuid::Uuid;
 
 const MAX_CLIENT_SETTINGS_BYTES: u64 = 256 * 1024;
@@ -54,27 +60,6 @@ pub fn validate_saved_fastflags(saved: &mut SavedFastFlags) -> Result<(), String
     Ok(())
 }
 
-/// How the active Roblox Player version directory was selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SelectionReason {
-    Registry,
-    NewestExecutable,
-    None,
-}
-
-/// Discovered Roblox Player installations under `%LOCALAPPDATA%\Roblox\Versions`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RobloxInstallationReport {
-    pub installed_versions: Vec<String>,
-    pub active_version: Option<String>,
-    pub selection_reason: SelectionReason,
-    #[serde(skip)]
-    pub active_version_dir: Option<PathBuf>,
-    pub client_settings_relative_path: Option<String>,
-    pub client_settings_exists: bool,
-}
-
 /// Policy controlling how `synchronize_client_settings` handles pre-existing or externally edited files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,9 +76,12 @@ pub enum ConflictPolicy {
 pub enum SyncStatusKind {
     RobloxMissing,
     SyncDisabled,
-    Applied,
+    #[serde(alias = "applied")]
+    WrittenToDisk,
     RestartRequired,
     VersionUpdateDetected,
+    SyncFailed,
+    InstallationMismatch,
     ExternalModification,
     MalformedExternalJson,
 }
@@ -106,6 +94,14 @@ pub struct FastFlagSyncStatus {
     pub running_roblox_count: usize,
     pub shared_scope_notice: String,
     pub restart_required: bool,
+    #[serde(default)]
+    pub runtime_effect_verified: bool,
+    #[serde(default)]
+    pub last_sync_error: Option<String>,
+    #[serde(default)]
+    pub mismatch_reason: Option<String>,
+    #[serde(default)]
+    pub effective_flag_warning: Option<String>,
 }
 
 /// Structured synchronization error distinguishing external conflicts from I/O failures.
@@ -224,195 +220,6 @@ pub fn sha256_hex(data: &[u8]) -> String {
         let _ = write!(out, "{word:08x}");
     }
     out
-}
-
-fn is_reparse_or_symlink(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    false
-}
-
-fn valid_version_dir_name(name: &str) -> bool {
-    name.starts_with("version-")
-        && name.len() > "version-".len()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Reads the active Roblox Player version folder hint from HKCU Windows Registry.
-#[cfg(windows)]
-pub fn read_registry_player_version() -> Option<String> {
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
-
-    fn read_sz(subkey: &str, value_name: &str) -> Option<String> {
-        let subkey_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
-        let value_w: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
-        let mut size_bytes: u32 = 0;
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                subkey_w.as_ptr(),
-                value_w.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size_bytes,
-            )
-        };
-        if rc != ERROR_SUCCESS || !(2..=2048).contains(&size_bytes) {
-            return None;
-        }
-        let mut buf = vec![0u16; (size_bytes as usize) / 2];
-        let rc2 = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                subkey_w.as_ptr(),
-                value_w.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut size_bytes,
-            )
-        };
-        if rc2 != ERROR_SUCCESS {
-            return None;
-        }
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        let text = String::from_utf16_lossy(&buf[..len]).trim().to_string();
-        (!text.is_empty()).then_some(text)
-    }
-
-    read_sz(
-        "Software\\ROBLOX Corporation\\Environments\\roblox-player",
-        "version",
-    )
-    .or_else(|| {
-        read_sz(
-            "Software\\Classes\\roblox-player\\shell\\open\\command",
-            "version",
-        )
-    })
-}
-
-#[cfg(not(windows))]
-pub fn read_registry_player_version() -> Option<String> {
-    None
-}
-
-/// Discovers installed Roblox Player versions in the default `%LOCALAPPDATA%\Roblox\Versions` directory.
-pub fn discover_default_installations() -> RobloxInstallationReport {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-        return RobloxInstallationReport {
-            installed_versions: Vec::new(),
-            active_version: None,
-            selection_reason: SelectionReason::None,
-            active_version_dir: None,
-            client_settings_relative_path: None,
-            client_settings_exists: false,
-        };
-    };
-    let root = PathBuf::from(local).join("Roblox").join("Versions");
-    let reg_hint = read_registry_player_version();
-    discover_installations_in(&root, reg_hint.as_deref())
-}
-
-/// Discovers installed Roblox Player versions inside `versions_root` using an optional registry version hint.
-pub fn discover_installations_in(
-    versions_root: &Path,
-    registry_version_hint: Option<&str>,
-) -> RobloxInstallationReport {
-    if !versions_root.is_dir() || is_reparse_or_symlink(versions_root) {
-        return RobloxInstallationReport {
-            installed_versions: Vec::new(),
-            active_version: None,
-            selection_reason: SelectionReason::None,
-            active_version_dir: None,
-            client_settings_relative_path: None,
-            client_settings_exists: false,
-        };
-    }
-
-    let mut candidates: Vec<(String, PathBuf, SystemTime)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(versions_root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if is_reparse_or_symlink(&path) || !path.is_dir() {
-                continue;
-            }
-            let Some(name) = entry.file_name().into_string().ok() else {
-                continue;
-            };
-            if !valid_version_dir_name(&name) {
-                continue;
-            }
-            let exe = path.join("RobloxPlayerBeta.exe");
-            if is_reparse_or_symlink(&exe) || !exe.is_file() {
-                continue;
-            }
-            let modified = std::fs::metadata(&exe)
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            candidates.push((name, path, modified));
-        }
-    }
-
-    candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    let installed_versions: Vec<String> = candidates.iter().map(|c| c.0.clone()).collect();
-
-    let (active_version, active_version_dir, selection_reason) = if let Some(hint) =
-        registry_version_hint
-        && let Some((name, path, _)) = candidates.iter().find(|(n, _, _)| n == hint)
-    {
-        (
-            Some(name.clone()),
-            Some(path.clone()),
-            SelectionReason::Registry,
-        )
-    } else if let Some((name, path, _)) = candidates
-        .iter()
-        .max_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)))
-    {
-        (
-            Some(name.clone()),
-            Some(path.clone()),
-            SelectionReason::NewestExecutable,
-        )
-    } else {
-        (None, None, SelectionReason::None)
-    };
-
-    let client_settings_relative_path = active_version
-        .as_ref()
-        .map(|ver| format!("Versions\\{ver}\\ClientSettings\\ClientAppSettings.json"));
-    let client_settings_exists = active_version_dir.as_ref().is_some_and(|dir| {
-        dir.join("ClientSettings")
-            .join("ClientAppSettings.json")
-            .is_file()
-    });
-
-    RobloxInstallationReport {
-        installed_versions,
-        active_version,
-        selection_reason,
-        active_version_dir,
-        client_settings_relative_path,
-        client_settings_exists,
-    }
 }
 
 fn verified_client_settings_paths(
@@ -812,8 +619,19 @@ pub fn synchronize_client_settings(
         let json_bytes = serde_json::to_vec_pretty(&Value::Object(merged))
             .map_err(|e| SyncError::Io(format!("Unable to encode ClientAppSettings.json: {e}")))?;
         write_atomic_json_file(&settings_dir, &dest, &json_bytes)?;
+        let expected_sha = sha256_hex(&json_bytes);
+        let readback = std::fs::read(&dest).map_err(|e| {
+            SyncError::Io(format!(
+                "ClientAppSettings.json readback verification failed: {e}"
+            ))
+        })?;
+        if sha256_hex(&readback) != expected_sha {
+            return Err(SyncError::Io(
+                "ClientAppSettings.json readback verification mismatch.".into(),
+            ));
+        }
         saved.last_applied_version = Some(active_ver.clone());
-        saved.last_applied_sha256 = Some(sha256_hex(&json_bytes));
+        saved.last_applied_sha256 = Some(expected_sha);
         saved.managed_keys_on_disk = saved.flags.keys().cloned().collect();
         saved.last_applied_at = Some(Utc::now());
         Ok(())
@@ -915,6 +733,36 @@ pub fn restore_raw_disk_snapshot(
     write_atomic_json_file(&settings_dir, &dest, raw_bytes)
 }
 
+fn effective_flag_warning_for(saved: &SavedFastFlags) -> Option<String> {
+    if !saved.sync_enabled || saved.flags.is_empty() {
+        return None;
+    }
+    let mut removed = Vec::new();
+    let mut ignored = Vec::new();
+    for key in saved.flags.keys() {
+        if let Some(entry) = lookup_flag(key) {
+            match entry.runtime_status {
+                FlagRuntimeStatus::DeprecatedOrRemoved => removed.push(entry.name),
+                FlagRuntimeStatus::IgnoredOnCurrentClient => ignored.push(entry.name),
+                _ => {}
+            }
+        }
+    }
+    if !removed.is_empty() {
+        Some(format!(
+            "{} is removed in current Roblox Player and has no effect.",
+            removed.join(", ")
+        ))
+    } else if !ignored.is_empty() {
+        Some(format!(
+            "{} is ignored on Windows Roblox Player and falls back to Direct3D 11.",
+            ignored.join(", ")
+        ))
+    } else {
+        None
+    }
+}
+
 /// Computes the current synchronization status without mutating disk state.
 pub fn inspect_sync_status(
     versions_root: &Path,
@@ -922,76 +770,133 @@ pub fn inspect_sync_status(
     saved: &SavedFastFlags,
     running_roblox_count: usize,
 ) -> FastFlagSyncStatus {
+    inspect_sync_status_with_runtime(
+        versions_root,
+        install,
+        saved,
+        running_roblox_count,
+        None,
+        None,
+    )
+}
+
+/// Computes synchronization status including runtime sync error and launch mismatch diagnostics.
+pub fn inspect_sync_status_with_runtime(
+    versions_root: &Path,
+    install: &RobloxInstallationReport,
+    saved: &SavedFastFlags,
+    running_roblox_count: usize,
+    runtime_sync_error: Option<&str>,
+    launch_mismatch: Option<&str>,
+) -> FastFlagSyncStatus {
     let shared_scope_notice =
         "FastFlags apply globally to the active Roblox Player installation and are shared across all accounts and instances."
             .to_string();
+    let effective_flag_warning = effective_flag_warning_for(saved);
+
+    let make = |kind: SyncStatusKind,
+                message: String,
+                restart_required: bool,
+                last_sync_error: Option<String>,
+                mismatch_reason: Option<String>| FastFlagSyncStatus {
+        kind,
+        message,
+        running_roblox_count,
+        shared_scope_notice: shared_scope_notice.clone(),
+        restart_required,
+        runtime_effect_verified: false,
+        last_sync_error,
+        mismatch_reason,
+        effective_flag_warning: effective_flag_warning.clone(),
+    };
 
     if install.active_version.is_none() {
-        return FastFlagSyncStatus {
-            kind: SyncStatusKind::RobloxMissing,
-            message: "No Roblox Player installation found. You can still edit, validate, and export FastFlag JSON."
-                .to_string(),
-            running_roblox_count,
-            shared_scope_notice,
-            restart_required: false,
-        };
+        return make(
+            SyncStatusKind::RobloxMissing,
+            "No Roblox Player installation found. You can still edit, validate, and export FastFlag JSON.".to_string(),
+            false,
+            None,
+            install.mismatch_reason.clone(),
+        );
     }
 
     if !saved.sync_enabled {
-        return FastFlagSyncStatus {
-            kind: SyncStatusKind::SyncDisabled,
-            message: "Local ClientSettings sync is off. Enable sync to apply saved flags on save and launch."
-                .to_string(),
-            running_roblox_count,
-            shared_scope_notice,
-            restart_required: false,
-        };
+        return make(
+            SyncStatusKind::SyncDisabled,
+            "Configuration saved in RoLauncher; sync is off (not written to Roblox).".to_string(),
+            false,
+            None,
+            install.mismatch_reason.clone(),
+        );
+    }
+
+    if let Some(err) = runtime_sync_error.filter(|s| !s.trim().is_empty()) {
+        return make(
+            SyncStatusKind::SyncFailed,
+            format!("Synchronization failed: {err}"),
+            false,
+            Some(err.to_string()),
+            install.mismatch_reason.clone(),
+        );
+    }
+
+    if let Some(reason) = launch_mismatch
+        .or(install.mismatch_reason.as_deref())
+        .filter(|_| install.target_mismatch || launch_mismatch.is_some())
+    {
+        return make(
+            SyncStatusKind::InstallationMismatch,
+            reason.to_string(),
+            running_roblox_count > 0,
+            None,
+            Some(reason.to_string()),
+        );
     }
 
     let active_ver = install.active_version.as_deref().unwrap_or_default();
     let disk_raw = read_active_client_settings_raw(versions_root, install);
     match disk_raw {
-        Err(SyncError::MalformedExistingJson(msg)) => FastFlagSyncStatus {
-            kind: SyncStatusKind::MalformedExternalJson,
-            message: msg,
-            running_roblox_count,
-            shared_scope_notice,
-            restart_required: false,
-        },
-        Err(err) => FastFlagSyncStatus {
-            kind: SyncStatusKind::ExternalModification,
-            message: err.to_string(),
-            running_roblox_count,
-            shared_scope_notice,
-            restart_required: false,
-        },
+        Err(SyncError::MalformedExistingJson(msg)) => make(
+            SyncStatusKind::MalformedExternalJson,
+            msg,
+            false,
+            None,
+            None,
+        ),
+        Err(err) => make(
+            SyncStatusKind::ExternalModification,
+            err.to_string(),
+            false,
+            None,
+            None,
+        ),
         Ok(None) => {
             if saved.flags.is_empty() {
-                FastFlagSyncStatus {
-                    kind: SyncStatusKind::Applied,
-                    message: format!("Roblox defaults active for {active_ver}."),
-                    running_roblox_count,
-                    shared_scope_notice,
-                    restart_required: running_roblox_count > 0,
-                }
+                make(
+                    SyncStatusKind::WrittenToDisk,
+                    format!("Roblox defaults active for {active_ver} (no local overrides)."),
+                    running_roblox_count > 0,
+                    None,
+                    None,
+                )
             } else if saved.last_applied_version.as_deref() != Some(active_ver) {
-                FastFlagSyncStatus {
-                    kind: SyncStatusKind::VersionUpdateDetected,
-                    message: format!(
-                        "Active Roblox version {active_ver} does not have managed FastFlags yet. Save or launch to sync."
+                make(
+                    SyncStatusKind::VersionUpdateDetected,
+                    format!(
+                        "Active Roblox version {active_ver} does not have managed FastFlags yet. Apply or launch to sync."
                     ),
-                    running_roblox_count,
-                    shared_scope_notice,
-                    restart_required: running_roblox_count > 0,
-                }
+                    running_roblox_count > 0,
+                    None,
+                    None,
+                )
             } else {
-                FastFlagSyncStatus {
-                    kind: SyncStatusKind::ExternalModification,
-                    message: "ClientAppSettings.json was removed outside RoLauncher.".to_string(),
-                    running_roblox_count,
-                    shared_scope_notice,
-                    restart_required: false,
-                }
+                make(
+                    SyncStatusKind::ExternalModification,
+                    "ClientAppSettings.json was removed outside RoLauncher.".to_string(),
+                    false,
+                    None,
+                    None,
+                )
             }
         }
         Ok(Some(bytes)) => {
@@ -1000,44 +905,46 @@ pub fn inspect_sync_status(
                 && saved.last_applied_version.as_deref() == Some(active_ver)
             {
                 if running_roblox_count > 0 {
-                    FastFlagSyncStatus {
-                        kind: SyncStatusKind::RestartRequired,
-                        message: format!(
-                            "Synced to {active_ver}. {running_roblox_count} running Roblox client(s) keep their startup flags until restarted."
+                    make(
+                        SyncStatusKind::RestartRequired,
+                        format!(
+                            "Written to {active_ver}. {running_roblox_count} running Roblox client(s) keep startup flags until restarted."
                         ),
-                        running_roblox_count,
-                        shared_scope_notice,
-                        restart_required: true,
-                    }
+                        true,
+                        None,
+                        None,
+                    )
                 } else {
-                    FastFlagSyncStatus {
-                        kind: SyncStatusKind::Applied,
-                        message: format!("Applied to {active_ver}."),
-                        running_roblox_count,
-                        shared_scope_notice,
-                        restart_required: false,
-                    }
+                    make(
+                        SyncStatusKind::WrittenToDisk,
+                        format!(
+                            "Written to {active_ver} ClientAppSettings.json. Runtime effect is not verified by Roblox."
+                        ),
+                        false,
+                        None,
+                        None,
+                    )
                 }
             } else {
                 match serde_json::from_slice::<Value>(&bytes) {
-                    Ok(Value::Object(_)) => FastFlagSyncStatus {
-                        kind: SyncStatusKind::ExternalModification,
-                        message: format!(
+                    Ok(Value::Object(_)) => make(
+                        SyncStatusKind::ExternalModification,
+                        format!(
                             "ClientAppSettings.json in {active_ver} differs from RoLauncher's last write."
                         ),
-                        running_roblox_count,
-                        shared_scope_notice,
-                        restart_required: running_roblox_count > 0,
-                    },
-                    _ => FastFlagSyncStatus {
-                        kind: SyncStatusKind::MalformedExternalJson,
-                        message: format!(
+                        running_roblox_count > 0,
+                        None,
+                        None,
+                    ),
+                    _ => make(
+                        SyncStatusKind::MalformedExternalJson,
+                        format!(
                             "ClientAppSettings.json in {active_ver} is malformed or not a JSON object."
                         ),
-                        running_roblox_count,
-                        shared_scope_notice,
-                        restart_required: false,
-                    },
+                        false,
+                        None,
+                        None,
+                    ),
                 }
             }
         }

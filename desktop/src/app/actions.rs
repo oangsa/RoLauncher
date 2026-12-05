@@ -690,36 +690,47 @@ impl RoLauncherApp {
         .detach();
     }
 
-    /// Looks up live place metadata & thumbnail preview inside AccountEditor or GameEditor.
-    pub fn fetch_game_preview_for_modal(&mut self, place_id: u64, cx: &mut Context<Self>) {
+    /// Looks up live place metadata & thumbnail preview inside GameEditor.
+    pub fn fetch_game_preview_for_modal(
+        &mut self,
+        place_id: u64,
+        seq: u64,
+        cx: &mut Context<Self>,
+    ) {
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
             let res = api.game_details(place_id).await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(meta) => {
                     app.game_cache.resolved.insert(place_id, meta.clone());
-                    match &mut app.modal {
-                        ActiveModal::AccountEditor(ae) => {
-                            ae.lookup_preview = Some(meta);
-                            ae.error = None;
+                    let mut thumb_to_load = None;
+                    if let ActiveModal::GameEditor(ge) = &mut app.modal
+                        && ge.lookup_seq == seq
+                    {
+                        ge.looking_up = false;
+                        if ge.name_input.read(cx).text().trim().is_empty() {
+                            ge.name_input
+                                .update(cx, |ti, cx| ti.set_text(meta.name.clone(), cx));
                         }
-                        ActiveModal::GameEditor(ge) => {
-                            if ge.name_input.read(cx).text().trim().is_empty() {
-                                ge.name_input
-                                    .update(cx, |ti, cx| ti.set_text(meta.name.clone(), cx));
-                            }
-                            ge.lookup = Some(meta);
-                            ge.error = None;
-                        }
-                        _ => {}
+                        ge.lookup_status =
+                            Some(format!("Resolved Place {place_id} · {}", meta.name));
+                        thumb_to_load = meta.thumbnail_url.clone();
+                        ge.lookup = Some(meta);
+                        ge.error = None;
+                    }
+                    if let Some(url) = thumb_to_load {
+                        app.thumbnails.clear_failed(&url);
+                        app.ensure_thumbnail_loaded(url, cx);
                     }
                     cx.notify();
                 }
                 Err(err) => {
-                    match &mut app.modal {
-                        ActiveModal::AccountEditor(ae) => ae.error = Some(err),
-                        ActiveModal::GameEditor(ge) => ge.error = Some(err),
-                        _ => {}
+                    if let ActiveModal::GameEditor(ge) = &mut app.modal
+                        && ge.lookup_seq == seq
+                    {
+                        ge.looking_up = false;
+                        ge.lookup_status = None;
+                        ge.error = Some(err);
                     }
                     cx.notify();
                 }

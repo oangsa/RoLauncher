@@ -1056,7 +1056,6 @@ impl Render for RoLauncherApp {
                             | OpenMenu::SettingsBackup
                             | OpenMenu::Info(..)
                             | OpenMenu::RobloxMsaa
-                            | OpenMenu::RobloxTexture
                             | OpenMenu::RobloxRenderer
                             | OpenMenu::RobloxDpi
                             | OpenMenu::RobloxFullscreen

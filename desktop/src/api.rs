@@ -358,8 +358,14 @@ impl ApiClient {
     /// Looks up place name & thumbnail metadata (`GET /v1/games/{place_id}`).
     pub async fn game_details(&self, place_id: u64) -> Result<GameLookupResponse, String> {
         let id = place_id.to_string();
-        self.send_json::<(), GameLookupResponse>(Method::GET, &["games", &id], &[], None, None)
-            .await
+        self.send_json::<(), GameLookupResponse>(
+            Method::GET,
+            &["games", &id],
+            &[],
+            None,
+            Some(Duration::from_secs(45)),
+        )
+        .await
     }
 
     /// Saves or updates a saved game entry (`POST /v1/game-profiles`).

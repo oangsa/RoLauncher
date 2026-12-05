@@ -164,6 +164,13 @@ type OwnedLogsHook = Arc<
 /// 2. `dispatch_lock`: std Mutex (synchronous, serializes dispatch authorization, OS `effect()` submission, gate disable, shutdown completion boundary, and `execute_command`)
 /// 3. `state`: std Mutex (synchronous, held during state transactions, snapshot reads, and account updates)
 /// 4. `launch_coordinator`: std Mutex (synchronous leaf lock, held only for brief coordinator updates; NEVER acquires `state` or `dispatch_lock`)
+#[derive(Default)]
+struct FastFlagRuntimeDiagnostics {
+    last_sync_error: Option<String>,
+    last_observed_launch_version: Option<String>,
+    launch_version_mismatch: Option<String>,
+}
+
 struct Inner {
     state: Mutex<State>,
     store: Store,
@@ -179,6 +186,7 @@ struct Inner {
     resources: crate::resources::ResourceMonitor,
     journal: crate::diagnostics::Journal,
     fastflag_sync_lock: Mutex<()>,
+    fastflag_runtime: Mutex<FastFlagRuntimeDiagnostics>,
     customization_sync_lock: Mutex<()>,
     launch_slot: tokio::sync::Mutex<()>,
     dispatch_lock: Mutex<()>,
@@ -911,6 +919,7 @@ impl Engine {
             resources: crate::resources::ResourceMonitor::new(),
             journal,
             fastflag_sync_lock: Mutex::new(()),
+            fastflag_runtime: Mutex::new(FastFlagRuntimeDiagnostics::default()),
             customization_sync_lock: Mutex::new(()),
         }));
         engine.recover_pending_customization_on_startup();
@@ -3325,7 +3334,11 @@ impl Engine {
             );
             if matches.len() == 1 {
                 let identity = matches[0].identity(account.generation);
-                if self.attach_player(&account, identity, players).is_ok() {
+                if self
+                    .attach_player(&account, identity.clone(), players)
+                    .is_ok()
+                {
+                    self.verify_launched_player_version(identity.pid);
                     attached_any = true;
                 }
             } else if matches.len() > 1 {

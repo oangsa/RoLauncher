@@ -145,9 +145,9 @@ async fn run_fastflags_engine_smoke(
             &mut app.fastflags.draft_flags,
             crate::domain::fastflags::MsaaPreset::X2,
         );
-        crate::domain::fastflags::apply_texture_preset(
+        crate::domain::fastflags::apply_renderer_preset(
             &mut app.fastflags.draft_flags,
-            crate::domain::fastflags::TextureQualityPreset::Low1,
+            crate::domain::fastflags::RendererPreset::Vulkan,
         );
         crate::domain::fastflags::apply_dpi_preset(
             &mut app.fastflags.draft_flags,
@@ -1125,9 +1125,9 @@ async fn run_full_smoke(
             &mut app.fastflags.draft_flags,
             crate::domain::fastflags::MsaaPreset::X2,
         );
-        crate::domain::fastflags::apply_texture_preset(
+        crate::domain::fastflags::apply_renderer_preset(
             &mut app.fastflags.draft_flags,
-            crate::domain::fastflags::TextureQualityPreset::Low1,
+            crate::domain::fastflags::RendererPreset::Vulkan,
         );
         app.fastflags.draft_sync_enabled = true;
         app.sync_json_editor_from_draft(cx);

@@ -134,7 +134,6 @@ pub enum OpenMenu {
     SettingsBackup,
     Info(&'static str, usize),
     RobloxMsaa,
-    RobloxTexture,
     RobloxRenderer,
     RobloxDpi,
     RobloxFullscreen,
@@ -174,7 +173,6 @@ pub struct AccountEditorModal {
     pub choose_game_focus: FocusHandle,
     pub auto_recovery: bool,
     pub fallback_policy: String,
-    pub lookup_preview: Option<GameLookupResponse>,
     pub error: Option<String>,
 }
 
@@ -209,6 +207,9 @@ pub struct GameEditorModal {
     pub job_input: Entity<TextInput>,
     pub private_input: Entity<TextInput>,
     pub lookup: Option<GameLookupResponse>,
+    pub looking_up: bool,
+    pub lookup_seq: u64,
+    pub lookup_status: Option<String>,
     pub error: Option<String>,
 }
 

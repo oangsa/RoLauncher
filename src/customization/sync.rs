@@ -54,6 +54,7 @@ pub enum CustomizationSyncStatusKind {
     ExternalModification,
     InterruptedOperation,
     CleanupPending,
+    InstallationMismatch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1288,6 +1289,12 @@ pub fn synchronize_customization(
                 active_version_dir: Some(versions_root.join(ver)),
                 client_settings_relative_path: None,
                 client_settings_exists: false,
+                protocol_handler_kind: install.protocol_handler_kind,
+                protocol_handler_exe: install.protocol_handler_exe.clone(),
+                protocol_target_version: install.protocol_target_version.clone(),
+                target_mismatch: install.target_mismatch,
+                mismatch_reason: install.mismatch_reason.clone(),
+                active_executable_path: None,
             };
             let paths: BTreeSet<String> = ops.iter().map(|o| o.rel_path().to_string()).collect();
             if let Some(rb) =
@@ -1441,6 +1448,28 @@ pub fn inspect_customization_status(
             recovery_error: None,
         };
     };
+
+    if saved.sync_enabled
+        && !saved.slots.is_empty()
+        && install.target_mismatch
+        && let Some(reason) = &install.mismatch_reason
+    {
+        return CustomizationSyncStatus {
+            kind: CustomizationSyncStatusKind::InstallationMismatch,
+            message: reason.clone(),
+            running_roblox_count,
+            shared_scope_notice,
+            restart_required: running_roblox_count > 0,
+            conflicted_files: Vec::new(),
+            owned_file_count: saved
+                .applied_versions
+                .get(active_ver)
+                .map_or(0, |v| v.files.len()),
+            pending_interrupted: false,
+            unresolved_versions: Vec::new(),
+            recovery_error: None,
+        };
+    }
 
     let ver_state = saved.applied_versions.get(active_ver);
     let owned_file_count = ver_state.map_or(0, |v| v.files.len());

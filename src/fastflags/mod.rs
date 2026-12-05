@@ -7,7 +7,8 @@ pub mod validation;
 
 pub use catalog::{
     ALLOWLIST_CATALOG, CatalogEntry, CatalogEntryView, CompatibilitySource, FlagCategory,
-    FlagValueType, catalog_views, has_valid_fastflag_syntax, lookup_case_insensitive, lookup_flag,
+    FlagRuntimeStatus, FlagValueType, catalog_views, has_valid_fastflag_syntax,
+    lookup_case_insensitive, lookup_flag,
 };
 pub use presets::{
     DpiScalingPreset, FrmQualityPreset, FullscreenPreset, GraphicsPresetPatch, GraphicsPresets,
@@ -16,11 +17,12 @@ pub use presets::{
 };
 pub use sync::{
     ClientSettingsRollback, ConflictPolicy, FastFlagBackupRecord, FastFlagBackupStore,
-    FastFlagBackupSummary, FastFlagSyncStatus, RobloxInstallationReport, SavedFastFlags,
-    SelectionReason, SyncError, SyncStatusKind, discover_default_installations,
-    discover_installations_in, inspect_sync_status, read_active_client_settings_raw,
-    read_registry_player_version, restore_raw_disk_snapshot, sha256_hex,
-    synchronize_client_settings, validate_saved_fastflags,
+    FastFlagBackupSummary, FastFlagSyncStatus, ProtocolHandlerInfo, ProtocolHandlerKind,
+    RobloxInstallationReport, SavedFastFlags, SelectionReason, SyncError, SyncStatusKind,
+    discover_default_installations, discover_installations_in,
+    discover_installations_with_protocol, inspect_sync_status, inspect_sync_status_with_runtime,
+    read_active_client_settings_raw, read_protocol_handler_info, read_registry_player_version,
+    restore_raw_disk_snapshot, sha256_hex, synchronize_client_settings, validate_saved_fastflags,
 };
 pub use validation::{
     ImportInspection, MAX_FLAGS, MAX_JSON_BYTES, ValidationCode, ValidationIssue,

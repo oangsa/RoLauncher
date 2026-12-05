@@ -262,6 +262,24 @@ pub fn validate_cross_flag_rules(
         );
     }
 
+    if flags.contains_key("DFFlagTextureQualityOverrideEnabled")
+        || flags.contains_key("DFIntTextureQualityOverride")
+    {
+        warnings.push(
+            "Texture quality override flags were removed from Roblox Player 0.749 and have no effect."
+                .to_string(),
+        );
+    }
+    if flags
+        .get("FFlagDebugGraphicsPreferOpenGL")
+        .is_some_and(|v| v == "True")
+    {
+        warnings.push(
+            "FFlagDebugGraphicsPreferOpenGL is ignored on Windows Roblox Player 0.749 and falls back to Direct3D 11."
+                .to_string(),
+        );
+    }
+
     let lod_keys = [
         "DFIntCSGLevelOfDetailSwitchingDistance",
         "DFIntCSGLevelOfDetailSwitchingDistanceL12",

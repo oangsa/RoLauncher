@@ -54,6 +54,10 @@ pub fn open(
         .parse::<u64>()
         .ok()
         .and_then(|pid| app.game_cache.resolved.get(&pid).cloned());
+    if let Some(url) = lookup.as_ref().and_then(|l| l.thumbnail_url.clone()) {
+        app.thumbnails.clear_failed(&url);
+        app.ensure_thumbnail_loaded(url, cx);
+    }
 
     app.modal = ActiveModal::GameEditor(GameEditorModal {
         id,
@@ -63,6 +67,9 @@ pub fn open(
         job_input,
         private_input,
         lookup,
+        looking_up: false,
+        lookup_seq: 0,
+        lookup_status: None,
         error: None,
     });
     cx.notify();
@@ -84,10 +91,17 @@ pub fn render(
     let is_new = ge.is_new;
     let error = ge.error.clone();
     let lookup = ge.lookup.clone();
+    let looking_up = ge.looking_up;
+    let lookup_status = ge.lookup_status.clone();
     let name_el = ge.name_input.clone();
     let place_el = ge.place_input.clone();
     let job_el = ge.job_input.clone();
     let priv_el = ge.private_input.clone();
+    if let Some(url) = lookup.as_ref().and_then(|l| l.thumbnail_url.as_ref())
+        && app.thumbnails.get(url).is_none()
+    {
+        app.ensure_thumbnail_loaded(url.clone(), cx);
+    }
 
     let preview = div()
         .flex()
@@ -127,30 +141,50 @@ pub fn render(
                     div()
                         .text_size(px(density.font_caption))
                         .text_color(theme.text_muted)
-                        .child("Name autofills if empty when Place ID is resolved."),
+                        .child(lookup_status.unwrap_or_else(|| {
+                            "Name autofills if empty when Place ID is resolved.".into()
+                        })),
                 ),
         )
         .child(button(
             "game-ed-lookup",
-            "Look up",
+            if looking_up {
+                "Looking up…"
+            } else {
+                "Look up"
+            },
             ButtonVariant::Secondary,
-            busy,
+            busy || looking_up,
             true,
             &theme,
             &density,
             on_action(cx, |this, _w, cx| {
-                let place_txt = if let ActiveModal::GameEditor(ge) = &this.modal {
-                    ge.place_input.read(cx).text().trim().to_string()
-                } else {
-                    return;
-                };
-                if let Ok(pid) = place_txt.parse::<u64>()
-                    && pid > 0
-                {
-                    this.fetch_game_preview_for_modal(pid, cx);
-                } else if let ActiveModal::GameEditor(ge) = &mut this.modal {
-                    ge.error = Some("Enter a positive Place ID first.".into());
+                let (place_txt, next_seq, old_thumb) =
+                    if let ActiveModal::GameEditor(ge) = &mut this.modal {
+                        let txt = ge.place_input.read(cx).text().trim().to_string();
+                        if let Ok(pid) = txt.parse::<u64>()
+                            && pid > 0
+                        {
+                            ge.looking_up = true;
+                            ge.lookup_seq = ge.lookup_seq.saturating_add(1);
+                            ge.lookup_status = None;
+                            ge.error = None;
+                            let thumb = ge.lookup.as_ref().and_then(|l| l.thumbnail_url.clone());
+                            (Some(pid), ge.lookup_seq, thumb)
+                        } else {
+                            ge.error = Some("Enter a positive Place ID first.".into());
+                            cx.notify();
+                            return;
+                        }
+                    } else {
+                        return;
+                    };
+                if let Some(url) = old_thumb {
+                    this.thumbnails.clear_failed(&url);
+                }
+                if let Some(pid) = place_txt {
                     cx.notify();
+                    this.fetch_game_preview_for_modal(pid, next_seq, cx);
                 }
             }),
         ));

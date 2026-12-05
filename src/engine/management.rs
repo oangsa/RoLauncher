@@ -187,20 +187,20 @@ impl Engine {
         })
     }
     pub async fn game_details(&self, place_id: u64) -> Result<(String, Option<String>), String> {
-        let encrypted = self
-            .0
-            .state
-            .lock()
-            .unwrap()
-            .database
-            .accounts
-            .first()
-            .map(|a| a.encrypted_session.clone())
-            .ok_or("Add an account to look up games")?;
-        let cookie = platform::unprotect(&encrypted)?;
+        let encrypted = {
+            let state = self.0.state.lock().unwrap();
+            state
+                .database
+                .accounts
+                .iter()
+                .find(|a| a.account.status != crate::model::Status::NeedsAttention)
+                .or_else(|| state.database.accounts.first())
+                .map(|a| a.encrypted_session.clone())
+        };
+        let cookie = encrypted.and_then(|enc| platform::unprotect(&enc).ok());
         self.0
             .roblox
-            .game_details(&cookie, place_id)
+            .game_details_with_optional_cookie(cookie.as_deref().map(String::as_str), place_id)
             .await
             .map_err(|e| e.message)
     }

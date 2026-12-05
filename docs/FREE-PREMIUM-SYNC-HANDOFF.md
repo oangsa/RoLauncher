@@ -44,7 +44,9 @@ Adopted Premium's Settings design contract in [docs/SETTINGS-DESIGN.md](SETTINGS
 - **Pre-save backup on config switch (`src/engine/fastflags.rs`)**: Captures a `pre_save` backup before replacing an active non-empty synced FastFlag set so previous applied configs stay restorable.
 - **Coordinated pre-launch FastFlag sync (`src/engine.rs`, `src/engine/fastflags.rs`)**: Acquires `fastflag_sync_lock` during `submit_launch_with_wait` before `dispatch_lock`; defers dispatch safely with `FASTFLAGS_BUSY_WAIT_ERROR` if FastFlags are mid-save; detects same-version external edits via `inspect_sync_status` and records `FASTFLAGS_LAUNCH_WARNING` without breaking `sync_customization_before_launch`.
 - **Optimistic revision & stale saved-game guards (`desktop/src/app/actions.rs`, `desktop/src/state.rs`)**: Tracks `RobloxFastFlagsState.draft_revision` so saves send the loaded draft revision; rejects submitting `AccountEditor` if a selected saved game was removed or edited while the modal was open.
-- **FastFlag compatibility copy (`desktop/src/pages/settings_roblox.rs`)**: Updated trailing help for Texture quality ("Roblox may ignore it"), FRM quality ("may affect draw distance"), and Sync ("Frame cap: Roblox Settings › Maximum Framerate") while keeping Free's full 18-flag allowlist and 8 graphics presets intact.
+- **FastFlag compatibility copy (`desktop/src/pages/settings_roblox.rs`)**: Reconciled 18-flag `FlagRuntimeStatus` metadata (`VerifiedEffective`, `AllowlistedUnverified`, `DeprecatedOrRemoved`, `IgnoredOnCurrentClient`), removed dead Texture Quality and Windows OpenGL presets, replaced `"Applied"` with honest `"Written to disk"` (`SyncStatusKind::WrittenToDisk`, `runtime_effect_verified: false`), and surfaced `SyncFailed` / `InstallationMismatch` warnings. See [docs/FASTFLAG-LIVE-COMPATIBILITY-REPORT.md](FASTFLAG-LIVE-COMPATIBILITY-REPORT.md).
+- **Shared installation resolver & post-launch verification (`src/roblox_install.rs`, `src/platform.rs`, `src/engine.rs`, `src/engine/fastflags.rs`, `src/customization/sync.rs`)**: Added unified HKCU/HKLM `roblox-player` protocol inspection, post-write SHA-256 readback verification, `platform::player_version_dir(pid)` + `verify_launched_player_version(pid)`, `FastFlagRuntimeDiagnostics`, and `CustomizationSyncStatusKind::InstallationMismatch`.
+- **Saved Game lookup & Account Editor cleanup (`src/roblox.rs`, `src/engine/management.rs`, `desktop/src/components/thumbnail.rs`, `desktop/src/dialogs/game_editor.rs`, `desktop/src/dialogs/account_editor.rs`)**: Switched `game_details` to public-first endpoints (optional cookie fallback), raised `ThumbnailCache` connect timeout (`6s -> 15s`) with explicit retry, and removed `"acct-ed-lookup"` from `AccountEditor` while keeping `saved_game_card`.
 
 ## 6. Changed Files & Transfer Classification
 
@@ -61,8 +63,11 @@ These files contain no Premium-specific features and can be transferred or copie
 - `desktop/src/components/menu.rs` (`info_tip` + shared menus)
 - `desktop/src/components/primitives.rs` (`button_surface`, ARIA roles, keyboard activation, `IconTooltip`)
 - `desktop/src/components/text_input.rs` (`Role::TextInput`, `aria_label`)
-- `src/fastflags/sync.rs`, `src/fastflags/tests.rs` (renderer-conflict guard + tests)
-- `docs/SETTINGS-DESIGN.md`, `docs/CUSTOMIZATION-PREMIUM-INTEGRATION.md`, `docs/CUSTOMIZATION-REFERENCE-RESEARCH.md`
+- `src/roblox_install.rs` (shared protocol-aware Roblox installation resolver for `fastflags` and `customization`)
+- `src/fastflags/catalog.rs`, `src/fastflags/sync.rs`, `src/fastflags/validation.rs`, `src/fastflags/tests.rs` (reconciled `FlagRuntimeStatus`, SHA-256 readback, `WrittenToDisk` / `SyncFailed` / `InstallationMismatch`, renderer-conflict guard)
+- `src/customization/sync.rs` (`CustomizationSyncStatusKind::InstallationMismatch` using `roblox_install`)
+- `desktop/src/components/thumbnail.rs` (`15s` connect timeout + `clear_failed` retry for `tr.rbxcdn.com`)
+- `docs/SETTINGS-DESIGN.md`, `docs/CUSTOMIZATION-PREMIUM-INTEGRATION.md`, `docs/CUSTOMIZATION-REFERENCE-RESEARCH.md`, `docs/FASTFLAG-LIVE-COMPATIBILITY-REPORT.md`
 
 ### Reconcile with Premium extensions (merge carefully)
 
@@ -72,7 +77,7 @@ These files are shared with Premium-only features (Product Lab, Workspaces, Perf
 - `src/engine.rs`, `src/engine/fastflags.rs`, `src/engine/close_tests.rs`, `src/engine/lifecycle_tests.rs` (retain Premium launch/profile hooks alongside `sync_customization_before_launch` and Free's v2.0.4 exit-reconciliation fixes)
 - `desktop/src/main.rs`, `desktop/src/state.rs`, `desktop/src/api.rs`, `desktop/src/app/mod.rs`, `desktop/src/app/actions.rs` (wire Customization state/actions and `RobloxSection::Customization` without removing Premium tabs or modals)
 - `desktop/src/lookup.rs` (keep Premium's additional `Purpose` variants, e.g., Workspace/Performance account pickers, while keeping `EditorGame` and shared dialog behavior aligned)
-- `desktop/src/dialogs/account_editor.rs` (keep Premium's Performance Profile / Workspace selectors alongside the shared Saved Game `LookupField`)
+- `desktop/src/dialogs/account_editor.rs`, `desktop/src/dialogs/game_editor.rs` (keep Premium's Performance Profile / Workspace selectors alongside the shared Saved Game `LookupField`; `"acct-ed-lookup"` removed in Free)
 - `desktop/src/pages/accounts.rs` (keep Premium account columns/badges alongside Free's v2.0.4 lifecycle waiting labels and inline **Edit account**)
 - `desktop/src/pages/resources.rs` (shared header/help/sort polish; reconcile with any Premium telemetry extensions)
 - `desktop/src/pages/settings_roblox.rs` (add **Customization** as a section alongside Premium's **Presets** and **Advanced** FastFlag Preset Library)
@@ -84,7 +89,7 @@ These files are shared with Premium-only features (Product Lab, Workspaces, Perf
 
 - **Lookup subsystem**: `desktop/src/lookup_model.rs` (`LookupModel`, `LookupRow`, `LookupColumn`, `SelectionMode`, `SessionId`, `RequestToken`, `PageView`) and `desktop/src/lookup.rs` (`lookup_field`, `LookupHost`, `open_editor_game`, `refresh_active_session`, `dismiss`, `reset`, `render`).
 - **Contextual help & primitives**: `menu::info_tip`, `primitives::button_surface`, `primitives::icon_button`.
-- **Customization & FastFlag cores**: `src/customization/*` (allowlisted `content/` ownership, zero overlap with `ClientSettings/`) and `src/fastflags/*` (18-flag allowlist, exclusive `ClientSettings\ClientAppSettings.json` ownership). See [docs/CUSTOMIZATION-PREMIUM-INTEGRATION.md](CUSTOMIZATION-PREMIUM-INTEGRATION.md) and [docs/FASTFLAG-PREMIUM-INTEGRATION.md](FASTFLAG-PREMIUM-INTEGRATION.md).
+- **Customization & FastFlag cores**: `src/roblox_install.rs` (shared protocol-aware installation resolver), `src/customization/*` (allowlisted `content/` ownership, zero overlap with `ClientSettings/`), and `src/fastflags/*` (18-flag allowlist with `FlagRuntimeStatus`, exclusive `ClientSettings\ClientAppSettings.json` ownership). See [docs/CUSTOMIZATION-PREMIUM-INTEGRATION.md](CUSTOMIZATION-PREMIUM-INTEGRATION.md), [docs/FASTFLAG-PREMIUM-INTEGRATION.md](FASTFLAG-PREMIUM-INTEGRATION.md), and [docs/FASTFLAG-LIVE-COMPATIBILITY-REPORT.md](FASTFLAG-LIVE-COMPATIBILITY-REPORT.md).
 
 ## 8. API & Database Compatibility
 
@@ -97,8 +102,12 @@ These files are shared with Premium-only features (Product Lab, Workspaces, Perf
 
 ## 10. Regression Tests to Synchronize
 
-- `src/fastflags/tests.rs`: `sync_refuses_a_renderer_conflict_with_an_unowned_file_entry`
-- `src/engine/fastflags.rs`: `fastflag_profile_switch_keeps_the_previous_applied_configuration_restorable`
+- `src/roblox_install.rs`: `parses_official_and_external_bootstrapper_protocol_commands`, `detects_protocol_mismatch_and_prefers_protocol_version_when_installed`
+- `src/fastflags/tests.rs`: `sync_refuses_a_renderer_conflict_with_an_unowned_file_entry`, `reconciled_catalog_and_status_distinguish_written_from_verified_and_surface_errors`
+- `src/customization/sync.rs`: `customization_status_surfaces_protocol_target_mismatch`
+- `src/roblox.rs`: `public_game_details_succeeds_without_cookie_and_handles_missing_icon`, `game_details_falls_back_to_authenticated_endpoint_when_public_unavailable`
+- `desktop/src/components/thumbnail.rs`: `validates_only_https_roblox_thumbnail_hosts`, `clear_failed_allows_explicit_retry`, `live_rbxcdn_thumbnail_downloads_and_decodes` (`--ignored`)
+- `src/engine/fastflags.rs`: `fastflag_profile_switch_keeps_the_previous_applied_configuration_restorable`, `live_roblox_fastflag_deployment_vulkan_and_clean_reset` (`--ignored`)
 - `src/engine.rs`: `fastflags_busy_defers_dispatch_and_releases_the_launch_reservation`, `fastflags_configuration_lock_stays_held_through_dispatch`, `fastflags_same_version_external_edit_is_reported_at_dispatch`
 - `src/customization/tests.rs`, `src/engine/customization.rs`, `src/api/compat_tests.rs`: full PR #84 validation, originals backup, recovery, cross-version restoration, and authenticated API suite
 - `desktop/src/lookup_model.rs`: 17 unit tests covering search, sort, pagination, single/multi selection, disabled rows, duplicate labels, and stale-response rejection
@@ -125,15 +134,15 @@ Executed on Windows (`x86_64-pc-windows-msvc`) against the synchronized PR #84 w
 | Check | Result | Details |
 | --- | --- | --- |
 | `cargo fmt --check` | Pass | Zero formatting diffs |
-| `cargo test --workspace --locked` | Pass | `rolauncher` lib: 387 passed, 0 failed (12 ignored); `windows-device-identity`: 49 passed; `rolauncher-desktop`: 39 passed (incl. 17 `lookup_model` tests) |
+| `cargo test --workspace --locked` | Pass | `rolauncher` lib: 393 passed, 0 failed (13 ignored); `windows-device-identity`: 49 passed; `rolauncher-desktop`: 41 passed, 0 failed (1 ignored) |
 | `cargo clippy --workspace --all-targets --locked` | Pass | 0 errors; 0 warnings in changed/new files (1 pre-existing `needless_range_loop` warning at `src/engine/lifecycle_tests.rs:6886`) |
 | `cargo clippy -p rolauncher-desktop --features ui-smoke --all-targets --locked` | Pass | 0 errors, 0 warnings |
 | `cargo build --workspace --locked` | Pass | Full Windows workspace debug build (`RoLauncher.exe` + `rolauncher-desktop.exe`) |
 | `scripts/build-desktop.ps1 -Smoke -Debug -OutputDirectory target\ui-smoke` | Pass | Built smoke binary and generated locked license inventory (`dependencies.json`) |
-| Full GPUI UI smoke suite (10 steps) | Pass | Exercised all 12 tabs, resize bounds, SSE Resource Monitor, 50-cookie batching, Account/Bulk editors, nested `LookupDialog` (search/sort/pagination/cancel/confirm/manual-detach), `info_tip`, Settings navigation, FastFlags, Customization, themes, token zeroization |
-| `desktop_bootstrap_pipe_connects_to_real_rust_api_and_exits` (`--ignored`) | Pass | Real Rust supervisor + GPUI bootstrap pipe |
-| `desktop_fastflags_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + isolated Roblox install FastFlags flow |
-| `desktop_customization_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + cursor/font/MP3 import, previews, backup/restore, clean original restoration |
+| `desktop_bootstrap_pipe_connects_to_real_rust_api_and_exits` (`--ignored`) | Pass | Real Rust supervisor + GPUI bootstrap pipe (1.08s) |
+| `desktop_fastflags_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + isolated Roblox install FastFlags flow (2.06s) |
+| `desktop_customization_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + cursor/font/MP3 import, previews, backup/restore, clean original restoration (2.34s) |
+| `live_roblox_fastflag_deployment_vulkan_and_clean_reset` (`--ignored`) | Pass | Live `RobloxPlayerBeta.exe` `0.749.0.7491426`: `Engine::save_fastflags` switched to `Vulkan Device` and `Engine::reset_fastflags` restored `D3D11 Adapter` (28.40s) |
 | `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-msvc` | Pass | 395 locked packages verified; zero dependency changes |
 | Premium leakage scan | Pass | Zero references to Premium-only modules/symbols in Free code |
 
@@ -158,7 +167,7 @@ Perform the Premium synchronization entirely through git after PR #84 is merged 
 
 1. Start from a clean worktree on the latest `RoLauncher-Premium` `dev` branch and create a dedicated synchronization branch.
 2. Fetch `https://github.com/oangsa/RoLauncher` (`dev` branch) as a read-only remote or read-only clone and record the merged PR #84 commit SHA.
-3. Transfer the **Direct-transfer candidates** from Section 6 (`src/customization/*`, `src/engine/customization.rs`, `desktop/src/domain/customization.rs`, `desktop/src/platform/audio.rs`, `desktop/src/pages/settings_roblox_customization.rs`, and any newer updates in `src/fastflags/sync.rs` / `desktop/src/lookup_model.rs`).
+3. Transfer the **Direct-transfer candidates** from Section 6 (`src/roblox_install.rs`, `src/customization/*`, `src/engine/customization.rs`, `desktop/src/domain/customization.rs`, `desktop/src/platform/audio.rs`, `desktop/src/pages/settings_roblox_customization.rs`, `desktop/src/components/thumbnail.rs`, and `src/fastflags/*` updates).
 4. Reconcile the **Reconcile with Premium extensions** files from Section 6:
    - Wire `Database.customization`, `/v1/settings/customization*`, and `sync_customization_before_launch` into Premium's supervisor `Engine` while preserving Premium launch profiles, Workspaces, and Performance hooks.
    - Add **Customization** as a section inside Premium's **Settings → Roblox** (`Presets | Advanced | Customization`) while keeping Premium's FastFlag Preset Library and Named Custom Profiles intact.

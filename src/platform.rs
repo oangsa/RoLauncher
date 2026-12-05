@@ -123,7 +123,7 @@ pub fn tracker_from_command_line(cmd: &str) -> Option<String> {
 
 // Preserve argument boundaries, including Windows backslash/quote escaping. Reject
 // malformed quoting rather than extracting authority from a partial argument.
-fn command_arguments(cmd: &str) -> Option<Vec<String>> {
+pub(crate) fn command_arguments(cmd: &str) -> Option<Vec<String>> {
     if cmd.contains('\0') {
         return None;
     }
@@ -767,6 +767,12 @@ mod imp {
             return Err("Some background clients could not be inspected; left open".into());
         }
         Ok(closed)
+    }
+    pub fn player_version_dir(pid: u32) -> Option<String> {
+        let handle = process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        let path = image_path(handle.0)?;
+        let parent = path.parent()?.file_name()?.to_str()?;
+        crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
     }
     pub fn launch(uri: &str) -> Result<(), String> {
         let result = unsafe {
@@ -1448,6 +1454,9 @@ mod imp {
     }
     pub fn close(_: &ProcessIdentity, _: bool) -> Result<(), String> {
         Err("Windows only".into())
+    }
+    pub fn player_version_dir(_: u32) -> Option<String> {
+        None
     }
     pub fn launch(_: &str) -> Result<(), String> {
         Err("Windows only".into())

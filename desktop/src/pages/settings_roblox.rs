@@ -68,11 +68,11 @@ pub fn render(
 
     let (status_label, status_fg, status_bg, status_border) =
         match sync_status.map(|s| s.kind.as_str()) {
-            Some("applied") => (
-                "Applied",
-                theme.success,
-                theme.success_bg,
-                theme.success_border,
+            Some("written_to_disk" | "applied") => (
+                "Written to disk",
+                theme.info,
+                theme.info_bg,
+                theme.info_border,
             ),
             Some("restart_required") => (
                 "Restart Roblox",
@@ -85,6 +85,18 @@ pub fn render(
                 theme.warning,
                 theme.warning_bg,
                 theme.warning_border,
+            ),
+            Some("installation_mismatch") => (
+                "Install mismatch",
+                theme.warning,
+                theme.warning_bg,
+                theme.warning_border,
+            ),
+            Some("sync_failed") => (
+                "Sync failed",
+                theme.danger,
+                theme.danger_bg,
+                theme.danger_border,
             ),
             Some("external_modification" | "malformed_external_json") => (
                 "External change",
@@ -99,7 +111,7 @@ pub fn render(
                 theme.border_strong,
             ),
             Some("sync_disabled") => (
-                "Sync off",
+                "Saved only",
                 theme.text_secondary,
                 theme.bg_surface_elevated,
                 theme.border_strong,
@@ -123,6 +135,9 @@ pub fn render(
 
     let is_external_conflict = sync_status
         .is_some_and(|s| s.kind == "external_modification" || s.kind == "malformed_external_json");
+    let is_sync_failed = sync_status.is_some_and(|s| s.kind == "sync_failed");
+    let is_install_mismatch = sync_status.is_some_and(|s| s.kind == "installation_mismatch");
+    let flag_warning = sync_status.and_then(|s| s.effective_flag_warning.clone());
 
     let save_label = if app.fastflags.draft_sync_enabled {
         "Apply"
@@ -205,8 +220,52 @@ pub fn render(
             div()
                 .text_size(px(density.font_caption))
                 .text_color(theme.text_secondary)
-                .child("Shared across accounts. Restart Roblox after applying."),
+                .child(status_message.clone()),
         );
+
+    if is_sync_failed {
+        let err_text = sync_status
+            .and_then(|s| s.last_sync_error.as_deref())
+            .unwrap_or(&status_message)
+            .to_string();
+        status_card = status_card.child(banner(
+            "ff-sync-failed-banner",
+            BannerTone::Danger,
+            err_text,
+            None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    if is_install_mismatch {
+        let mismatch_text = sync_status
+            .and_then(|s| s.mismatch_reason.as_deref())
+            .unwrap_or(&status_message)
+            .to_string();
+        status_card = status_card.child(banner(
+            "ff-install-mismatch-banner",
+            BannerTone::Warning,
+            mismatch_text,
+            None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    if let Some(warn) = flag_warning {
+        status_card = status_card.child(banner(
+            "ff-compat-warning-banner",
+            BannerTone::Warning,
+            warn,
+            None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
 
     if !advanced && (has_unsupported || has_issues) {
         status_card = status_card.child(banner(
@@ -337,39 +396,20 @@ pub fn render(
         ]
     };
 
-    let tex_options: &[(&str, &str)] = if presets.texture_quality == TextureQualityPreset::Custom {
-        &[
-            ("default", "Default (Automatic)"),
-            ("lowest_0", "Level 0 (Lowest)"),
-            ("low_1", "Level 1 (Low)"),
-            ("medium_2", "Level 2 (Medium)"),
-            ("high_3", "Level 3 (Highest)"),
-            ("custom", "Custom"),
-        ]
-    } else {
-        &[
-            ("default", "Default (Automatic)"),
-            ("lowest_0", "Level 0 (Lowest)"),
-            ("low_1", "Level 1 (Low)"),
-            ("medium_2", "Level 2 (Medium)"),
-            ("high_3", "Level 3 (Highest)"),
-        ]
-    };
-
-    let renderer_options: &[(&str, &str)] = if presets.renderer == RendererPreset::Custom {
+    let renderer_options: &[(&str, &str)] = if presets.renderer == RendererPreset::Custom
+        || presets.renderer == RendererPreset::OpenGL
+    {
         &[
             ("default", "Default (Automatic)"),
             ("direct3_d11", "Direct3D 11"),
             ("vulkan", "Vulkan"),
-            ("open_gl", "OpenGL"),
-            ("custom", "Custom"),
+            ("custom", "Custom / Legacy"),
         ]
     } else {
         &[
             ("default", "Default (Automatic)"),
             ("direct3_d11", "Direct3D 11"),
             ("vulkan", "Vulkan"),
-            ("open_gl", "OpenGL"),
         ]
     };
 
@@ -435,8 +475,31 @@ pub fn render(
         ]
     };
 
-    let graphics_card = card(&theme, &density)
-        .child(section_title("Graphics settings", None, &theme, &density))
+    let mut graphics_card =
+        card(&theme, &density).child(section_title("Graphics settings", None, &theme, &density));
+
+    if presets.texture_quality != TextureQualityPreset::Default {
+        graphics_card = graphics_card.child(banner(
+            "ff-legacy-texture-banner",
+            BannerTone::Warning,
+            "Legacy texture quality override flags are removed in Roblox Player 0.749 and have no effect.",
+            Some((
+                "Clear legacy flags",
+                Box::new(on_action(cx, |this, _w, cx| {
+                    apply_texture_preset(
+                        &mut this.fastflags.draft_flags,
+                        TextureQualityPreset::Default,
+                    );
+                    this.sync_json_editor_from_draft(cx);
+                })),
+            )),
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    let graphics_card = graphics_card
         .child(preset_row(
             "Anti-aliasing (MSAA)",
             "Controls multisample edge smoothing.",
@@ -460,38 +523,17 @@ pub fn render(
             cx,
         ))
         .child(preset_row(
-            "Texture quality",
-            "Sets texture level from 0 to 3. Roblox may ignore it.",
-            settings_dropdown(
-                OpenMenu::RobloxTexture,
-                app.open_menu,
-                tex_options,
-                presets.texture_quality.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_texture_preset(
-                        &mut this.fastflags.draft_flags,
-                        TextureQualityPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ))
-        .child(preset_row(
             "Rendering backend",
             "Selects preferred graphics API at Roblox startup.",
             settings_dropdown(
                 OpenMenu::RobloxRenderer,
                 app.open_menu,
                 renderer_options,
-                presets.renderer.key(),
+                if presets.renderer == RendererPreset::OpenGL {
+                    "custom"
+                } else {
+                    presets.renderer.key()
+                },
                 busy || !loaded,
                 &theme,
                 &density,

@@ -4,7 +4,6 @@ use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::modal::modal_frame;
 use crate::components::primitives::{ButtonVariant, button, checkbox, segmented_control};
 use crate::components::text_input::TextInput;
-use crate::components::thumbnail::render_thumbnail_box;
 use crate::domain::drafts::EditorDraft;
 use crate::domain::models::Target;
 use crate::state::ActiveModal;
@@ -95,12 +94,6 @@ pub fn open_for_account(
     let group_input = app.new_text_input("Optional group name", false, false, false, None, cx);
     group_input.update(cx, |ti, cx| ti.set_text(group_val, cx));
 
-    let lookup_preview = place_val
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .and_then(|pid| app.game_cache.resolved.get(&pid).cloned());
-
     let matched_game = game_profile_id.as_deref().and_then(|gp_id| {
         app.snapshot
             .as_ref()
@@ -138,7 +131,6 @@ pub fn open_for_account(
         choose_game_focus,
         auto_recovery,
         fallback_policy,
-        lookup_preview,
         error: None,
     });
     cx.notify();
@@ -169,7 +161,6 @@ pub fn render(
     let choose_game_focus = ed.choose_game_focus.clone();
     let auto_recovery = ed.auto_recovery;
     let fallback_policy = ed.fallback_policy.clone();
-    let preview = ed.lookup_preview.clone();
     let alias_el = ed.alias_input.clone();
     let place_el = ed.place_input.clone();
     let job_el = ed.job_input.clone();
@@ -250,71 +241,6 @@ pub fn render(
         )),
     );
 
-    let preview_row = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .p(px(8.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_surface_elevated)
-        .child(render_thumbnail_box(
-            &app.thumbnails,
-            preview.as_ref().and_then(|p| p.thumbnail_url.as_deref()),
-            44.0,
-            &theme,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(density.font_body))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_primary)
-                        .child(
-                            preview.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| {
-                                "Enter Place ID to preview game metadata".into()
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .text_color(theme.text_muted)
-                        .child("Click Look up after changing Place ID to verify name and icon."),
-                ),
-        )
-        .child(button(
-            "acct-ed-lookup",
-            "Look up",
-            ButtonVariant::Secondary,
-            busy,
-            true,
-            &theme,
-            &density,
-            on_action(cx, |this, _w, cx| {
-                let place_txt = if let ActiveModal::AccountEditor(ed) = &this.modal {
-                    ed.place_input.read(cx).text().trim().to_string()
-                } else {
-                    return;
-                };
-                if let Ok(pid) = place_txt.parse::<u64>()
-                    && pid > 0
-                {
-                    this.fetch_game_preview_for_modal(pid, cx);
-                } else if let ActiveModal::AccountEditor(ed) = &mut this.modal {
-                    ed.error = Some("Enter a positive Place ID before looking up.".into());
-                    cx.notify();
-                }
-            }),
-        ));
-
     let body = div()
         .flex()
         .flex_col()
@@ -342,7 +268,6 @@ pub fn render(
                 .child(field_label("Saved game", &theme, &density))
                 .child(saved_game_card),
         )
-        .child(preview_row)
         .child(field_block("Place ID", place_el, &theme, &density))
         .child(field_block("Server Job ID", job_el, &theme, &density))
         .child(field_block(

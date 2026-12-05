@@ -57,6 +57,12 @@ pub fn render(
                 theme.warning_bg,
                 theme.warning_border,
             ),
+            Some("installation_mismatch") => (
+                "Install mismatch",
+                theme.warning,
+                theme.warning_bg,
+                theme.warning_border,
+            ),
             Some("external_modification" | "interrupted_operation") => (
                 "Needs attention",
                 theme.danger,
@@ -96,6 +102,7 @@ pub fn render(
     let is_external_conflict = sync_status.is_some_and(|s| s.kind == "external_modification");
     let is_interrupted = sync_status.is_some_and(|s| s.kind == "interrupted_operation");
     let is_cleanup_pending = sync_status.is_some_and(|s| s.kind == "cleanup_pending");
+    let is_install_mismatch = sync_status.is_some_and(|s| s.kind == "installation_mismatch");
 
     let save_label = if app.customization.draft_sync_enabled {
         "Apply"
@@ -216,6 +223,18 @@ pub fn render(
     if is_cleanup_pending {
         status_card = status_card.child(banner(
             "cust-cleanup-pending-banner",
+            BannerTone::Warning,
+            status_message.clone(),
+            None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    if is_install_mismatch {
+        status_card = status_card.child(banner(
+            "cust-install-mismatch-banner",
             BannerTone::Warning,
             status_message.clone(),
             None,

@@ -585,12 +585,6 @@ fn apply_selection(
                     cx,
                 );
             });
-            if let Some(preview) = cached_preview.clone() {
-                editor.lookup_preview = Some(preview);
-            } else {
-                editor.lookup_preview = None;
-                app.fetch_game_preview_for_modal(pid, cx);
-            }
             Ok(())
         }
     }

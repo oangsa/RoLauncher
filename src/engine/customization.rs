@@ -1528,4 +1528,55 @@ mod tests {
         std::fs::remove_dir_all(versions_dir).unwrap();
         std::fs::remove_dir_all(import_dir).unwrap();
     }
+
+    #[test]
+    fn customization_status_surfaces_protocol_target_mismatch() {
+        let root = std::env::temp_dir().join(format!("cust-mismatch-{}", uuid::Uuid::new_v4()));
+        let ver_a = root.join("version-a");
+        std::fs::create_dir_all(&ver_a).unwrap();
+        std::fs::write(ver_a.join("RobloxPlayerBeta.exe"), b"player").unwrap();
+
+        let proto = crate::roblox_install::ProtocolHandlerInfo {
+            kind: crate::roblox_install::ProtocolHandlerKind::ExternalBootstrapper,
+            exe_path: Some(r"C:\Tools\Froststrap.exe".into()),
+            target_version: None,
+            versions_root: None,
+        };
+        let install = crate::roblox_install::discover_installations_with_protocol(
+            &root,
+            Some("version-a"),
+            Some(&proto),
+        );
+        let mut saved = SavedCustomization {
+            sync_enabled: true,
+            ..Default::default()
+        };
+        saved.slots.insert(
+            "cursor_arrow".into(),
+            ManagedAssetRecord {
+                slot_id: "cursor_arrow".into(),
+                display_name: "Custom".into(),
+                storage_file: "cursor_arrow.png".into(),
+                sha256: "a".repeat(64),
+                extension: "png".into(),
+                size_bytes: 100,
+                imported_at: chrono::Utc::now(),
+                preview: crate::customization::AssetPreviewMeta::Image {
+                    width: 64,
+                    height: 64,
+                    source_format: "png".into(),
+                },
+                warnings: Vec::new(),
+            },
+        );
+        let pending = PendingSyncMarker::new(&root);
+        let status = inspect_customization_status(&root, &install, &saved, &pending, 0);
+        assert_eq!(
+            status.kind,
+            crate::customization::CustomizationSyncStatusKind::InstallationMismatch
+        );
+        assert!(status.message.contains("Froststrap.exe"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
