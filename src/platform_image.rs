@@ -40,10 +40,8 @@ fn valid_player_image(handle: HANDLE) -> bool {
     {
         return true;
     }
-    if let Some(managed) = super::registered_managed_versions_root() {
-        return image_under_root(&path, &managed);
-    }
-    false
+    super::registered_managed_versions_root().is_some_and(|root| image_under_root(&path, &root))
+        || super::registered_external_player_matches(&path)
 }
 fn valid_bootstrapper_image(handle: HANDLE) -> bool {
     let Some(path) = image_path(handle) else {

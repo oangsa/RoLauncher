@@ -1456,7 +1456,17 @@ impl Engine {
         }
         let path = install.active_executable_path;
         let same_client = path == prior.external_player_path;
+        #[cfg(not(test))]
+        let registered_path = path.as_deref().map(PathBuf::from);
         self.transaction(|state| {
+            if !same_client && prior.external_player_path.is_some()
+                && (state.database.accounts.iter().any(|saved| {
+                    let account = &saved.account;
+                    account.desired_running || account.process.is_some() || account.tracker.is_some()
+                }) || !state.database.retired_launches.is_empty())
+            {
+                return Err("Stop Roblox accounts and wait for pending launches before changing the external executable.".into());
+            }
             let cfg = &mut state.database.bootstrapper;
             cfg.install_mode = InstallMode::External;
             cfg.external_player_path = path;
@@ -1465,6 +1475,8 @@ impl Engine {
                 .unwrap_or(same_client && prior.apply_external_configuration);
             Ok(())
         })?;
+        #[cfg(not(test))]
+        crate::platform::register_verified_external_player(registered_path);
         self.bump_launch_target_generation();
         drop(_dispatch);
         drop(_fastflags);
@@ -2383,7 +2395,7 @@ pub(super) mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn selected_external_player_uses_configuration_only_after_opt_in() {
-        let (mut engine, path) = super::super::tests::fixture(0);
+        let (mut engine, path) = super::super::tests::fixture(1);
         let root = path.join("external-versions");
         let guid = "version-external";
         let directory = root.join(guid);
@@ -2468,6 +2480,30 @@ pub(super) mod tests {
         assert_eq!(settings["ExternalFlag"], true);
         assert_eq!(settings["DFIntTaskSchedulerTargetFps"], "120");
         assert!(!root.join("version-other/ClientSettings").exists());
+
+        engine
+            .transaction(|state| {
+                state.database.accounts[0].account.desired_running = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            engine
+                .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                    external_player_path: Some(
+                        root.join("version-other/RobloxPlayerBeta.exe")
+                            .to_string_lossy()
+                            .into_owned()
+                    ),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert!(
+            engine
+                .revalidate_prepared_launch_target(&lease.target)
+                .is_ok()
+        );
 
         std::fs::remove_file(exe).unwrap();
         assert!(engine.prepare_launch_target(false).await.is_err());

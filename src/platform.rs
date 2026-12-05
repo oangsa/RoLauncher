@@ -96,6 +96,8 @@ pub fn launch_managed_player(exe_path: &std::path::Path, uri: &str) -> Result<()
 
 static MANAGED_VERSIONS_ROOT: std::sync::RwLock<Option<std::path::PathBuf>> =
     std::sync::RwLock::new(None);
+static VERIFIED_EXTERNAL_PLAYER: std::sync::RwLock<Option<std::path::PathBuf>> =
+    std::sync::RwLock::new(None);
 
 /// Registers the RoLauncher-managed Roblox `Versions` directory for read-only process verification.
 pub fn register_managed_versions_root(root: Option<std::path::PathBuf>) {
@@ -106,6 +108,29 @@ pub fn register_managed_versions_root(root: Option<std::path::PathBuf>) {
 
 pub(crate) fn registered_managed_versions_root() -> Option<std::path::PathBuf> {
     MANAGED_VERSIONS_ROOT.read().ok().and_then(|g| g.clone())
+}
+
+#[cfg(not(test))]
+pub(crate) fn register_verified_external_player(executable: Option<std::path::PathBuf>) {
+    if let Ok(mut guard) = VERIFIED_EXTERNAL_PLAYER.write() {
+        *guard = executable.and_then(|path| path.canonicalize().ok());
+    }
+}
+
+#[cfg(windows)]
+fn registered_external_player_matches(path: &std::path::Path) -> bool {
+    VERIFIED_EXTERNAL_PLAYER
+        .read()
+        .ok()
+        .is_some_and(|selected| {
+            selected.as_ref().is_some_and(|selected| {
+                path.canonicalize().is_ok_and(|actual| {
+                    actual
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&selected.to_string_lossy())
+                })
+            })
+        })
 }
 
 pub fn tracker_from_command_line(cmd: &str) -> Option<String> {

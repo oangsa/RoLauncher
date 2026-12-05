@@ -910,6 +910,30 @@ impl Engine {
         let initial_launch_allowed = launch_allowed.load(Ordering::Acquire);
         let managed_versions_dir = store.directory.join("roblox").join("Versions");
         platform::register_managed_versions_root(Some(managed_versions_dir));
+        #[cfg(not(test))]
+        {
+            let (_, external) = crate::roblox_install::discover_external_player(
+                database
+                    .bootstrapper
+                    .external_player_path
+                    .as_deref()
+                    .map(std::path::Path::new),
+            );
+            let verified_path = external
+                .active_version_dir
+                .as_deref()
+                .filter(|directory| {
+                    crate::bootstrapper::integrity::verify_installation_files(
+                        directory,
+                        crate::bootstrapper::AuthenticodePolicy::NativeWindows,
+                    )
+                    .healthy
+                })
+                .and(external.active_executable_path.as_deref());
+            platform::register_verified_external_player(
+                verified_path.map(std::path::PathBuf::from),
+            );
+        }
         if let Err(err) =
             crate::bootstrapper::recovery::recover_interrupted_installs(&store.directory)
         {

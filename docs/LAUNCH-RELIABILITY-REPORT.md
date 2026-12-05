@@ -470,3 +470,11 @@ Official Auto Rejoin scheduled one recovery after confirmed exit and connected o
 | C16 Resident external process | The pre-existing Froststrap PID and creation time remained the same across the Official matrix and recovery. The registration fingerprint also matched. |
 
 The configuration regression fixtures cover scoped deployment and restoration, external changes, and same-GUID mode switches. Native compatibility trials left the owner's external configuration untouched. The Managed TaskScheduler recurrence keeps the development merge and production release gates closed.
+
+### External client picker and ownership
+
+Settings → Roblox → Client now offers Official, Managed, and a user-selected signed external Player. The independent configuration checkbox defaults off. Opting in applies enabled RoLauncher FastFlags and cosmetics to that installation with the existing backup and conflict safeguards. Update the external client through its launcher before selecting a new deployment.
+
+The first picker build `2.1.0-dev.0ae8b29e0219` started the correct Froststrap Player directly. Its logs showed the expected account and place, flag loading, and renderer initialization. Supervisor ownership timed out and the test Player required separate verified cleanup. The historical TaskScheduler marker was absent in that trial.
+
+The old image gate recognized only the Official and Managed directories, which also explains why stable could delegate a working launch and still fail to own the Froststrap Player. The correction matches the exact verified external executable, retains the existing account tracker and process creation checks, and prevents retargeting during pending owned launches. [Windows image verification](../src/platform_image.rs#L34)
