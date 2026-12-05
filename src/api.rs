@@ -161,6 +161,10 @@ pub fn router(engine: Engine) -> Router {
             "/v1/settings/bootstrapper/progress",
             get(bootstrapper_progress),
         )
+        .route(
+            "/v1/bootstrapper/protocol-launch",
+            post(bootstrapper_protocol_launch),
+        )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(engine.clone(), authenticate))
         .with_state(engine)
@@ -1475,6 +1479,23 @@ async fn bootstrapper_cache_clear(
     Ok(Json(serde_json::to_value(view).map_err(|_| {
         error("Unable to encode bootstrapper state".into())
     })?))
+}
+
+#[derive(Deserialize)]
+struct ProtocolLaunchRequest {
+    uri: String,
+}
+
+async fn bootstrapper_protocol_launch(
+    State(engine): State<Engine>,
+    Json(mut req): Json<ProtocolLaunchRequest>,
+) -> Result<StatusCode, ApiError> {
+    let uri = zeroize::Zeroizing::new(std::mem::take(&mut req.uri));
+    engine
+        .prepare_and_launch_protocol_uri(&uri)
+        .await
+        .map(|_| StatusCode::NO_CONTENT)
+        .map_err(error)
 }
 
 async fn bootstrapper_progress(

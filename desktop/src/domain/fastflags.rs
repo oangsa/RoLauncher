@@ -584,6 +584,10 @@ pub struct RobloxInstallationView {
     pub mismatch_reason: Option<String>,
     #[serde(default)]
     pub active_executable_path: Option<String>,
+    #[serde(default)]
+    pub install_root_kind: String,
+    #[serde(default)]
+    pub active_installation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

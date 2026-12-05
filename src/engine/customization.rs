@@ -8,8 +8,9 @@ use crate::customization::{
     OriginalsStore, PendingRecoveryOutcome, PendingSyncMarker, SavedCustomization, SlotCatalogView,
     catalog_views, discover_installed_font_families, execute_sync_plan_durable, export_overlay_zip,
     export_rolauncher_package, import_rolauncher_package, inspect_customization_status,
-    is_valid_family_stem, is_version_state_stale, prepare_sync_plan, read_default_cursor_preview,
-    recover_pending_sync, validate_asset_file,
+    is_installation_state_stale, is_valid_family_stem, prepare_sync_plan,
+    read_default_cursor_preview, recover_pending_sync, resolve_applied_version_entry,
+    validate_asset_file,
 };
 use crate::fastflags::RobloxInstallationReport;
 use serde::{Deserialize, Serialize};
@@ -570,67 +571,67 @@ impl Engine {
         })
     }
 
-    /// Best-effort pre-launch sync when Roblox updated to a new `version-*` directory or when
-    /// a previously customized version reactivates after Reset/Disable Sync.
-    /// Never blocks or fails account launches if sync is disabled, clean, or encounters an error.
+    /// Synchronizes customization for the currently active installation when running unit tests.
+    #[cfg(test)]
     pub(crate) fn sync_customization_before_launch(&self) {
         let Ok(_guard) = self.0.customization_sync_lock.try_lock() else {
             return;
         };
-        if let Err(err) = self.recover_pending_customization() {
+        let (root_opt, install) = self.discover_fastflag_installations();
+        if let Err(err) = self.sync_customization_for_target_locked(root_opt.as_deref(), &install) {
             self.0.journal.record(
                 "customization_launch_sync_skipped",
                 serde_json::json!({ "reason": err }),
             );
-            return;
         }
+    }
+
+    /// Synchronizes Client Customization strictly against the caller-supplied physical installation target.
+    pub(crate) fn sync_customization_for_target_locked(
+        &self,
+        root_opt: Option<&Path>,
+        install: &RobloxInstallationReport,
+    ) -> Result<(), String> {
+        self.recover_pending_customization()?;
         let current = self.0.state.lock().unwrap().database.customization.clone();
-        let (Some(root), install) = self.discover_fastflag_installations() else {
-            return;
+        let Some(root) = root_opt else {
+            return Ok(());
         };
+        if install.target_mismatch {
+            return Err(install
+                .mismatch_reason
+                .clone()
+                .unwrap_or_else(|| "Roblox installation target mismatch.".to_string()));
+        }
         let cleanup_needed = (!current.sync_enabled || current.slots.is_empty())
-            && current
-                .applied_versions
-                .keys()
-                .any(|ver| install.installed_versions.contains(ver));
+            && !current.applied_versions.is_empty();
         let apply_needed = current.sync_enabled
             && !current.slots.is_empty()
-            && install.active_version.as_deref().is_some_and(|active_ver| {
-                current
-                    .applied_versions
-                    .get(active_ver)
-                    .is_none_or(|state| is_version_state_stale(state, &current))
-            });
+            && install.active_version.is_some()
+            && resolve_applied_version_entry(root, install, &current)
+                .is_none_or(|(_, state)| is_installation_state_stale(state, &current, install));
         if !cleanup_needed && !apply_needed {
-            return;
+            return Ok(());
         }
 
-        match self.execute_and_commit_customization_sync(
+        let next_saved = self.execute_and_commit_customization_sync(
             "launch_sync",
-            Some(&root),
-            &install,
+            Some(root),
+            install,
             &current,
             current.clone(),
             CustomizationConflictPolicy::RequireClean,
             None,
             None,
-        ) {
-            Ok(next_saved) => {
-                self.0.journal.record(
-                    "customization_launch_synced",
-                    serde_json::json!({
-                        "slot_count": next_saved.slots.len(),
-                        "applied_versions": next_saved.applied_versions.len(),
-                    }),
-                );
-            }
-            Err(err) => {
-                self.0.journal.record(
-                    "customization_launch_sync_skipped",
-                    serde_json::json!({ "reason": err }),
-                );
-            }
-        }
+        )?;
+        self.0.journal.record(
+            "customization_launch_synced",
+            serde_json::json!({
+                "slot_count": next_saved.slots.len(),
+                "applied_versions": next_saved.applied_versions.len(),
+            }),
+        );
+        Ok(())
     }
 }
 
@@ -1255,8 +1256,17 @@ mod tests {
 
         // Delete the original backup file; subsequent save, disable, and reset must fail
         // and must never replace the missing backup with custom_bytes_1.
-        let orig_backup = data_dir
-            .join("customization/originals/version-a/files/content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
+        let install_id = crate::roblox_install::installation_key(
+            crate::roblox_install::InstallRootKind::Official,
+            &versions_dir,
+            "version-a",
+        );
+        let orig_backup = OriginalsStore::new(&data_dir)
+            .backup_file_path(
+                &install_id,
+                "content/textures/Cursors/KeyboardMouse/ArrowCursor.png",
+            )
+            .unwrap();
         std::fs::remove_file(&orig_backup).unwrap();
 
         assert!(

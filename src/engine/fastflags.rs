@@ -3,12 +3,13 @@
 use super::Engine;
 use crate::fastflags::{
     CatalogEntryView, ClientSettingsRollback, ConflictPolicy, FastFlagBackupStore,
-    FastFlagBackupSummary, FastFlagSyncStatus, GraphicsPresets, ImportInspection,
+    FastFlagBackupSummary, FastFlagSyncStatus, GraphicsPresets, ImportInspection, InstallRootKind,
     ProtocolHandlerKind, RobloxInstallationReport, SavedFastFlags, SelectionReason,
-    ValidationIssue, catalog_views, discover_installations_with_protocol, format_flags_json,
-    inspect_import_json, inspect_sync_status_with_runtime, read_active_client_settings_raw,
-    read_protocol_handler_info, read_registry_player_version, restore_raw_disk_snapshot,
-    synchronize_client_settings, validate_flags_strict,
+    ValidationIssue, catalog_views, cleanup_other_applied_fastflag_installations,
+    discover_installations_with_protocol, format_flags_json, inspect_import_json,
+    inspect_sync_status_with_runtime, read_active_client_settings_raw, read_protocol_handler_info,
+    read_registry_player_version, restore_raw_disk_snapshot, synchronize_client_settings,
+    validate_flags_strict,
 };
 use crate::platform;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -35,6 +36,10 @@ pub struct RobloxInstallationView {
     pub mismatch_reason: Option<String>,
     #[serde(default)]
     pub active_executable_path: Option<String>,
+    #[serde(default)]
+    pub install_root_kind: InstallRootKind,
+    #[serde(default)]
+    pub active_installation_id: Option<String>,
 }
 
 impl From<&RobloxInstallationReport> for RobloxInstallationView {
@@ -51,6 +56,8 @@ impl From<&RobloxInstallationReport> for RobloxInstallationView {
             target_mismatch: report.target_mismatch,
             mismatch_reason: report.mismatch_reason.clone(),
             active_executable_path: report.active_executable_path.clone(),
+            install_root_kind: report.install_root_kind,
+            active_installation_id: report.active_installation_id.clone(),
         }
     }
 }
@@ -134,7 +141,7 @@ impl Engine {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn fastflag_backup_store(&self) -> FastFlagBackupStore {
+    pub(super) fn fastflag_backup_store(&self) -> FastFlagBackupStore {
         let store = FastFlagBackupStore::new(&self.0.store.directory);
         #[cfg(test)]
         let store = store.with_fail_next_create(self.0.fail_next_fastflag_backup.clone());
@@ -178,30 +185,13 @@ impl Engine {
         (root, read_registry_player_version())
     }
 
-    pub(super) fn discover_fastflag_installations(
+    pub(super) fn discover_official_installations(
         &self,
     ) -> (Option<PathBuf>, RobloxInstallationReport) {
         #[cfg(test)]
         if let Some((root, hint)) = self.0.fastflag_test_override.lock().unwrap().clone() {
             let report = crate::fastflags::discover_installations_in(&root, hint.as_deref());
             return (Some(root), report);
-        }
-        let install_mode = self
-            .0
-            .state
-            .lock()
-            .unwrap()
-            .database
-            .bootstrapper
-            .install_mode;
-        if install_mode == crate::bootstrapper::InstallMode::Managed {
-            let layout = crate::bootstrapper::ManagedLayout::from_data_dir(&self.0.store.directory);
-            let active_guid = layout.load_state().ok().and_then(|s| s.active_version_guid);
-            let report = crate::roblox_install::discover_managed_installation(
-                &layout.versions_dir,
-                active_guid.as_deref(),
-            );
-            return (Some(layout.versions_dir), report);
         }
         let protocol = read_protocol_handler_info();
         let (root_opt, hint) = self.fastflag_versions_root_and_hint();
@@ -231,9 +221,37 @@ impl Engine {
                     target_mismatch: false,
                     mismatch_reason: None,
                     active_executable_path: None,
+                    install_root_kind: InstallRootKind::Official,
+                    versions_root_path: None,
+                    active_installation_id: None,
+                    active_instance_id: None,
                 },
             ),
         }
+    }
+
+    pub(super) fn discover_fastflag_installations(
+        &self,
+    ) -> (Option<PathBuf>, RobloxInstallationReport) {
+        let install_mode = self
+            .0
+            .state
+            .lock()
+            .unwrap()
+            .database
+            .bootstrapper
+            .install_mode;
+        if install_mode == crate::bootstrapper::InstallMode::Managed {
+            let layout = crate::bootstrapper::ManagedLayout::from_data_dir(&self.0.store.directory);
+            let st = layout.load_state().ok();
+            let report = crate::roblox_install::discover_managed_installation_with_instance(
+                &layout.versions_dir,
+                st.as_ref().and_then(|s| s.active_version_guid.as_deref()),
+                st.as_ref().and_then(|s| s.active_instance_id.as_deref()),
+            );
+            return (Some(layout.versions_dir), report);
+        }
+        self.discover_official_installations()
     }
 
     pub(super) fn running_roblox_count(&self) -> usize {
@@ -354,31 +372,44 @@ impl Engine {
             (current.clone(), next)
         };
 
-        let rollback = root_opt
-            .as_deref()
-            .map(|root| ClientSettingsRollback::capture(root, &install))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .flatten();
+        let rollback = if !next_saved.sync_enabled || next_saved.flags.is_empty() {
+            ClientSettingsRollback::capture_all(root_opt.as_deref(), &install, &current_saved)
+                .map_err(|e| e.to_string())?
+        } else {
+            root_opt
+                .as_deref()
+                .map(|root| ClientSettingsRollback::capture(root, &install))
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .flatten()
+        };
 
         let previous_bytes = rollback
             .as_ref()
             .and_then(ClientSettingsRollback::previous_bytes);
+        let prev_applied_active = root_opt
+            .as_deref()
+            .and_then(|root| current_saved.applied_state_for(root, &install));
         let core_will_back_up = next_saved.sync_enabled
             && previous_bytes.is_some_and(|bytes| {
-                current_saved.last_applied_version != install.active_version
-                    || current_saved.last_applied_sha256.as_deref()
+                prev_applied_active.as_ref().is_none_or(|(_, entry)| {
+                    entry.last_applied_sha256.as_deref()
                         != Some(&crate::fastflags::sha256_hex(bytes))
+                })
             });
         if !core_will_back_up
             && (current_saved.flags != next_saved.flags
                 || current_saved.sync_enabled != next_saved.sync_enabled)
         {
             let touches_disk = current_saved.sync_enabled || next_saved.sync_enabled;
-            backups.create(
+            backups.create_for_install(
                 "pre_save",
                 &current_saved,
                 install.active_version.as_deref().filter(|_| touches_disk),
+                install
+                    .active_installation_id
+                    .as_deref()
+                    .filter(|_| touches_disk),
                 previous_bytes.filter(|_| touches_disk),
             )?;
         }
@@ -402,6 +433,20 @@ impl Engine {
                 .to_string();
             let mut rt = self.0.fastflag_runtime.lock().unwrap();
             rt.last_sync_error = Some(msg.clone());
+            return Err(msg);
+        }
+
+        if (!next_saved.sync_enabled || next_saved.flags.is_empty())
+            && let Err(err) = cleanup_other_applied_fastflag_installations(
+                install.active_installation_id.as_deref(),
+                &mut next_saved,
+            )
+        {
+            if let Some(rb) = rollback.as_ref() {
+                let _ = rb.restore();
+            }
+            let msg = err.to_string();
+            self.0.fastflag_runtime.lock().unwrap().last_sync_error = Some(msg.clone());
             return Err(msg);
         }
 
@@ -442,19 +487,19 @@ impl Engine {
         let backups = self.fastflag_backup_store();
 
         let current = self.0.state.lock().unwrap().database.fastflags.clone();
-        let rollback = root_opt
-            .as_deref()
-            .map(|root| ClientSettingsRollback::capture(root, &install))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .flatten();
+        let rollback = ClientSettingsRollback::capture_all(root_opt.as_deref(), &install, &current)
+            .map_err(|e| e.to_string())?;
 
-        if !current.flags.is_empty() || !current.managed_keys_on_disk.is_empty() {
+        if !current.flags.is_empty()
+            || !current.managed_keys_on_disk.is_empty()
+            || !current.applied_installations.is_empty()
+        {
             backups
-                .create(
+                .create_for_install(
                     "pre_reset",
                     &current,
                     install.active_version.as_deref(),
+                    install.active_installation_id.as_deref(),
                     rollback.as_ref().and_then(|r| r.previous_bytes()),
                 )
                 .map_err(|err| format!("Unable to create pre-reset FastFlag backup: {err}"))?;
@@ -464,8 +509,8 @@ impl Engine {
         next_saved.flags.clear();
         next_saved.revision = next_saved.revision.saturating_add(1);
 
-        if let Some(root) = root_opt.as_ref() {
-            synchronize_client_settings(
+        if let Some(root) = root_opt.as_ref()
+            && let Err(err) = synchronize_client_settings(
                 root,
                 &install,
                 &backups,
@@ -473,7 +518,20 @@ impl Engine {
                 &mut next_saved,
                 ConflictPolicy::BackupAndMerge,
             )
-            .map_err(|e| e.to_string())?;
+        {
+            if let Some(rb) = rollback.as_ref() {
+                let _ = rb.restore();
+            }
+            return Err(err.to_string());
+        }
+        if let Err(err) = cleanup_other_applied_fastflag_installations(
+            install.active_installation_id.as_deref(),
+            &mut next_saved,
+        ) {
+            if let Some(rb) = rollback.as_ref() {
+                let _ = rb.restore();
+            }
+            return Err(err.to_string());
         }
 
         self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
@@ -521,10 +579,11 @@ impl Engine {
                 .ok()
                 .flatten()
         });
-        backups.create(
+        backups.create_for_install(
             "manual",
             &saved,
             install.active_version.as_deref(),
+            install.active_installation_id.as_deref(),
             disk_raw.as_deref(),
         )?;
         Ok(self.build_fastflags_view(&saved, root_opt.as_ref(), &install))
@@ -555,18 +614,15 @@ impl Engine {
             .transpose()?;
 
         let current = self.0.state.lock().unwrap().database.fastflags.clone();
-        let rollback = root_opt
-            .as_deref()
-            .map(|root| ClientSettingsRollback::capture(root, &install))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .flatten();
+        let rollback = ClientSettingsRollback::capture_all(root_opt.as_deref(), &install, &current)
+            .map_err(|e| e.to_string())?;
 
         backups
-            .create(
+            .create_for_install(
                 "pre_restore",
                 &current,
                 install.active_version.as_deref(),
+                install.active_installation_id.as_deref(),
                 rollback.as_ref().and_then(|r| r.previous_bytes()),
             )
             .map_err(|err| format!("Unable to create pre-restore FastFlag backup: {err}"))?;
@@ -576,36 +632,61 @@ impl Engine {
         next_saved.sync_enabled = record.sync_enabled;
         next_saved.revision = next_saved.revision.saturating_add(1);
 
+        let raw_snapshot_matches_target = match &record.disk_installation_id {
+            Some(rec_id) => install.active_installation_id.as_deref() == Some(rec_id.as_str()),
+            None => {
+                install.install_root_kind == InstallRootKind::Official
+                    && record.disk_version == install.active_version
+            }
+        };
+
         if let Some(root) = root_opt.as_ref() {
-            if !next_saved.sync_enabled
-                && raw_bytes.is_some()
-                && record.disk_version == install.active_version
-            {
+            let active_applied = current.applied_state_for(root, &install);
+            if !next_saved.sync_enabled && raw_bytes.is_some() && raw_snapshot_matches_target {
                 restore_raw_disk_snapshot(root, &install, raw_bytes.as_deref().unwrap())
                     .map_err(|e| e.to_string())?;
+                if let Some((id, _)) = active_applied {
+                    next_saved.applied_installations.remove(&id);
+                }
                 next_saved.last_applied_sha256 = None;
                 next_saved.last_applied_version = None;
+                next_saved.last_applied_installation_id = None;
                 next_saved.managed_keys_on_disk.clear();
                 next_saved.last_applied_at = None;
             } else if next_saved.sync_enabled
-                || (current.last_applied_version == install.active_version
-                    && !current.managed_keys_on_disk.is_empty())
+                || active_applied.is_some_and(|(_, e)| !e.managed_keys_on_disk.is_empty())
             {
-                synchronize_client_settings(
+                if let Err(err) = synchronize_client_settings(
                     root,
                     &install,
                     &backups,
                     &current,
                     &mut next_saved,
                     ConflictPolicy::BackupAndMerge,
-                )
-                .map_err(|e| e.to_string())?;
+                ) {
+                    if let Some(rb) = rollback.as_ref() {
+                        let _ = rb.restore();
+                    }
+                    return Err(err.to_string());
+                }
             } else if !next_saved.sync_enabled {
                 next_saved.last_applied_sha256 = None;
                 next_saved.last_applied_version = None;
+                next_saved.last_applied_installation_id = None;
                 next_saved.managed_keys_on_disk.clear();
                 next_saved.last_applied_at = None;
             }
+        }
+        if (!next_saved.sync_enabled || next_saved.flags.is_empty())
+            && let Err(err) = cleanup_other_applied_fastflag_installations(
+                install.active_installation_id.as_deref(),
+                &mut next_saved,
+            )
+        {
+            if let Some(rb) = rollback.as_ref() {
+                let _ = rb.restore();
+            }
+            return Err(err.to_string());
         }
 
         self.commit_fastflags_or_rollback(rollback.as_ref(), |s| {
@@ -624,37 +705,86 @@ impl Engine {
     }
 
     pub(super) fn verify_launched_player_version(&self, pid: u32) {
-        let Some(observed_ver) = platform::player_version_dir(pid) else {
+        let Some(observed_exe) = platform::player_executable_path(pid) else {
             return;
         };
+        let Some(ver_dir) = observed_exe.parent() else {
+            return;
+        };
+        let Some(observed_ver) = ver_dir.file_name().and_then(|n| n.to_str()) else {
+            return;
+        };
+        if !crate::roblox_install::valid_version_dir_name(observed_ver) {
+            return;
+        }
+        let Some(versions_root) = ver_dir.parent() else {
+            return;
+        };
+        let observed_root_norm = crate::roblox_install::canonical_root_path_string(versions_root);
+        let managed_root = platform::registered_managed_versions_root()
+            .map(|p| crate::roblox_install::canonical_root_path_string(&p));
+        let observed_kind = if managed_root.as_deref() == Some(observed_root_norm.as_str()) {
+            InstallRootKind::Managed
+        } else {
+            InstallRootKind::Official
+        };
+        let observed_install_id =
+            crate::roblox_install::installation_key(observed_kind, versions_root, observed_ver);
+
         let saved = self.0.state.lock().unwrap().database.fastflags.clone();
-        let mismatch = if saved.sync_enabled
-            && !saved.flags.is_empty()
-            && saved.last_applied_version.as_deref() != Some(observed_ver.as_str())
-        {
-            let msg = format!(
-                "Launched Roblox Player ({observed_ver}) differs from synced FastFlags target ({}).",
-                saved.last_applied_version.as_deref().unwrap_or("none")
-            );
-            self.0.journal.record(
-                "fastflags_launch_version_mismatch",
-                serde_json::json!({
-                    "observed_version": observed_ver,
-                    "synced_version": saved.last_applied_version,
-                }),
-            );
-            Some(msg)
+        let mismatch = if saved.sync_enabled && !saved.flags.is_empty() {
+            let matches_target =
+                if let Some(last_id) = saved.last_applied_installation_id.as_deref() {
+                    last_id == observed_install_id
+                } else {
+                    observed_kind == InstallRootKind::Official
+                        && saved.last_applied_version.as_deref() == Some(observed_ver)
+                };
+            if !matches_target {
+                let msg = format!(
+                    "Launched Roblox Player ({}: {observed_ver}) differs from synced FastFlags target ({}).",
+                    observed_kind.as_str(),
+                    saved
+                        .last_applied_installation_id
+                        .as_deref()
+                        .or(saved.last_applied_version.as_deref())
+                        .unwrap_or("none")
+                );
+                self.0.journal.record(
+                    "fastflags_launch_version_mismatch",
+                    serde_json::json!({
+                        "observed_version": observed_ver,
+                        "observed_installation_id": observed_install_id,
+                        "synced_version": saved.last_applied_version,
+                        "synced_installation_id": saved.last_applied_installation_id,
+                    }),
+                );
+                Some(msg)
+            } else {
+                None
+            }
         } else {
             None
         };
         let mut rt = self.0.fastflag_runtime.lock().unwrap();
-        rt.last_observed_launch_version = Some(observed_ver);
+        rt.last_observed_launch_version = Some(observed_ver.to_string());
         rt.launch_version_mismatch = mismatch;
     }
 
     /// Check the existing settings or sync a new Roblox installation.
     /// The caller keeps the lock through protocol dispatch.
+    #[cfg(test)]
     pub(super) fn sync_fastflags_before_launch_locked(&self) -> Result<(), &'static str> {
+        let (root, install) = self.discover_fastflag_installations();
+        self.sync_fastflags_for_target_locked(root.as_deref(), &install)
+    }
+
+    /// Synchronizes FastFlags strictly against the caller-supplied physical installation target.
+    pub(super) fn sync_fastflags_for_target_locked(
+        &self,
+        root: Option<&std::path::Path>,
+        install: &RobloxInstallationReport,
+    ) -> Result<(), &'static str> {
         let current = self.0.state.lock().unwrap().database.fastflags.clone();
         if !current.sync_enabled || current.flags.is_empty() {
             let mut rt = self.0.fastflag_runtime.lock().unwrap();
@@ -662,8 +792,17 @@ impl Engine {
             rt.launch_version_mismatch = None;
             return Ok(());
         }
-        let (root, install) = self.discover_fastflag_installations();
-        let (Some(root), Some(active_ver)) = (root, install.active_version.as_deref()) else {
+        #[cfg(test)]
+        if self
+            .0
+            .fail_next_fastflag_sync
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.0.fastflag_runtime.lock().unwrap().last_sync_error =
+                Some("Injected FastFlag sync write failure".into());
+            return Err("sync_write_failed");
+        }
+        let (Some(root), Some(_active_ver)) = (root, install.active_version.as_deref()) else {
             let mut rt = self.0.fastflag_runtime.lock().unwrap();
             rt.last_sync_error = Some("Active Roblox Player installation unavailable.".into());
             return Err("active_player_installation_unavailable");
@@ -673,9 +812,11 @@ impl Engine {
             rt.last_sync_error = install.mismatch_reason.clone();
             return Err("installation_mismatch");
         }
-        if current.last_applied_version.as_deref() == Some(active_ver) {
+        if let Some((_, entry)) = current.applied_state_for(root, install)
+            && entry.applied_flags == current.flags
+        {
             use crate::fastflags::SyncStatusKind;
-            let status = inspect_sync_status_with_runtime(&root, &install, &current, 0, None, None);
+            let status = inspect_sync_status_with_runtime(root, install, &current, 0, None, None);
             return match status.kind {
                 SyncStatusKind::WrittenToDisk | SyncStatusKind::RestartRequired => {
                     self.0.fastflag_runtime.lock().unwrap().last_sync_error = None;
@@ -692,14 +833,14 @@ impl Engine {
             };
         }
         let backups = self.fastflag_backup_store();
-        let rollback = ClientSettingsRollback::capture(&root, &install).map_err(|err| {
+        let rollback = ClientSettingsRollback::capture(root, install).map_err(|err| {
             self.0.fastflag_runtime.lock().unwrap().last_sync_error = Some(err.to_string());
             "configuration_snapshot_failed"
         })?;
         let mut next_saved = current.clone();
         synchronize_client_settings(
-            &root,
-            &install,
+            root,
+            install,
             &backups,
             &current,
             &mut next_saved,

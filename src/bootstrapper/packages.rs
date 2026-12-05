@@ -294,6 +294,97 @@ fn ensure_safe_parent_dirs(base: &Path, parts: &[String]) -> Result<PathBuf, Str
     Ok(cur)
 }
 
+/// Expected file entry inside a verified Roblox `.zip` package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZipFileExpectation {
+    pub rel_path: String,
+    pub uncompressed_size: u64,
+    pub crc32: u32,
+}
+
+/// Computes the CRC-32 checksum of a regular file via buffered streaming reads.
+pub fn crc32_file(path: &Path) -> Result<u32, String> {
+    if is_reparse_or_symlink(path) || !path.is_file() {
+        return Err(format!("Missing or unsafe file '{}'.", path.display()));
+    }
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Unable to open '{}' for CRC-32 check: {e}", path.display()))?;
+    let mut crc = Crc32Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading '{}' for CRC-32 check: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        crc.update(&buf[..n]);
+    }
+    Ok(crc.finalize())
+}
+
+/// Inspects a verified Roblox `.zip` package Central Directory and returns expected relative file paths,
+/// sizes, and CRC-32 checksums under `subdir`.
+pub fn inspect_zip_package_entries(
+    zip_path: &Path,
+    subdir: &str,
+) -> Result<Vec<ZipFileExpectation>, String> {
+    if is_reparse_or_symlink(zip_path) || !zip_path.is_file() {
+        return Err("Package archive is missing or unsafe.".to_string());
+    }
+    let mut file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("Unable to open package archive: {e}"))?;
+    let entries = parse_central_directory(&mut file)?;
+    let mut total_unpacked: u64 = 0;
+    let mut out = Vec::new();
+    let subdir_norm = subdir.trim_matches(['/', '\\']);
+
+    for entry in entries {
+        if entry.is_unix_symlink {
+            return Err(format!(
+                "Archive entry '{}' is a symbolic link, which is not permitted.",
+                entry.name
+            ));
+        }
+        if entry.is_dir && (entry.name == "/" || entry.name == "\\") {
+            continue;
+        }
+        let rel_name = if entry.name.starts_with('\\') && !entry.name.starts_with("\\\\") {
+            &entry.name[1..]
+        } else {
+            entry.name.as_str()
+        };
+        let parts = validate_archive_rel_path(rel_name)?;
+        if entry.is_dir {
+            continue;
+        }
+        if entry.uncompressed_size > MAX_SINGLE_FILE_BYTES {
+            return Err(format!(
+                "Archive entry '{}' exceeds 512 MiB per-file limit.",
+                entry.name
+            ));
+        }
+        total_unpacked = total_unpacked
+            .checked_add(entry.uncompressed_size)
+            .ok_or_else(|| "Total unpacked archive size overflow.".to_string())?;
+        if total_unpacked > MAX_TOTAL_UNPACKED_BYTES {
+            return Err("Archive total unpacked size exceeds 1.5 GiB limit.".to_string());
+        }
+        let inner = parts.join("/");
+        let rel_path = if subdir_norm.is_empty() {
+            inner
+        } else {
+            format!("{subdir_norm}/{inner}")
+        };
+        out.push(ZipFileExpectation {
+            rel_path,
+            uncompressed_size: entry.uncompressed_size,
+            crc32: entry.crc32,
+        });
+    }
+    Ok(out)
+}
+
 /// Safely extracts a verified Roblox `.zip` package into `dest_dir`.
 pub fn extract_zip_package(
     zip_path: &Path,

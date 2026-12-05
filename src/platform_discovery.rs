@@ -598,6 +598,7 @@ impl Discovery {
             let (sender, receiver) = std::sync::mpsc::sync_channel(1);
             std::thread::Builder::new()
                 .name("roblox-metadata".into())
+                .stack_size(4 * 1024 * 1024)
                 .spawn(move || {
                     let _ = sender.send(query_trackers(candidates, bootstrapper_candidates));
                 })

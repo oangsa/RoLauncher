@@ -36,6 +36,14 @@ pub enum InstallMode {
     Managed,
 }
 
+/// Tracks an in-flight HKCU protocol registration or restoration across crashes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingProtocolOperation {
+    Registering,
+    Restoring,
+}
+
 /// Persistent user configuration for the RoLauncher bootstrapper stored in `Database`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedBootstrapperConfig {
@@ -51,6 +59,8 @@ pub struct SavedBootstrapperConfig {
     pub protocol_registration_enabled: bool,
     #[serde(default)]
     pub previous_protocol_backup: Option<ProtocolBackup>,
+    #[serde(default)]
+    pub pending_protocol_operation: Option<PendingProtocolOperation>,
 }
 
 fn default_channel() -> String {
@@ -74,6 +84,7 @@ impl Default for SavedBootstrapperConfig {
             max_download_concurrency: default_concurrency(),
             protocol_registration_enabled: false,
             previous_protocol_backup: None,
+            pending_protocol_operation: None,
         }
     }
 }

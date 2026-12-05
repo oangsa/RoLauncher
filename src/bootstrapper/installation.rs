@@ -11,6 +11,78 @@ use std::path::{Path, PathBuf};
 /// Stock `AppSettings.xml` required by `RobloxPlayerBeta.exe` next to the executable.
 pub const APP_SETTINGS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Settings>\r\n\t<ContentFolder>content</ContentFolder>\r\n\t<BaseUrl>http://www.roblox.com</BaseUrl>\r\n</Settings>\r\n";
 
+/// Stage of a durable managed Roblox installation transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallTransactionStage {
+    #[default]
+    Swapping,
+    PromotedPendingCommit,
+    RollbackFailed,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_STATE_SAVE_SKIP_COUNT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    static FAIL_NEXT_PROMOTE_RENAME: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    static FAIL_NEXT_ROLLBACK_RENAME: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    static FAIL_NEXT_REMOVE_UNCOMMITTED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn inject_state_save_failure_after(skip_saves: usize) {
+    FAIL_STATE_SAVE_SKIP_COUNT.with(|c| c.set(Some(skip_saves)));
+}
+
+#[cfg(test)]
+pub fn inject_next_promote_rename_failure() {
+    FAIL_NEXT_PROMOTE_RENAME.with(|c| c.set(true));
+}
+
+#[cfg(test)]
+pub fn inject_next_rollback_rename_failure() {
+    FAIL_NEXT_ROLLBACK_RENAME.with(|c| c.set(true));
+}
+
+#[cfg(test)]
+pub fn inject_next_remove_uncommitted_failure() {
+    FAIL_NEXT_REMOVE_UNCOMMITTED.with(|c| c.set(true));
+}
+
+pub(crate) fn rename_stage_for_promote(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_PROMOTE_RENAME.with(|c| c.replace(false)) {
+        return Err(std::io::Error::other(
+            "Injected staged promotion rename failure",
+        ));
+    }
+    std::fs::rename(src, dst)
+}
+
+pub(crate) fn rename_backup_for_rollback(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_ROLLBACK_RENAME.with(|c| c.replace(false)) {
+        return Err(std::io::Error::other(
+            "Injected installation rollback rename failure",
+        ));
+    }
+    std::fs::rename(src, dst)
+}
+
+pub(crate) fn remove_uncommitted_target_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_REMOVE_UNCOMMITTED.with(|c| c.replace(false)) {
+        return Err(std::io::Error::other(
+            "Injected uncommitted target cleanup failure",
+        ));
+    }
+    std::fs::remove_dir_all(dir)
+}
+
 /// Durable transaction marker recorded before modifying staging or active directories.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingInstallTransaction {
@@ -19,6 +91,22 @@ pub struct PendingInstallTransaction {
     pub staging_dir_name: String,
     pub previous_backup_dir_name: Option<String>,
     pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub target_client_version: Option<String>,
+    #[serde(default)]
+    pub target_channel: Option<String>,
+    #[serde(default)]
+    pub target_package_hashes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub previous_active_version_guid: Option<String>,
+    #[serde(default)]
+    pub previous_active_client_version: Option<String>,
+    #[serde(default)]
+    pub previous_active_instance_id: Option<String>,
+    #[serde(default)]
+    pub stage: InstallTransactionStage,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 /// Persistent installation metadata stored in `<data_dir>/roblox/state.json`.
@@ -28,6 +116,8 @@ pub struct BootstrapperInstallState {
     pub active_version_guid: Option<String>,
     #[serde(default)]
     pub active_client_version: Option<String>,
+    #[serde(default)]
+    pub active_instance_id: Option<String>,
     #[serde(default)]
     pub previous_version_guid: Option<String>,
     #[serde(default = "default_channel")]
@@ -112,6 +202,23 @@ impl ManagedLayout {
 
     pub fn save_state(&self, state: &BootstrapperInstallState) -> Result<(), String> {
         self.ensure_dirs()?;
+        #[cfg(test)]
+        {
+            let should_fail = FAIL_STATE_SAVE_SKIP_COUNT.with(|c| match c.get() {
+                Some(0) => {
+                    c.set(None);
+                    true
+                }
+                Some(n) => {
+                    c.set(Some(n - 1));
+                    false
+                }
+                None => false,
+            });
+            if should_fail {
+                return Err("Injected state.json persistence failure".to_string());
+            }
+        }
         let bytes = serde_json::to_vec_pretty(state)
             .map_err(|e| format!("Unable to serialize managed Roblox state: {e}"))?;
         let tmp = self
@@ -126,13 +233,11 @@ impl ManagedLayout {
             .and_then(|_| f.sync_all())
             .map_err(|e| format!("Unable to write managed Roblox state: {e}"))?;
         drop(f);
-        if self.state_path.exists() {
-            let _ = std::fs::remove_file(&self.state_path);
-        }
-        std::fs::rename(&tmp, &self.state_path).map_err(|e| {
+        if let Err(err) = crate::platform::replace_file(&tmp, &self.state_path) {
             let _ = std::fs::remove_file(&tmp);
-            format!("Unable to commit managed Roblox state: {e}")
-        })
+            return Err(format!("Unable to commit managed Roblox state: {err}"));
+        }
+        Ok(())
     }
 }
 

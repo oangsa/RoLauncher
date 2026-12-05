@@ -1,7 +1,10 @@
 //! Startup recovery for interrupted installations, orphaned staging folders, and backup swaps.
 
-use super::installation::ManagedLayout;
-use super::integrity::{AuthenticodePolicy, verify_installation_files};
+use super::installation::{
+    InstallTransactionStage, ManagedLayout, remove_uncommitted_target_dir,
+    rename_backup_for_rollback,
+};
+use super::integrity::AuthenticodePolicy;
 use crate::roblox_install::is_reparse_or_symlink;
 use std::path::Path;
 
@@ -16,36 +19,106 @@ pub struct RecoveryOutcome {
 
 /// Cleans up interrupted staging artifacts and restores any `.old.*` backup if a swap crashed mid-flight.
 pub fn recover_interrupted_installs(data_dir: &Path) -> Result<RecoveryOutcome, String> {
+    recover_interrupted_installs_with_policy(data_dir, AuthenticodePolicy::NativeWindows)
+}
+
+/// Durable recovery with explicit Authenticode policy (allowing deterministic failure-injection tests).
+pub fn recover_interrupted_installs_with_policy(
+    data_dir: &Path,
+    _auth: AuthenticodePolicy,
+) -> Result<RecoveryOutcome, String> {
     let layout = ManagedLayout::from_data_dir(data_dir);
-    if !layout.root.is_dir() || is_reparse_or_symlink(&layout.root) {
+    if is_reparse_or_symlink(&layout.root) {
+        return Err("Managed Roblox folder is a symbolic link or reparse point.".to_string());
+    }
+    if !layout.root.is_dir() {
         return Ok(RecoveryOutcome::default());
     }
 
     let mut state = layout.load_state()?;
     let mut outcome = RecoveryOutcome::default();
 
-    if let Some(pending) = state.pending_transaction.take() {
-        outcome.cleared_pending_marker = true;
-        if let Some(backup_name) = &pending.previous_backup_dir_name {
-            let backup_dir = layout.versions_dir.join(backup_name);
-            let target_dir = layout.versions_dir.join(&pending.target_version_guid);
-            if backup_dir.is_dir() && !is_reparse_or_symlink(&backup_dir) {
-                let target_healthy = target_dir.is_dir()
-                    && verify_installation_files(&target_dir, AuthenticodePolicy::NativeWindows)
-                        .healthy;
-                if target_healthy {
-                    let _ = std::fs::remove_dir_all(&backup_dir);
-                } else {
-                    if target_dir.is_dir() {
-                        let _ = std::fs::remove_dir_all(&target_dir);
-                    }
-                    if std::fs::rename(&backup_dir, &target_dir).is_ok() {
-                        outcome.rolled_back_previous = true;
-                    }
-                }
-            }
+    if let Some(mut pending) = state.pending_transaction.clone() {
+        let target_dir = layout.versions_dir.join(&pending.target_version_guid);
+        if is_reparse_or_symlink(&target_dir) {
+            let msg = format!(
+                "Target version directory '{}' is a symbolic link or reparse point.",
+                pending.target_version_guid
+            );
+            pending.stage = InstallTransactionStage::RollbackFailed;
+            pending.last_error = Some(msg.clone());
+            state.pending_transaction = Some(pending);
+            let _ = layout.save_state(&state);
+            return Err(msg);
         }
-        let _ = layout.save_state(&state);
+
+        if let Some(backup_name) = pending.previous_backup_dir_name.as_deref() {
+            let backup_dir = layout.versions_dir.join(backup_name);
+            if is_reparse_or_symlink(&backup_dir) {
+                let msg = format!(
+                    "Backup version directory '{backup_name}' is a symbolic link or reparse point."
+                );
+                pending.stage = InstallTransactionStage::RollbackFailed;
+                pending.last_error = Some(msg.clone());
+                state.pending_transaction = Some(pending);
+                let _ = layout.save_state(&state);
+                return Err(msg);
+            }
+
+            if backup_dir.is_dir() {
+                if target_dir.exists()
+                    && let Err(err) = remove_uncommitted_target_dir(&target_dir)
+                {
+                    let msg = format!(
+                        "Unable to remove uncommitted installation '{}' during recovery: {err}",
+                        pending.target_version_guid
+                    );
+                    pending.stage = InstallTransactionStage::RollbackFailed;
+                    pending.last_error = Some(msg.clone());
+                    state.pending_transaction = Some(pending);
+                    let _ = layout.save_state(&state);
+                    return Err(msg);
+                }
+                if let Err(err) = rename_backup_for_rollback(&backup_dir, &target_dir) {
+                    let msg = format!(
+                        "Unable to restore previous installation from '{backup_name}': {err}"
+                    );
+                    pending.stage = InstallTransactionStage::RollbackFailed;
+                    pending.last_error = Some(msg.clone());
+                    state.pending_transaction = Some(pending);
+                    let _ = layout.save_state(&state);
+                    return Err(msg);
+                }
+                outcome.rolled_back_previous = true;
+            } else if !target_dir.is_dir() {
+                let msg = format!(
+                    "Unresolved installation transaction for '{}': both target and backup '{backup_name}' are missing.",
+                    pending.target_version_guid
+                );
+                pending.stage = InstallTransactionStage::RollbackFailed;
+                pending.last_error = Some(msg.clone());
+                state.pending_transaction = Some(pending);
+                let _ = layout.save_state(&state);
+                return Err(msg);
+            }
+        } else if target_dir.exists()
+            && state.active_version_guid.as_deref() != Some(pending.target_version_guid.as_str())
+            && let Err(err) = remove_uncommitted_target_dir(&target_dir)
+        {
+            let msg = format!(
+                "Unable to remove uncommitted installation '{}' during recovery: {err}",
+                pending.target_version_guid
+            );
+            pending.stage = InstallTransactionStage::RollbackFailed;
+            pending.last_error = Some(msg.clone());
+            state.pending_transaction = Some(pending);
+            let _ = layout.save_state(&state);
+            return Err(msg);
+        }
+
+        state.pending_transaction = None;
+        layout.save_state(&state)?;
+        outcome.cleared_pending_marker = true;
     }
 
     // Remove any orphaned staging directories left by crashed or cancelled operations.

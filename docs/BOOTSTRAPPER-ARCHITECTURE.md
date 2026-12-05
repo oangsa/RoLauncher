@@ -13,13 +13,13 @@ RoLauncher Free integrates a native Rust Roblox Bootstrapper and Client Manager 
 | `src/bootstrapper/integrity.rs` | Pure-Rust RFC 1321 MD5, required file/dir verification, `GetDiskFreeSpaceExW` check, Windows `WinVerifyTrust` + `CryptQueryObject` Authenticode publisher check |
 | `src/bootstrapper/download.rs` | Bounded `Semaphore` downloader (`1..=8`), MD5-verified cache reuse, atomic `.part` staging, 4-attempt exponential backoff, cache stats/clear |
 | `src/bootstrapper/packages.rs` | Pure-Rust PKZIP extractor (`flate2` + `crc32fast`) with traversal, symlink, reparse, reserved-name, zip-bomb, and CRC-32 guards |
-| `src/bootstrapper/installation.rs` | `<data_dir>/roblox/` layout, atomic `state.json`, `APP_SETTINGS_XML`, in-use executable lock check, obsolete version cleanup |
-| `src/bootstrapper/recovery.rs` | Startup cleanup of orphaned `Staging/*`, `Downloads/*.part.*`, and crashed `.old.*` swap rollback |
-| `src/bootstrapper/deployment.rs` | End-to-end staged install, official Roblox migration, Authenticode verification, and atomic promotion |
-| `src/bootstrapper/update.rs` & `repair.rs` | Remote update check (`check_for_updates`) and local health inspection (`inspect_managed_health`) |
-| `src/bootstrapper/protocol.rs` & `lifecycle.rs` | Opt-in HKCU `roblox-player:` / `roblox:` registration with exact backup/restore, URI validation, direct `RobloxPlayerBeta.exe` spawn + immediate handle drop |
-| `src/roblox_install.rs` | Unified installation resolver shared across Bootstrapper, FastFlags, and Client Customization |
-| `src/engine/bootstrapper.rs` & `src/api.rs` | Supervisor orchestration, pre-launch `prepare_managed_launch`, async progress tracking, authenticated `/v1/settings/bootstrapper*` routes |
+| `src/bootstrapper/installation.rs` | `<data_dir>/roblox/` layout, atomic `state.json` (`active_instance_id`, `InstallTransactionStage`), `APP_SETTINGS_XML`, in-use lock check, pinned cleanup |
+| `src/bootstrapper/recovery.rs` | Startup & pre-deploy cleanup of orphaned `Staging/*`, `Downloads/*.part.*`, and durable `.old.*` rollback (retains `RollbackFailed` on error) |
+| `src/bootstrapper/deployment.rs` | Authoritative manifest-verified migration, CDN fallback, Authenticode check, atomic promotion (state committed before `.old.*` removal) |
+| `src/bootstrapper/update.rs` & `repair.rs` | Remote update check (`check_for_updates`) and local health inspection (`inspect_managed_health`, surfacing unresolved transactions as `Error`) |
+| `src/bootstrapper/protocol.rs` & `lifecycle.rs` | Transactional HKCU `roblox-player:` / `roblox:` registration, exact type/missing backup & external-change preservation, URI validation, direct `RobloxPlayerBeta.exe` spawn (`ROLAUNCHER_PROTOCOL_HANDLING=1`) |
+| `src/roblox_install.rs` | Unified installation resolver & scoped identity (`<kind>_<16hex>_<version>`, `active_instance_id`) across Official and Managed roots |
+| `src/engine/bootstrapper.rs`, `src/api.rs`, `src/main.rs` | `PreparedLaunchTarget` / `PreparedLaunchLease` pins, post-deploy config reconciliation, two-phase protocol registry transactions, cold/supervisor `--protocol-launch` handoff (`POST /v1/bootstrapper/protocol-launch`) |
 | `desktop/src/pages/settings_roblox_client.rs` | GPUI **Settings → Roblox → Client** page with installation card, live progress card, cache, update, and protocol controls |
 
 ## 2. Managed Installation Layout
@@ -29,28 +29,25 @@ All managed Roblox files live inside `<data_dir>/roblox/`, isolated from user ac
 - `<data_dir>/roblox/Versions/<version_guid>/`: Active verified WindowsPlayer files (`RobloxPlayerBeta.exe`, `AppSettings.xml`, `ClientSettings/`, `content/`, `shaders/`, `ssl/`, etc.).
 - `<data_dir>/roblox/Staging/<version_guid>.<op_id>/`: Isolated temporary staging directory used during download, extraction, or official migration.
 - `<data_dir>/roblox/Downloads/<md5>`: Verified package archive cache keyed by manifest MD5.
-- `<data_dir>/roblox/state.json`: Active version GUID, client version, channel, package hashes, and `pending_transaction` recovery marker.
+- `<data_dir>/roblox/state.json`: Active version GUID, `active_instance_id`, client version, channel, package hashes, and `pending_transaction` (`InstallTransactionStage` + `last_error`).
 
-## 3. Package and Update Lifecycle
+## 3. Package, Migration, and Durable Promotion Lifecycle
 
-1. **Resolve**: `fetch_client_version` queries `clientsettingscdn.roblox.com` (fallback `clientsettings.roblox.com`) and validates the version string and `version-*` GUID.
-2. **Stage**: `deploy_version` checks disk space (`free_disk_space_bytes`) and either imports verified official files (`prefer_official_migration`) or probes CDN mirrors and downloads missing packages concurrently.
-3. **Verify**: Every downloaded or cached archive is MD5-checked. Every staged installation must pass `REQUIRED_PLAYER_FILES`, `REQUIRED_PLAYER_DIRS`, and Windows Authenticode publisher checks (`Roblox Corporation`, `Microsoft Corporation`) before promotion.
-4. **Promote & Clean**: A `PendingInstallTransaction` marker is persisted, any previous same-version folder is renamed `.old.<op>`, staging is atomically renamed into `Versions/<guid>`, and obsolete non-running versions are cleaned up without disturbing active clients.
+1. **Resolve & Recover**: `deploy_version_with_pins` runs durable startup recovery (`recover_interrupted_installs_with_policy`), blocking destructive replacement if a prior rollback failed or if `pinned_versions` references the target GUID. It resolves the official `v0` `rbxPkgManifest.txt` before staging.
+2. **Stage & Verify Migration**: `try_stage_from_official_verified` imports from `%LOCALAPPDATA%\Roblox\Versions\<guid>` only when every file matches the official manifest's local MD5-verified archives (exact size and CRC-32), `AppSettings.xml` matches canonical bytes, Authenticode passes, and zero unexpected binaries or modifications exist. Otherwise, it falls back cleanly to verified CDN package extraction.
+3. **Verify & Promote**: Staged files must pass `REQUIRED_PLAYER_FILES`, `REQUIRED_PLAYER_DIRS`, and Windows Authenticode checks (`Roblox Corporation`, `Microsoft Corporation`). `PendingInstallTransaction` is persisted before swapping the previous folder to `.old.<op>`; post-promotion verification and atomic `state.json` persistence commit **before** removing `.old.<op>`. Rollback failures retain `pending_transaction` (`RollbackFailed`), `last_error`, and the backup folder.
+4. **Reconcile Active Config**: In `InstallMode::Managed`, `run_bootstrapper_deploy` immediately runs `reconcile_managed_configuration` (`PreparingConfig`) to redeploy FastFlags and Client Customization onto the new `active_instance_id`, propagating any config failure cleanly to `BootstrapperPhase::Failed`.
 
-## 4. Launch, FastFlags, and Customization Integration
+## 4. Scoped Identity, Protocol Launch, and Lock Ordering
 
-1. **Unified resolver**: `Engine::discover_fastflag_installations()` inspects `Database.bootstrapper.install_mode`. In `InstallMode::Managed`, it resolves `<data_dir>/roblox/Versions`; in `InstallMode::ExistingOfficial`, it uses the protocol-aware `%LOCALAPPDATA%\Roblox\Versions` resolver.
-2. **Pre-launch pipeline (`launch_one`)**:
-   - Calls `prepare_managed_launch()` under `bootstrapper_op_lock` (skips remote checks within a 5-minute TTL, auto-updates/repairs if needed, never silently falls back to `ExistingOfficial`).
-   - Obtains the Roblox authentication ticket (`launch_uri`) without logging tickets or cookies.
-   - Syncs Client Customization (`sync_customization_before_launch`) and FastFlags (`sync_fastflags_before_launch_locked`) to the exact selected installation.
-   - Launches either directly via `platform::launch_managed_player(&exe, &uri)` (`Managed`) or via `platform::launch_for(&uri, &account.id)` (`ExistingOfficial`).
-3. **Process ownership & verification**: `Engine::open_with_launch_gate` registers `<data_dir>/roblox/Versions` with `platform::register_managed_versions_root` so `valid_player_image` (`src/platform_image.rs`) verifies managed `RobloxPlayerBeta.exe` PIDs identically to official installs.
+1. **Scoped installation identity (`InstallRootKind`, canonical root hash, version GUID, `active_instance_id`)**: FastFlags, Client Customization, `OriginalsStore`, backups, and diagnostics key ownership by physical installation rather than bare `version-*` GUID. Legacy bare-version records migrate strictly for `Official` roots and never collide with `Managed`.
+2. **Prepared launch target consistency (`PreparedLaunchTarget` / `PreparedLaunchLease`)**: Both `launch_one` and `prepare_and_launch_protocol_uri` resolve and pin the active installation once under `bootstrapper_op_lock`, revalidate mode/generation/instance/executable under `customization_sync_lock -> fastflag_sync_lock -> dispatch_lock`, and keep pinned versions protected from repair or cleanup until dispatch/cancellation drops the lease.
+3. **Protocol registry & `--protocol-launch`**: `update_bootstrapper_settings` persists `previous_protocol_backup` (exact `REG_SZ`/`REG_EXPAND_SZ`, empty strings, missing values, and subkey existence) and `PendingProtocolOperation` before mutating HKCU, verifies writes by readback, preserves newer external registrations on disable, and recovers incomplete transitions on startup. `--protocol-launch` never bypasses verification: it forwards via authenticated loopback `POST /v1/bootstrapper/protocol-launch` (`supervisor-port.txt`) when the Supervisor is active, or runs `prepare_and_launch_protocol_uri` on cold start with `Zeroizing` URI handling and `ROLAUNCHER_PROTOCOL_HANDLING=1` recursion protection.
+4. **Process ownership & verification**: `Engine::open_with_launch_gate` registers `<data_dir>/roblox/Versions` with `platform::register_managed_versions_root` so `valid_player_image` and `player_executable_path(pid)` verify managed PIDs identically to official installs. The `roblox-metadata` WMI worker uses a 4 MiB stack on Windows.
 
-## 5. Recovery and Security Boundaries
+## 5. Security Boundaries
 
-- **Crash recovery**: `recover_interrupted_installs` runs on `Engine::open_with_launch_gate`, deleting orphaned `Staging/*` and `Downloads/*.part.*` files and rolling back incomplete `.old.*` swaps.
+- **Lock hierarchy (deadlock-free)**: `launch_slot -> bootstrapper_op_lock -> customization_sync_lock -> fastflag_sync_lock -> dispatch_lock -> state -> leaf locks` (`launch_coordinator`, `launch_pins`, `fastflag_runtime`).
 - **No executable modification**: RoLauncher never patches Roblox executables, injects DLLs, modifies Roblox process memory, or bypasses the FastFlag allowlist.
-- **Allowlisted writes only**: FastFlags write exclusively to `<active_version_dir>/ClientSettings/ClientAppSettings.json`; Client Customization writes exclusively to allowlisted `<active_version_dir>/content/` paths with original-file backups.
-- **Zero secret persistence**: Authentication tickets, session cookies, and `--protocol-launch` URIs are never written to journals, logs, or UI diagnostics.
+- **Allowlisted writes only**: FastFlags write exclusively to `<active_version_dir>/ClientSettings/ClientAppSettings.json`; Client Customization writes exclusively to allowlisted `<active_version_dir>/content/` paths with isolated per-installation backups.
+- **Zero secret persistence**: Authentication tickets, session cookies, and `--protocol-launch` URIs are wrapped with `Zeroizing` where handled and never written to journals, error strings, or UI diagnostics.

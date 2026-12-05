@@ -4,6 +4,177 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// Kind of physical Roblox installation root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallRootKind {
+    #[default]
+    Official,
+    Managed,
+}
+
+impl InstallRootKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Official => "official",
+            Self::Managed => "managed",
+        }
+    }
+}
+
+/// Pure-Rust SHA-256 implementation (FIPS 180-4) returning lowercase hex.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(out, "{word:08x}");
+    }
+    out
+}
+
+/// Normalizes a `Versions` root path into a stable canonical string across verbatim/non-verbatim forms.
+pub fn canonical_root_path_string(versions_root: &Path) -> String {
+    let resolved = versions_root
+        .canonicalize()
+        .unwrap_or_else(|_| versions_root.to_path_buf());
+    let mut raw = resolved.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            raw = format!(r"\\{unc}");
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            raw = rest.to_string();
+        }
+        raw = raw.replace('/', "\\");
+        while raw.len() > 3 && raw.ends_with('\\') {
+            raw.pop();
+        }
+        raw.to_ascii_lowercase()
+    } else {
+        while raw.len() > 1 && raw.ends_with('/') {
+            raw.pop();
+        }
+        raw
+    }
+}
+
+/// Returns a 16-character hex fingerprint of the canonicalized `versions_root`.
+pub fn canonical_root_hash(versions_root: &Path) -> String {
+    let norm = canonical_root_path_string(versions_root);
+    sha256_hex(norm.as_bytes())[..16].to_string()
+}
+
+/// Builds a filesystem-safe physical installation identifier distinguishing Official vs Managed
+/// roots even when both hold the same Roblox `version-*` GUID.
+pub fn installation_key(kind: InstallRootKind, versions_root: &Path, version_guid: &str) -> String {
+    format!(
+        "{}_{}_{}",
+        kind.as_str(),
+        canonical_root_hash(versions_root),
+        version_guid
+    )
+}
+
+/// Parses either a scoped installation key (`<kind>_<16hex>_<version-guid>`) or a legacy bare
+/// `version-*` identifier.
+pub fn parse_installation_key(key: &str) -> Option<(Option<InstallRootKind>, Option<&str>, &str)> {
+    if let Some(rest) = key.strip_prefix("official_") {
+        let (hash, ver) = rest.split_once('_')?;
+        if hash.len() == 16
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && valid_version_dir_name(ver)
+        {
+            return Some((Some(InstallRootKind::Official), Some(hash), ver));
+        }
+        return None;
+    }
+    if let Some(rest) = key.strip_prefix("managed_") {
+        let (hash, ver) = rest.split_once('_')?;
+        if hash.len() == 16
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && valid_version_dir_name(ver)
+        {
+            return Some((Some(InstallRootKind::Managed), Some(hash), ver));
+        }
+        return None;
+    }
+    if valid_version_dir_name(key) {
+        return Some((None, None, key));
+    }
+    None
+}
+
+pub fn is_valid_installation_key(key: &str) -> bool {
+    parse_installation_key(key).is_some()
+}
+
+pub fn installation_key_version(key: &str) -> &str {
+    parse_installation_key(key)
+        .map(|(_, _, ver)| ver)
+        .unwrap_or(key)
+}
+
 /// How the active Roblox Player version directory was selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +191,7 @@ pub enum SelectionReason {
 #[serde(rename_all = "snake_case")]
 pub enum ProtocolHandlerKind {
     OfficialPlayer,
+    RoLauncher,
     ExternalBootstrapper,
     Unknown,
     #[default]
@@ -57,6 +229,28 @@ pub struct RobloxInstallationReport {
     pub mismatch_reason: Option<String>,
     #[serde(default)]
     pub active_executable_path: Option<String>,
+    #[serde(default)]
+    pub install_root_kind: InstallRootKind,
+    #[serde(default)]
+    pub versions_root_path: Option<String>,
+    #[serde(default)]
+    pub active_installation_id: Option<String>,
+    #[serde(default)]
+    pub active_instance_id: Option<String>,
+}
+
+impl RobloxInstallationReport {
+    pub fn installation_id_for_version(&self, version: &str) -> Option<String> {
+        let root = self.versions_root_path.as_deref()?;
+        if root.is_empty() || !valid_version_dir_name(version) {
+            return None;
+        }
+        Some(installation_key(
+            self.install_root_kind,
+            Path::new(root),
+            version,
+        ))
+    }
 }
 
 pub fn is_reparse_or_symlink(path: &Path) -> bool {
@@ -114,6 +308,15 @@ pub fn parse_protocol_command(raw_command: &str) -> ProtocolHandlerInfo {
             exe_path: Some(exe.to_string()),
             target_version: Some(ver_name.to_string()),
             versions_root: Some(versions_root.to_path_buf()),
+        };
+    }
+
+    if args.iter().skip(1).any(|a| a == "--protocol-launch") && file_lower.contains("rolauncher") {
+        return ProtocolHandlerInfo {
+            kind: ProtocolHandlerKind::RoLauncher,
+            exe_path: Some(exe.to_string()),
+            target_version: None,
+            versions_root: None,
         };
     }
 
@@ -262,6 +465,16 @@ pub fn discover_managed_installation(
     managed_versions_root: &Path,
     active_version_guid: Option<&str>,
 ) -> RobloxInstallationReport {
+    discover_managed_installation_with_instance(managed_versions_root, active_version_guid, None)
+}
+
+/// Discovers a RoLauncher-managed Roblox Player installation with its physical `active_instance_id`.
+pub fn discover_managed_installation_with_instance(
+    managed_versions_root: &Path,
+    active_version_guid: Option<&str>,
+    active_instance_id: Option<&str>,
+) -> RobloxInstallationReport {
+    let root_norm = canonical_root_path_string(managed_versions_root);
     if !managed_versions_root.is_dir() || is_reparse_or_symlink(managed_versions_root) {
         return RobloxInstallationReport {
             installed_versions: Vec::new(),
@@ -276,6 +489,10 @@ pub fn discover_managed_installation(
             target_mismatch: false,
             mismatch_reason: Some("Managed Roblox installation is not installed yet.".to_string()),
             active_executable_path: None,
+            install_root_kind: InstallRootKind::Managed,
+            versions_root_path: Some(root_norm),
+            active_installation_id: None,
+            active_instance_id: None,
         };
     }
 
@@ -296,7 +513,7 @@ pub fn discover_managed_installation(
     }
     installed_versions.sort();
 
-    let active_version = active_version_guid
+    let matched_active_guid = active_version_guid
         .filter(|g| valid_version_dir_name(g))
         .filter(|g| {
             let dir = managed_versions_root.join(g);
@@ -304,7 +521,9 @@ pub fn discover_managed_installation(
                 && !is_reparse_or_symlink(&dir)
                 && dir.join("RobloxPlayerBeta.exe").is_file()
         })
-        .map(str::to_string)
+        .map(str::to_string);
+    let active_version = matched_active_guid
+        .clone()
         .or_else(|| installed_versions.last().cloned());
 
     let active_version_dir = active_version
@@ -323,6 +542,14 @@ pub fn discover_managed_installation(
             .to_string_lossy()
             .into_owned()
     });
+    let active_installation_id = active_version
+        .as_deref()
+        .map(|ver| installation_key(InstallRootKind::Managed, managed_versions_root, ver));
+    let resolved_instance_id = if matched_active_guid.is_some() {
+        active_instance_id.map(str::to_string)
+    } else {
+        None
+    };
 
     RobloxInstallationReport {
         installed_versions,
@@ -341,6 +568,10 @@ pub fn discover_managed_installation(
         target_mismatch: false,
         mismatch_reason: None,
         active_executable_path,
+        install_root_kind: InstallRootKind::Managed,
+        versions_root_path: Some(root_norm),
+        active_installation_id,
+        active_instance_id: resolved_instance_id,
     }
 }
 
@@ -350,8 +581,9 @@ pub fn discover_installations_with_protocol(
     registry_version_hint: Option<&str>,
     protocol: Option<&ProtocolHandlerInfo>,
 ) -> RobloxInstallationReport {
+    let root_norm = canonical_root_path_string(versions_root);
     if !versions_root.is_dir() || is_reparse_or_symlink(versions_root) {
-        return empty_report(protocol);
+        return empty_report_with_root(Some(root_norm), protocol);
     }
 
     let mut candidates: Vec<(String, PathBuf, SystemTime)> = Vec::new();
@@ -428,8 +660,12 @@ pub fn discover_installations_with_protocol(
             .to_string_lossy()
             .into_owned()
     });
+    let active_installation_id = active_version
+        .as_deref()
+        .map(|ver| installation_key(InstallRootKind::Official, versions_root, ver));
 
     let (target_mismatch, mismatch_reason) = match protocol {
+        Some(p) if p.kind == ProtocolHandlerKind::RoLauncher => (false, None),
         Some(p) if p.kind == ProtocolHandlerKind::ExternalBootstrapper => {
             let exe_name = p
                 .exe_path
@@ -482,10 +718,21 @@ pub fn discover_installations_with_protocol(
         target_mismatch,
         mismatch_reason,
         active_executable_path,
+        install_root_kind: InstallRootKind::Official,
+        versions_root_path: Some(root_norm),
+        active_installation_id,
+        active_instance_id: None,
     }
 }
 
 fn empty_report(protocol: Option<&ProtocolHandlerInfo>) -> RobloxInstallationReport {
+    empty_report_with_root(None, protocol)
+}
+
+fn empty_report_with_root(
+    versions_root_path: Option<String>,
+    protocol: Option<&ProtocolHandlerInfo>,
+) -> RobloxInstallationReport {
     RobloxInstallationReport {
         installed_versions: Vec::new(),
         active_version: None,
@@ -499,6 +746,10 @@ fn empty_report(protocol: Option<&ProtocolHandlerInfo>) -> RobloxInstallationRep
         target_mismatch: false,
         mismatch_reason: None,
         active_executable_path: None,
+        install_root_kind: InstallRootKind::Official,
+        versions_root_path,
+        active_installation_id: None,
+        active_instance_id: None,
     }
 }
 

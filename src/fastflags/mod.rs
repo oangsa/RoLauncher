@@ -16,9 +16,10 @@ pub use presets::{
     apply_preset_patch,
 };
 pub use sync::{
-    ClientSettingsRollback, ConflictPolicy, FastFlagBackupRecord, FastFlagBackupStore,
-    FastFlagBackupSummary, FastFlagSyncStatus, ProtocolHandlerInfo, ProtocolHandlerKind,
-    RobloxInstallationReport, SavedFastFlags, SelectionReason, SyncError, SyncStatusKind,
+    AppliedFastFlagsInstallation, ClientSettingsRollback, ConflictPolicy, FastFlagBackupRecord,
+    FastFlagBackupStore, FastFlagBackupSummary, FastFlagSyncStatus, InstallRootKind,
+    ProtocolHandlerInfo, ProtocolHandlerKind, RobloxInstallationReport, SavedFastFlags,
+    SelectionReason, SyncError, SyncStatusKind, cleanup_other_applied_fastflag_installations,
     discover_default_installations, discover_installations_in,
     discover_installations_with_protocol, inspect_sync_status, inspect_sync_status_with_runtime,
     read_active_client_settings_raw, read_protocol_handler_info, read_registry_player_version,

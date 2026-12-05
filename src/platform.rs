@@ -792,9 +792,12 @@ mod imp {
         }
         Ok(closed)
     }
-    pub fn player_version_dir(pid: u32) -> Option<String> {
+    pub fn player_executable_path(pid: u32) -> Option<PathBuf> {
         let handle = process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
-        let path = image_path(handle.0)?;
+        image_path(handle.0)
+    }
+    pub fn player_version_dir(pid: u32) -> Option<String> {
+        let path = player_executable_path(pid)?;
         let parent = path.parent()?.file_name()?.to_str()?;
         crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
     }
@@ -1485,6 +1488,9 @@ mod imp {
     }
     pub fn close(_: &ProcessIdentity, _: bool) -> Result<(), String> {
         Err("Windows only".into())
+    }
+    pub fn player_executable_path(_: u32) -> Option<PathBuf> {
+        None
     }
     pub fn player_version_dir(_: u32) -> Option<String> {
         None

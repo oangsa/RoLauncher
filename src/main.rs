@@ -55,31 +55,89 @@ fn run() -> Result<(), String> {
         }
     }
     if let Some(raw_uri) = protocol_uri {
+        let raw_uri = zeroize::Zeroizing::new(raw_uri);
         let uri = rolauncher::bootstrapper::protocol::validate_protocol_uri(&raw_uri)?;
-        let layout = rolauncher::bootstrapper::ManagedLayout::from_data_dir(&directory);
-        let state = layout.load_state().unwrap_or_default();
-        let managed = rolauncher::roblox_install::discover_managed_installation(
-            &layout.versions_dir,
-            state.active_version_guid.as_deref(),
-        );
-        let exe_path = managed
-            .active_executable_path
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                let official_root = std::env::var_os("LOCALAPPDATA")
-                    .map(|l| std::path::PathBuf::from(l).join("Roblox").join("Versions"))?;
-                let official = rolauncher::roblox_install::discover_installations_in(
-                    &official_root,
-                    rolauncher::roblox_install::read_registry_player_version().as_deref(),
-                );
-                official
-                    .active_executable_path
-                    .map(std::path::PathBuf::from)
-                    .filter(|p| p.is_file())
-            })
-            .ok_or("No verified Roblox Player installation is available to launch.")?;
-        return rolauncher::bootstrapper::lifecycle::launch_player_executable(&exe_path, &uri);
+        if std::env::var_os(rolauncher::bootstrapper::protocol::PROTOCOL_HANDLING_ENV).is_some() {
+            return Err(
+                "Recursive RoLauncher protocol invocation detected; refusing to launch.".into(),
+            );
+        }
+        return match platform::InstanceGuard::acquire() {
+            Ok(_single) => {
+                #[cfg(target_os = "linux")]
+                platform::initialize(&directory)?;
+                let store = Store::new(directory)?;
+                let engine = Engine::open(store, "protocol-launch".into())?;
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .map_err(|_| "Unable to start protocol launch runtime")?;
+                let res = runtime.block_on(engine.prepare_and_launch_protocol_uri(&uri));
+                engine.shutdown();
+                runtime.shutdown_timeout(std::time::Duration::from_secs(3));
+                res
+            }
+            Err(_) => {
+                let port_path = directory.join("supervisor-port.txt");
+                let active_port = std::fs::read_to_string(&port_path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+                    .filter(|&p| p > 0)
+                    .unwrap_or(port);
+                let store = Store::new(directory)?;
+                let saved = store.load()?;
+                if saved.encrypted_api_token.is_empty() {
+                    return Err(
+                        "Running RoLauncher supervisor has not initialized its API token yet."
+                            .into(),
+                    );
+                }
+                let token = platform::unprotect(&saved.encrypted_api_token)?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| "Unable to initialize protocol handoff runtime")?;
+                let res = runtime.block_on(async {
+                    let client = reqwest::Client::builder()
+                        .no_proxy()
+                        .connect_timeout(std::time::Duration::from_secs(5))
+                        .timeout(std::time::Duration::from_secs(180))
+                        .build()
+                        .map_err(|_| "Unable to connect to running RoLauncher supervisor")?;
+                    let resp = client
+                        .post(format!(
+                            "http://127.0.0.1:{active_port}/v1/bootstrapper/protocol-launch"
+                        ))
+                        .bearer_auth(token.as_str())
+                        .json(&serde_json::json!({ "uri": uri.as_str() }))
+                        .send()
+                        .await
+                        .map_err(|_| {
+                            "Unable to reach running RoLauncher supervisor for protocol launch."
+                                .to_string()
+                        })?;
+                    if resp.status().is_success() {
+                        Ok(())
+                    } else {
+                        let msg = resp
+                            .json::<serde_json::Value>()
+                            .await
+                            .ok()
+                            .and_then(|v| {
+                                v.get("error").and_then(|e| e.as_str()).map(str::to_owned)
+                            })
+                            .unwrap_or_else(|| {
+                                "Running RoLauncher supervisor rejected protocol launch."
+                                    .to_string()
+                            });
+                        Err(msg)
+                    }
+                });
+                runtime.shutdown_timeout(std::time::Duration::from_secs(3));
+                res
+            }
+        };
     }
     #[cfg(target_os = "linux")]
     platform::initialize(&directory)?;
@@ -253,6 +311,23 @@ fn run() -> Result<(), String> {
             port,
         )))
         .map_err(|_| "Local API port is unavailable")?;
+    let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    struct SupervisorPortFile(std::path::PathBuf);
+    impl Drop for SupervisorPortFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let port_file_path = engine.data_directory().join("supervisor-port.txt");
+    let port_tmp_path = engine.data_directory().join("supervisor-port.txt.tmp");
+    let _supervisor_port_file = if std::fs::write(&port_tmp_path, bound_port.to_string()).is_ok()
+        && platform::replace_file(&port_tmp_path, &port_file_path).is_ok()
+    {
+        Some(SupervisorPortFile(port_file_path))
+    } else {
+        let _ = std::fs::remove_file(&port_tmp_path);
+        None
+    };
     engine.spawn();
     let api_engine = engine.clone();
     runtime.spawn(async move {

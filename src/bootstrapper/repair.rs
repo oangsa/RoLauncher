@@ -14,6 +14,26 @@ pub fn inspect_managed_health(
     let Ok(state) = layout.load_state() else {
         return (InstallHealth::Error, None);
     };
+    if let Some(pending) = &state.pending_transaction {
+        let summary = match &pending.last_error {
+            Some(err) => format!(
+                "Interrupted installation transaction ({}) requires recovery: {err}",
+                pending.target_version_guid
+            ),
+            None => format!(
+                "Interrupted installation transaction ({}) is pending recovery.",
+                pending.target_version_guid
+            ),
+        };
+        return (
+            InstallHealth::Error,
+            Some(IntegrityReport {
+                healthy: false,
+                summary,
+                ..Default::default()
+            }),
+        );
+    }
     let Some(active_guid) = state.active_version_guid.as_deref() else {
         return (InstallHealth::NotInstalled, None);
     };

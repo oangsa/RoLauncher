@@ -8,6 +8,9 @@ use super::storage::{
 };
 use super::validation::{decode_and_verify_png, is_reparse_or_symlink};
 use crate::fastflags::{RobloxInstallationReport, sha256_hex};
+use crate::roblox_install::{
+    InstallRootKind, canonical_root_path_string, installation_key, parse_installation_key,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -231,6 +234,94 @@ pub fn discover_installed_font_families(
     out
 }
 
+fn active_installation_id_for(
+    versions_root: &Path,
+    install: &RobloxInstallationReport,
+) -> Option<String> {
+    install.active_installation_id.clone().or_else(|| {
+        install
+            .active_version
+            .as_deref()
+            .map(|ver| installation_key(install.install_root_kind, versions_root, ver))
+    })
+}
+
+fn is_physically_replaced(state: &AppliedVersionState, install: &RobloxInstallationReport) -> bool {
+    install.active_instance_id.is_some() && state.instance_token != install.active_instance_id
+}
+
+/// Resolves the `applied_versions` entry for `install`, safely falling back to a legacy
+/// bare `version-*` key strictly for `InstallRootKind::Official`.
+pub fn resolve_applied_version_entry<'a>(
+    versions_root: &Path,
+    install: &RobloxInstallationReport,
+    saved: &'a SavedCustomization,
+) -> Option<(String, &'a AppliedVersionState)> {
+    let active_ver = install.active_version.as_deref()?;
+    let install_id = active_installation_id_for(versions_root, install)?;
+    if let Some(state) = saved.applied_versions.get(&install_id) {
+        return Some((install_id, state));
+    }
+    if install.install_root_kind == InstallRootKind::Official
+        && let Some(legacy_state) = saved.applied_versions.get(active_ver)
+        && legacy_state.install_root_kind.is_none()
+        && legacy_state.versions_root.is_none()
+    {
+        return Some((active_ver.to_string(), legacy_state));
+    }
+    None
+}
+
+fn resolve_entry_root_and_version(
+    key: &str,
+    state: &AppliedVersionState,
+    current_root: &Path,
+    current_kind: InstallRootKind,
+) -> Option<(PathBuf, String, InstallRootKind)> {
+    if let Some(root_str) = state.versions_root.as_deref() {
+        let ver = state
+            .version
+            .clone()
+            .or_else(|| parse_installation_key(key).map(|(_, _, v)| v.to_string()))?;
+        return Some((
+            PathBuf::from(root_str),
+            ver,
+            state.install_root_kind.unwrap_or(InstallRootKind::Official),
+        ));
+    }
+    if let Some((kind_opt, _hash, ver)) = parse_installation_key(key) {
+        match kind_opt {
+            None => {
+                if current_kind == InstallRootKind::Official && current_root.is_dir() {
+                    return Some((
+                        current_root.to_path_buf(),
+                        ver.to_string(),
+                        InstallRootKind::Official,
+                    ));
+                }
+                if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                    let official_root = PathBuf::from(local).join("Roblox").join("Versions");
+                    if official_root.is_dir() {
+                        return Some((official_root, ver.to_string(), InstallRootKind::Official));
+                    }
+                }
+                None
+            }
+            Some(kind) => {
+                if kind == current_kind
+                    && current_root.is_dir()
+                    && installation_key(kind, current_root, ver) == key
+                {
+                    return Some((current_root.to_path_buf(), ver.to_string(), kind));
+                }
+                None
+            }
+        }
+    } else {
+        None
+    }
+}
+
 /// Reads the default Roblox cursor PNG bytes (preferring backed-up originals if already modified).
 pub fn read_default_cursor_preview(
     versions_root: &Path,
@@ -248,13 +339,30 @@ pub fn read_default_cursor_preview(
     else {
         return Ok(None);
     };
+    let install_key = active_installation_id_for(versions_root, install)
+        .unwrap_or_else(|| active_ver.to_string());
 
-    if let Some(orig) = originals.get_entry(active_ver, slot.roblox_relative_path) {
+    if let Some(orig) = originals
+        .get_entry_checked_for(
+            &install_key,
+            install.install_root_kind,
+            active_ver,
+            slot.roblox_relative_path,
+        )
+        .ok()
+        .flatten()
+    {
         if !orig.existed {
             return Ok(None);
         }
         if let Some(sha) = &orig.sha256
-            && let Ok(bytes) = originals.read_original(active_ver, slot.roblox_relative_path, sha)
+            && let Ok(bytes) = originals.read_original_for(
+                &install_key,
+                install.install_root_kind,
+                active_ver,
+                slot.roblox_relative_path,
+                sha,
+            )
             && decode_and_verify_png(&bytes).is_ok()
         {
             return Ok(Some(bytes));
@@ -286,6 +394,7 @@ struct DesiredTarget {
 fn build_desired_targets(
     versions_root: &Path,
     install: &RobloxInstallationReport,
+    install_key: &str,
     asset_store: &AssetStore,
     originals: &OriginalsStore,
     previous_owned: &BTreeMap<String, AppliedFileOwnership>,
@@ -347,7 +456,9 @@ fn build_desired_targets(
                 if let Some(patched) = build_patched_family_json(
                     versions_root,
                     ver_dir,
+                    install.install_root_kind,
                     active_ver,
+                    install_key,
                     originals,
                     previous_owned,
                     &fam_rel,
@@ -376,10 +487,13 @@ fn build_desired_targets(
     Ok(desired)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_patched_family_json(
     versions_root: &Path,
     ver_dir: &Path,
+    root_kind: InstallRootKind,
     active_ver: &str,
+    install_key: &str,
     originals: &OriginalsStore,
     previous_owned: &BTreeMap<String, AppliedFileOwnership>,
     fam_rel: &str,
@@ -396,10 +510,10 @@ fn build_patched_family_json(
             ))
         })?;
         originals
-            .read_original(active_ver, fam_rel, expected_sha)
+            .read_original_for(install_key, root_kind, active_ver, fam_rel, expected_sha)
             .map_err(CustomizationSyncError::BackupFailed)?
     } else if let Some(orig) = originals
-        .get_entry_checked(active_ver, fam_rel)
+        .get_entry_checked_for(install_key, root_kind, active_ver, fam_rel)
         .map_err(CustomizationSyncError::BackupFailed)?
         && orig.existed
     {
@@ -409,7 +523,7 @@ fn build_patched_family_json(
             ))
         })?;
         originals
-            .read_original(active_ver, fam_rel, sha)
+            .read_original_for(install_key, root_kind, active_ver, fam_rel, sha)
             .map_err(CustomizationSyncError::BackupFailed)?
     } else {
         let disk_path = verified_content_target(versions_root, ver_dir, fam_rel)?;
@@ -546,16 +660,18 @@ pub fn collect_candidate_paths(
 ) -> Result<BTreeSet<String>, CustomizationSyncError> {
     let mut paths = BTreeSet::new();
     let empty_files = BTreeMap::new();
-    let previous_owned = install
-        .active_version
-        .as_deref()
-        .and_then(|v| previous_saved.applied_versions.get(v))
-        .map(|v| &v.files)
+    let resolved_prev = resolve_applied_version_entry(versions_root, install, previous_saved);
+    let previous_owned = resolved_prev
+        .filter(|(_, st)| !is_physically_replaced(st, install))
+        .map(|(_, v)| &v.files)
         .unwrap_or(&empty_files);
+    let install_key = active_installation_id_for(versions_root, install)
+        .unwrap_or_else(|| install.active_version.clone().unwrap_or_default());
     paths.extend(previous_owned.keys().cloned());
     let desired = build_desired_targets(
         versions_root,
         install,
+        &install_key,
         asset_store,
         originals,
         previous_owned,
@@ -595,13 +711,18 @@ pub fn recover_pending_sync(
         return Ok(PendingRecoveryOutcome::AlreadyCommitted);
     }
 
-    let versions_root = Path::new(&journal.versions_root);
+    let default_versions_root = Path::new(&journal.versions_root);
     let mut restored_files = 0usize;
     let mut removed_files = 0usize;
     let mut preserved_external = Vec::new();
     let mut errors = Vec::new();
 
     for ver_journal in &journal.versions {
+        let versions_root = ver_journal
+            .versions_root
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or(default_versions_root);
         let ver_dir = versions_root.join(&ver_journal.version);
         for file in &ver_journal.files {
             let target = match verified_content_target(versions_root, &ver_dir, &file.rel_path) {
@@ -823,16 +944,23 @@ impl PlannedFileOp {
 }
 
 #[derive(Clone, Debug)]
+struct PlannedTargetOps {
+    versions_root: PathBuf,
+    version: String,
+    ops: Vec<PlannedFileOp>,
+}
+
+#[derive(Clone, Debug)]
 pub struct PreparedSyncPlan {
     versions_root: PathBuf,
-    ops_by_version: BTreeMap<String, Vec<PlannedFileOp>>,
+    ops_by_target: BTreeMap<String, PlannedTargetOps>,
     pub next_saved: SavedCustomization,
     pub target_state_sha256: String,
 }
 
 impl PreparedSyncPlan {
     pub fn has_disk_changes(&self) -> bool {
-        !self.ops_by_version.is_empty()
+        !self.ops_by_target.is_empty()
     }
 }
 
@@ -857,22 +985,42 @@ pub fn prepare_sync_plan(
         .map(String::as_str)
         .collect();
     let root_valid = versions_root.is_dir() && !is_reparse_or_symlink(versions_root);
-    let mut ops_by_version: BTreeMap<String, Vec<PlannedFileOp>> = BTreeMap::new();
+    let mut ops_by_target: BTreeMap<String, PlannedTargetOps> = BTreeMap::new();
 
     if !next_saved.sync_enabled || next_saved.slots.is_empty() {
-        for (ver, prev_ver_state) in &previous_saved.applied_versions {
-            if !root_valid {
+        for (key, prev_ver_state) in &previous_saved.applied_versions {
+            let Some((entry_root, entry_ver, entry_kind)) = resolve_entry_root_and_version(
+                key,
+                prev_ver_state,
+                versions_root,
+                install.install_root_kind,
+            ) else {
+                continue;
+            };
+            let entry_root_valid = entry_root.is_dir() && !is_reparse_or_symlink(&entry_root);
+            if !entry_root_valid {
                 continue;
             }
-            if installed_set.contains(ver.as_str()) {
-                let ver_dir = versions_root.join(ver);
+            let same_root_as_active = root_valid
+                && canonical_root_path_string(&entry_root)
+                    == canonical_root_path_string(versions_root);
+            let ver_dir = entry_root.join(&entry_ver);
+            let target_present = if same_root_as_active && !installed_set.is_empty() {
+                installed_set.contains(entry_ver.as_str())
+            } else {
+                ver_dir.is_dir()
+                    && !is_reparse_or_symlink(&ver_dir)
+                    && ver_dir.join("RobloxPlayerBeta.exe").is_file()
+            };
+
+            if target_present {
                 let mut ver_ops = Vec::new();
                 for (rel, ownership) in &prev_ver_state.files {
-                    let target = verified_content_target(versions_root, &ver_dir, rel)?;
+                    let target = verified_content_target(&entry_root, &ver_dir, rel)?;
                     if target.is_file() {
                         let disk_bytes = std::fs::read(&target).map_err(|e| {
                             CustomizationSyncError::Io(format!(
-                                "Unable to read '{rel}' in {ver}: {e}"
+                                "Unable to read '{rel}' in {entry_ver}: {e}"
                             ))
                         })?;
                         if sha256_hex(&disk_bytes) != ownership.applied_sha256 {
@@ -883,11 +1031,11 @@ pub fn prepare_sync_plan(
                             let expected_sha =
                                 ownership.original_sha256.as_deref().ok_or_else(|| {
                                     CustomizationSyncError::BackupFailed(format!(
-                                        "Missing original SHA-256 for '{rel}' in {ver}."
+                                        "Missing original SHA-256 for '{rel}' in {entry_ver}."
                                     ))
                                 })?;
                             let orig_bytes = originals
-                                .read_original(ver, rel, expected_sha)
+                                .read_original_for(key, entry_kind, &entry_ver, rel, expected_sha)
                                 .map_err(CustomizationSyncError::BackupFailed)?;
                             if ownership.applied_sha256 != expected_sha {
                                 ver_ops.push(PlannedFileOp::Write {
@@ -903,22 +1051,25 @@ pub fn prepare_sync_plan(
                         }
                     } else if target.exists() {
                         return Err(CustomizationSyncError::UnsafePath(format!(
-                            "Target path '{rel}' in {ver} is not a regular file."
+                            "Target path '{rel}' in {entry_ver} is not a regular file."
                         )));
                     }
                 }
                 if !ver_ops.is_empty() {
-                    ops_by_version.insert(ver.clone(), ver_ops);
+                    ops_by_target.insert(
+                        key.clone(),
+                        PlannedTargetOps {
+                            versions_root: entry_root,
+                            version: entry_ver,
+                            ops: ver_ops,
+                        },
+                    );
                 }
-                next_saved.applied_versions.remove(ver);
+                next_saved.applied_versions.remove(key);
             } else {
-                let ver_dir = versions_root.join(ver);
                 match std::fs::symlink_metadata(&ver_dir) {
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::NotFound
-                            && !installed_set.is_empty() =>
-                    {
-                        next_saved.applied_versions.remove(ver);
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        next_saved.applied_versions.remove(key);
                     }
                     _ => {
                         // Unavailable installation: preserve ownership until cleanup is verified.
@@ -929,8 +1080,16 @@ pub fn prepare_sync_plan(
 
         if next_saved.applied_versions.is_empty() {
             next_saved.last_applied_version = None;
+            next_saved.last_applied_installation_id = None;
+            next_saved.last_applied_at = None;
+        } else if let Some(last_id) = &next_saved.last_applied_installation_id
+            && !next_saved.applied_versions.contains_key(last_id)
+        {
+            next_saved.last_applied_version = None;
+            next_saved.last_applied_installation_id = None;
             next_saved.last_applied_at = None;
         } else if let Some(last_ver) = &next_saved.last_applied_version
+            && next_saved.last_applied_installation_id.is_none()
             && !next_saved.applied_versions.contains_key(last_ver)
         {
             next_saved.last_applied_version = None;
@@ -940,7 +1099,7 @@ pub fn prepare_sync_plan(
         let target_state_sha256 = saved_state_fingerprint(&next_saved);
         return Ok(PreparedSyncPlan {
             versions_root: versions_root.to_path_buf(),
-            ops_by_version,
+            ops_by_target,
             next_saved,
             target_state_sha256,
         });
@@ -953,16 +1112,31 @@ pub fn prepare_sync_plan(
         ));
     };
 
+    let active_install_id = active_installation_id_for(versions_root, install)
+        .unwrap_or_else(|| installation_key(install.install_root_kind, versions_root, active_ver));
+    let resolved_prev = resolve_applied_version_entry(versions_root, install, previous_saved);
+    let legacy_migrated_key = resolved_prev
+        .as_ref()
+        .map(|(k, _)| k.clone())
+        .filter(|k| k != &active_install_id);
+    let physically_replaced = resolved_prev
+        .as_ref()
+        .is_some_and(|(_, st)| is_physically_replaced(st, install));
+
     let empty_files = BTreeMap::new();
-    let previous_owned = previous_saved
-        .applied_versions
-        .get(active_ver)
-        .map(|v| &v.files)
-        .unwrap_or(&empty_files);
+    let previous_owned = if physically_replaced {
+        &empty_files
+    } else {
+        resolved_prev
+            .as_ref()
+            .map(|(_, v)| &v.files)
+            .unwrap_or(&empty_files)
+    };
 
     let desired = build_desired_targets(
         versions_root,
         install,
+        &active_install_id,
         asset_store,
         originals,
         previous_owned,
@@ -1028,17 +1202,37 @@ pub fn prepare_sync_plan(
                         "Missing original SHA-256 for '{rel}' in {active_ver}."
                     ))
                 })?;
+                let orig_key = resolved_prev
+                    .as_ref()
+                    .map(|(k, _)| k.as_str())
+                    .unwrap_or(active_install_id.as_str());
                 let _ = originals
-                    .read_original(active_ver, rel, expected_sha)
+                    .read_original_for(
+                        orig_key,
+                        install.install_root_kind,
+                        active_ver,
+                        rel,
+                        expected_sha,
+                    )
                     .map_err(CustomizationSyncError::BackupFailed)?;
-                captured_originals.insert(
-                    rel.clone(),
+                let entry = if orig_key != active_install_id {
+                    originals
+                        .ensure_captured_for(
+                            &active_install_id,
+                            install.install_root_kind,
+                            active_ver,
+                            rel,
+                            &target,
+                        )
+                        .map_err(CustomizationSyncError::BackupFailed)?
+                } else {
                     OriginalFileEntry {
                         existed: true,
                         sha256: Some(expected_sha.to_string()),
                         backup_rel_path: Some(rel.clone()),
-                    },
-                );
+                    }
+                };
+                captured_originals.insert(rel.clone(), entry);
             } else {
                 captured_originals.insert(
                     rel.clone(),
@@ -1051,7 +1245,13 @@ pub fn prepare_sync_plan(
             }
         } else {
             let entry = originals
-                .ensure_captured(active_ver, rel, &target)
+                .ensure_captured_for(
+                    &active_install_id,
+                    install.install_root_kind,
+                    active_ver,
+                    rel,
+                    &target,
+                )
                 .map_err(CustomizationSyncError::BackupFailed)?;
             captured_originals.insert(rel.clone(), entry);
         }
@@ -1104,8 +1304,18 @@ pub fn prepare_sync_plan(
                     "Missing original SHA-256 for '{rel}'."
                 ))
             })?;
+            let orig_key = resolved_prev
+                .as_ref()
+                .map(|(k, _)| k.as_str())
+                .unwrap_or(active_install_id.as_str());
             let orig_bytes = originals
-                .read_original(active_ver, rel, expected_sha)
+                .read_original_for(
+                    orig_key,
+                    install.install_root_kind,
+                    active_ver,
+                    rel,
+                    expected_sha,
+                )
                 .map_err(CustomizationSyncError::BackupFailed)?;
             if ownership.applied_sha256 != expected_sha {
                 active_ops.push(PlannedFileOp::Write {
@@ -1122,37 +1332,63 @@ pub fn prepare_sync_plan(
     }
 
     if !active_ops.is_empty() {
-        ops_by_version.insert(active_ver.clone(), active_ops);
+        ops_by_target.insert(
+            active_install_id.clone(),
+            PlannedTargetOps {
+                versions_root: versions_root.to_path_buf(),
+                version: active_ver.clone(),
+                ops: active_ops,
+            },
+        );
     }
 
-    if root_valid && !installed_set.is_empty() {
-        next_saved.applied_versions.retain(|ver, _| {
-            if ver == active_ver || installed_set.contains(ver.as_str()) {
+    if let Some(legacy_key) = legacy_migrated_key {
+        next_saved.applied_versions.remove(&legacy_key);
+    }
+
+    if root_valid {
+        next_saved.applied_versions.retain(|key, st| {
+            if key == &active_install_id {
+                return true;
+            }
+            let Some((entry_root, entry_ver, _)) =
+                resolve_entry_root_and_version(key, st, versions_root, install.install_root_kind)
+            else {
+                return true;
+            };
+            if !entry_root.is_dir() || is_reparse_or_symlink(&entry_root) {
                 return true;
             }
             !matches!(
-                std::fs::symlink_metadata(versions_root.join(ver)),
+                std::fs::symlink_metadata(entry_root.join(entry_ver)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound
             )
         });
     }
 
     let now = Utc::now();
+    let root_norm = canonical_root_path_string(versions_root);
     if !next_owned.is_empty() {
         next_saved.applied_versions.insert(
-            active_ver.clone(),
+            active_install_id.clone(),
             AppliedVersionState {
                 applied_at: now,
                 files: next_owned,
                 applied_revision: Some(next_saved.revision),
+                version: Some(active_ver.clone()),
+                install_root_kind: Some(install.install_root_kind),
+                versions_root: Some(root_norm),
+                instance_token: install.active_instance_id.clone(),
             },
         );
         next_saved.last_applied_version = Some(active_ver.clone());
+        next_saved.last_applied_installation_id = Some(active_install_id);
         next_saved.last_applied_at = Some(now);
     } else {
-        next_saved.applied_versions.remove(active_ver);
-        if next_saved.last_applied_version.as_deref() == Some(active_ver.as_str()) {
+        next_saved.applied_versions.remove(&active_install_id);
+        if next_saved.last_applied_installation_id.as_deref() == Some(active_install_id.as_str()) {
             next_saved.last_applied_version = None;
+            next_saved.last_applied_installation_id = None;
             next_saved.last_applied_at = None;
         }
     }
@@ -1160,20 +1396,19 @@ pub fn prepare_sync_plan(
     let target_state_sha256 = saved_state_fingerprint(&next_saved);
     Ok(PreparedSyncPlan {
         versions_root: versions_root.to_path_buf(),
-        ops_by_version,
+        ops_by_target,
         next_saved,
         target_state_sha256,
     })
 }
 
 fn apply_planned_ops(
-    versions_root: &Path,
-    ops_by_version: &BTreeMap<String, Vec<PlannedFileOp>>,
+    ops_by_target: &BTreeMap<String, PlannedTargetOps>,
 ) -> Result<(), CustomizationSyncError> {
-    for (ver, ops) in ops_by_version {
-        let ver_dir = versions_root.join(ver);
-        for op in ops {
-            let dest = verified_content_target(versions_root, &ver_dir, op.rel_path())?;
+    for target in ops_by_target.values() {
+        let ver_dir = target.versions_root.join(&target.version);
+        for op in &target.ops {
+            let dest = verified_content_target(&target.versions_root, &ver_dir, op.rel_path())?;
             match op {
                 PlannedFileOp::Write { bytes, .. } => write_target_file_atomic(&dest, bytes)?,
                 PlannedFileOp::Delete { rel_path } => {
@@ -1201,18 +1436,18 @@ pub fn execute_sync_plan_durable(
     previous_revision: u64,
     target_revision: Option<u64>,
 ) -> Result<bool, CustomizationSyncError> {
-    if plan.ops_by_version.is_empty() {
+    if plan.ops_by_target.is_empty() {
         return Ok(false);
     }
 
-    let mut journal_versions = Vec::with_capacity(plan.ops_by_version.len());
-    for (ver, ops) in &plan.ops_by_version {
-        let ver_dir = plan.versions_root.join(ver);
-        let mut files = Vec::with_capacity(ops.len());
-        for op in ops {
-            let target = verified_content_target(&plan.versions_root, &ver_dir, op.rel_path())?;
-            let pre_bytes = if target.is_file() {
-                Some(std::fs::read(&target).map_err(|e| {
+    let mut journal_versions = Vec::with_capacity(plan.ops_by_target.len());
+    for target in plan.ops_by_target.values() {
+        let ver_dir = target.versions_root.join(&target.version);
+        let mut files = Vec::with_capacity(target.ops.len());
+        for op in &target.ops {
+            let dest = verified_content_target(&target.versions_root, &ver_dir, op.rel_path())?;
+            let pre_bytes = if dest.is_file() {
+                Some(std::fs::read(&dest).map_err(|e| {
                     CustomizationSyncError::Io(format!(
                         "Unable to snapshot '{}' before sync: {e}",
                         op.rel_path()
@@ -1223,11 +1458,15 @@ pub fn execute_sync_plan_durable(
             };
             files.push((op.rel_path().to_string(), pre_bytes, op.target_sha256()));
         }
-        journal_versions.push((ver.clone(), files));
+        journal_versions.push((
+            target.version.clone(),
+            Some(target.versions_root.to_string_lossy().into_owned()),
+            files,
+        ));
     }
 
     pending
-        .begin_transaction(
+        .begin_transaction_multi(
             operation,
             &plan.versions_root,
             previous_revision,
@@ -1237,7 +1476,7 @@ pub fn execute_sync_plan_durable(
         )
         .map_err(CustomizationSyncError::Io)?;
 
-    if let Err(err) = apply_planned_ops(&plan.versions_root, &plan.ops_by_version) {
+    if let Err(err) = apply_planned_ops(&plan.ops_by_target) {
         return match recover_pending_sync(pending, previous_saved) {
             Ok(_) => Err(err),
             Err(rb_err) => Err(CustomizationSyncError::Io(format!(
@@ -1255,7 +1494,7 @@ pub fn execute_sync_plan_durable(
 /// - Phase 1 verifies all paths, detects external edits, creates required backups, and captures
 ///   original Roblox assets BEFORE any Roblox file is modified.
 /// - Phase 2 writes/restores atomically; if any write fails, `rollback` restores pre-op state.
-/// - Ownership is strictly scoped per `version-*` directory.
+/// - Ownership is strictly scoped per physical installation (`<kind>_<root_hash>_<version>`).
 #[allow(clippy::too_many_arguments)]
 pub fn synchronize_customization(
     versions_root: &Path,
@@ -1280,13 +1519,13 @@ pub fn synchronize_customization(
     )?;
 
     let mut multi_rollbacks = Vec::new();
-    if rollback.is_none() || plan.ops_by_version.len() > 1 {
-        for (ver, ops) in &plan.ops_by_version {
+    if rollback.is_none() || plan.ops_by_target.len() > 1 {
+        for target in plan.ops_by_target.values() {
             let ver_install = RobloxInstallationReport {
-                installed_versions: vec![ver.clone()],
-                active_version: Some(ver.clone()),
+                installed_versions: vec![target.version.clone()],
+                active_version: Some(target.version.clone()),
                 selection_reason: install.selection_reason,
-                active_version_dir: Some(versions_root.join(ver)),
+                active_version_dir: Some(target.versions_root.join(&target.version)),
                 client_settings_relative_path: None,
                 client_settings_exists: false,
                 protocol_handler_kind: install.protocol_handler_kind,
@@ -1295,17 +1534,27 @@ pub fn synchronize_customization(
                 target_mismatch: install.target_mismatch,
                 mismatch_reason: install.mismatch_reason.clone(),
                 active_executable_path: None,
+                install_root_kind: install.install_root_kind,
+                versions_root_path: Some(canonical_root_path_string(&target.versions_root)),
+                active_installation_id: None,
+                active_instance_id: None,
             };
-            let paths: BTreeSet<String> = ops.iter().map(|o| o.rel_path().to_string()).collect();
-            if let Some(rb) =
-                CustomizationRollback::capture_for_paths(versions_root, &ver_install, &paths)?
-            {
+            let paths: BTreeSet<String> = target
+                .ops
+                .iter()
+                .map(|o| o.rel_path().to_string())
+                .collect();
+            if let Some(rb) = CustomizationRollback::capture_for_paths(
+                &target.versions_root,
+                &ver_install,
+                &paths,
+            )? {
                 multi_rollbacks.push(rb);
             }
         }
     }
 
-    if let Err(err) = apply_planned_ops(&plan.versions_root, &plan.ops_by_version) {
+    if let Err(err) = apply_planned_ops(&plan.ops_by_target) {
         if let Some(rb) = rollback {
             let _ = rb.restore();
         }
@@ -1317,6 +1566,15 @@ pub fn synchronize_customization(
 
     *saved = plan.next_saved;
     Ok(())
+}
+
+/// Returns `true` when `state` for `install` is stale (replaced on disk or mismatched with `saved`).
+pub fn is_installation_state_stale(
+    state: &AppliedVersionState,
+    saved: &SavedCustomization,
+    install: &RobloxInstallationReport,
+) -> bool {
+    is_physically_replaced(state, install) || is_version_state_stale(state, saved)
 }
 
 /// Returns `true` when `state` in `applied_versions` no longer matches `saved` configuration.
@@ -1396,11 +1654,8 @@ pub fn inspect_customization_status(
             shared_scope_notice,
             restart_required: false,
             conflicted_files: Vec::new(),
-            owned_file_count: install
-                .active_version
-                .as_deref()
-                .and_then(|v| saved.applied_versions.get(v))
-                .map_or(0, |v| v.files.len()),
+            owned_file_count: resolve_applied_version_entry(versions_root, install, saved)
+                .map_or(0, |(_, v)| v.files.len()),
             pending_interrupted: true,
             unresolved_versions,
             recovery_error,
@@ -1408,12 +1663,31 @@ pub fn inspect_customization_status(
     }
 
     if (!saved.sync_enabled || saved.slots.is_empty()) && !saved.applied_versions.is_empty() {
-        let unresolved_versions: Vec<String> = saved.applied_versions.keys().cloned().collect();
-        let owned_file_count = install
-            .active_version
-            .as_deref()
-            .and_then(|v| saved.applied_versions.get(v))
-            .map(|v| v.files.len())
+        let mut version_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for (k, v) in &saved.applied_versions {
+            let ver = v
+                .version
+                .clone()
+                .unwrap_or_else(|| crate::roblox_install::installation_key_version(k).to_string());
+            *version_counts.entry(ver).or_insert(0) += 1;
+        }
+        let unresolved_versions: Vec<String> = saved
+            .applied_versions
+            .iter()
+            .map(|(k, v)| {
+                let ver = v.version.clone().unwrap_or_else(|| {
+                    crate::roblox_install::installation_key_version(k).to_string()
+                });
+                if version_counts.get(&ver).copied().unwrap_or(0) > 1 {
+                    let kind = v.install_root_kind.unwrap_or(InstallRootKind::Official);
+                    format!("{}:{ver}", kind.as_str())
+                } else {
+                    ver
+                }
+            })
+            .collect();
+        let owned_file_count = resolve_applied_version_entry(versions_root, install, saved)
+            .map(|(_, v)| v.files.len())
             .unwrap_or_else(|| saved.applied_versions.values().map(|v| v.files.len()).sum());
         return CustomizationSyncStatus {
             kind: CustomizationSyncStatusKind::CleanupPending,
@@ -1449,6 +1723,13 @@ pub fn inspect_customization_status(
         };
     };
 
+    let resolved_entry = resolve_applied_version_entry(versions_root, install, saved);
+    let ver_state = resolved_entry
+        .as_ref()
+        .filter(|(_, st)| !is_physically_replaced(st, install))
+        .map(|(_, st)| *st);
+    let owned_file_count = ver_state.map_or(0, |v| v.files.len());
+
     if saved.sync_enabled
         && !saved.slots.is_empty()
         && install.target_mismatch
@@ -1461,18 +1742,12 @@ pub fn inspect_customization_status(
             shared_scope_notice,
             restart_required: running_roblox_count > 0,
             conflicted_files: Vec::new(),
-            owned_file_count: saved
-                .applied_versions
-                .get(active_ver)
-                .map_or(0, |v| v.files.len()),
+            owned_file_count,
             pending_interrupted: false,
             unresolved_versions: Vec::new(),
             recovery_error: None,
         };
     }
-
-    let ver_state = saved.applied_versions.get(active_ver);
-    let owned_file_count = ver_state.map_or(0, |v| v.files.len());
 
     if !saved.sync_enabled {
         return CustomizationSyncStatus {
@@ -1541,7 +1816,7 @@ pub fn inspect_customization_status(
         };
     }
 
-    if ver_state.is_none_or(|state| is_version_state_stale(state, saved)) {
+    if ver_state.is_none_or(|state| is_installation_state_stale(state, saved, install)) {
         return CustomizationSyncStatus {
             kind: CustomizationSyncStatusKind::VersionUpdateDetected,
             message: format!(

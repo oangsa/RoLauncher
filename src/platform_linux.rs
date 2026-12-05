@@ -674,6 +674,10 @@ pub fn sample_native_resources(
 
 pub fn reset_native_resources() {}
 
+pub fn player_executable_path(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -157,14 +157,20 @@ type OwnedLogsHook = Arc<
         + Send
         + Sync,
 >;
+#[cfg(test)]
+pub(crate) type ProtocolLaunchHook =
+    Arc<dyn Fn(&std::path::Path, &str) -> Result<(), String> + Send + Sync>;
 
-/// Strict Partial Lock Hierarchy (Level 1 -> Level 2 -> Level 3 -> Level 4)
+/// Strict Partial Lock Hierarchy (Level 1 -> Level 7)
 /// Locks must ALWAYS be acquired in top-to-bottom order to guarantee provable ordering and zero AB-BA deadlocks:
 ///
 /// 1. `launch_slot`: Tokio Mutex (async, held only by `launch_one` to serialize launch attempts across accounts)
-/// 2. `dispatch_lock`: std Mutex (synchronous, serializes dispatch authorization, OS `effect()` submission, gate disable, shutdown completion boundary, and `execute_command`)
-/// 3. `state`: std Mutex (synchronous, held during state transactions, snapshot reads, and account updates)
-/// 4. `launch_coordinator`: std Mutex (synchronous leaf lock, held only for brief coordinator updates; NEVER acquires `state` or `dispatch_lock`)
+/// 2. `bootstrapper_op_lock`: Tokio Mutex (async, serializes managed install/update/repair operations and pin issuance)
+/// 3. `customization_sync_lock`: std Mutex (synchronous, serializes Client Customization disk+backup transactions)
+/// 4. `fastflag_sync_lock`: std Mutex (synchronous, serializes ClientAppSettings.json disk+backup transactions)
+/// 5. `dispatch_lock`: std Mutex (synchronous, serializes dispatch authorization, OS `effect()` submission, gate disable, shutdown completion boundary, and `execute_command`)
+/// 6. `state`: std Mutex (synchronous, held during state transactions, snapshot reads, and account updates)
+/// 7. Leaf locks (`launch_coordinator`, `launch_pins`, `fastflag_runtime`): std Mutexes; NEVER acquire any higher lock.
 #[derive(Default)]
 struct FastFlagRuntimeDiagnostics {
     last_sync_error: Option<String>,
@@ -192,6 +198,7 @@ struct Inner {
     bootstrapper_op_lock: Arc<tokio::sync::Mutex<()>>,
     bootstrapper_progress: Arc<Mutex<crate::bootstrapper::BootstrapperProgress>>,
     bootstrapper_cancel: Arc<AtomicBool>,
+    launch_pins: Mutex<bootstrapper::ActiveLaunchState>,
     launch_slot: tokio::sync::Mutex<()>,
     dispatch_lock: Mutex<()>,
     launch_coordinator: Mutex<LaunchCoordinator>,
@@ -223,11 +230,24 @@ struct Inner {
     #[cfg(test)]
     fail_next_fastflag_backup: Arc<AtomicBool>,
     #[cfg(test)]
+    fail_next_fastflag_sync: Arc<AtomicBool>,
+    #[cfg(test)]
     fail_next_customization_backup: Arc<AtomicBool>,
     #[cfg(test)]
     fail_next_original_capture: Arc<AtomicBool>,
     #[cfg(test)]
     abort_before_customization_db_commit: Arc<AtomicBool>,
+    #[cfg(test)]
+    protocol_registry_override:
+        Mutex<Option<Arc<dyn crate::bootstrapper::protocol::ProtocolRegistryStore>>>,
+    #[cfg(test)]
+    bootstrapper_endpoints_override:
+        Mutex<Option<crate::bootstrapper::distribution::DistributionEndpoints>>,
+    #[cfg(test)]
+    bootstrapper_auth_policy_override:
+        Mutex<Option<crate::bootstrapper::integrity::AuthenticodePolicy>>,
+    #[cfg(test)]
+    protocol_launch_hook: Mutex<Option<ProtocolLaunchHook>>,
 }
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
@@ -307,6 +327,12 @@ const OWNERSHIP_TIMEOUT_ERROR: &str = "Launch tracker has no verified instance. 
 const STARTUP_UNRESOLVED_ERROR: &str = "Roblox did not confirm client startup within the readiness window. Automatic launch is paused while watching for a late client; inspect Roblox or use Stop before retrying";
 const FASTFLAGS_BUSY_WAIT_ERROR: &str =
     "Waiting for the FastFlag configuration operation to finish";
+const CONFIGURATION_BUSY_WAIT_ERROR: &str =
+    "Waiting for the Client Customization configuration operation to finish";
+const LAUNCH_TARGET_CHANGED_WAIT_ERROR: &str =
+    "Roblox installation mode changed during launch preparation; retrying with updated target";
+const LAUNCH_TARGET_UPDATED_WAIT_ERROR: &str =
+    "Roblox installation updated during launch preparation; retrying with updated target";
 const FASTFLAGS_LAUNCH_WARNING: &str =
     "FastFlags could not be verified for this launch. Review Settings > Roblox.";
 const STARTUP_IN_PROGRESS_WAIT_ERROR: &str = "Roblox startup is still in progress; waiting for verified client ownership before starting the next account";
@@ -866,7 +892,14 @@ impl Engine {
         let initial_launch_allowed = launch_allowed.load(Ordering::Acquire);
         let managed_versions_dir = store.directory.join("roblox").join("Versions");
         platform::register_managed_versions_root(Some(managed_versions_dir));
-        let _ = crate::bootstrapper::recovery::recover_interrupted_installs(&store.directory);
+        if let Err(err) =
+            crate::bootstrapper::recovery::recover_interrupted_installs(&store.directory)
+        {
+            journal.record(
+                "bootstrapper_recovery_failed",
+                serde_json::json!({ "error": err }),
+            );
+        }
         let engine = Self(Arc::new(Inner {
             launch_slot: tokio::sync::Mutex::new(()),
             dispatch_lock: Mutex::new(()),
@@ -899,11 +932,21 @@ impl Engine {
             #[cfg(test)]
             fail_next_fastflag_backup: Default::default(),
             #[cfg(test)]
+            fail_next_fastflag_sync: Default::default(),
+            #[cfg(test)]
             fail_next_customization_backup: Default::default(),
             #[cfg(test)]
             fail_next_original_capture: Default::default(),
             #[cfg(test)]
             abort_before_customization_db_commit: Default::default(),
+            #[cfg(test)]
+            protocol_registry_override: Mutex::new(None),
+            #[cfg(test)]
+            bootstrapper_endpoints_override: Mutex::new(None),
+            #[cfg(test)]
+            bootstrapper_auth_policy_override: Mutex::new(None),
+            #[cfg(test)]
+            protocol_launch_hook: Mutex::new(None),
             state: Mutex::new(State {
                 active_multi_instance,
                 launch_allowed: initial_launch_allowed,
@@ -933,8 +976,10 @@ impl Engine {
                 crate::bootstrapper::BootstrapperProgress::default(),
             )),
             bootstrapper_cancel: Arc::new(AtomicBool::new(false)),
+            launch_pins: Mutex::new(bootstrapper::ActiveLaunchState::default()),
         }));
         engine.recover_pending_customization_on_startup();
+        engine.recover_pending_protocol_registration_on_startup();
         Ok(engine)
     }
     pub fn token(&self) -> &str {
@@ -2478,8 +2523,8 @@ impl Engine {
                 return;
             }
         };
-        let managed_exe = match self.prepare_managed_launch().await {
-            Ok(exe) => exe,
+        let launch_lease = match self.prepare_launch_target(false).await {
+            Ok(lease) => lease,
             Err(err) => {
                 self.failure(
                     &account.id,
@@ -2660,6 +2705,9 @@ impl Engine {
                 Some(STARTUP_IN_PROGRESS_WAIT_ERROR)
                     | Some(STARTUP_AMBIGUOUS_PROCESS_WAIT_ERROR)
                     | Some(FASTFLAGS_BUSY_WAIT_ERROR)
+                    | Some(CONFIGURATION_BUSY_WAIT_ERROR)
+                    | Some(LAUNCH_TARGET_CHANGED_WAIT_ERROR)
+                    | Some(LAUNCH_TARGET_UPDATED_WAIT_ERROR)
                     | Some(FASTFLAGS_LAUNCH_WARNING)
             ) {
                 a.last_error = None;
@@ -2701,9 +2749,12 @@ impl Engine {
         if let Some(hook) = &self.0.pre_dispatch_hook {
             hook(&account.id, current_account.generation, &tracker);
         }
-        self.sync_customization_before_launch();
-        let launched =
-            self.submit_launch_with_wait(&current_account, &target, slot_wait_ms, || {
+        let launched = self.submit_launch_with_wait(
+            &current_account,
+            &target,
+            &launch_lease.target,
+            slot_wait_ms,
+            || {
                 #[cfg(test)]
                 if let Some(hook) = &self.0.launch_hook {
                     return hook(&uri, &account.id);
@@ -2712,12 +2763,16 @@ impl Engine {
                 if let Some(result) = &self.0.launch_result {
                     return result.clone();
                 }
-                if let Some(ref exe) = managed_exe {
+                if launch_lease.target.dispatch_direct_executable
+                    && let Some(ref exe) = launch_lease.target.executable_path
+                {
                     platform::launch_managed_player(exe, &uri)
                 } else {
                     platform::launch_for(&uri, &account.id)
                 }
-            });
+            },
+        );
+        drop(launch_lease);
         if launched.is_ok() {
             let dispatched_at = self.now();
             {
@@ -2795,7 +2850,8 @@ impl Engine {
         target: &Target,
         effect: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.submit_launch_with_wait(account, target, 0, effect)
+        let prepared = self.prepared_launch_target_for_test();
+        self.submit_launch_with_wait(account, target, &prepared, 0, effect)
     }
     fn check_dispatch_authorization(
         state: &State,
@@ -2843,7 +2899,7 @@ impl Engine {
         generation: Uuid,
         tracker: &str,
         operation_id: Option<Uuid>,
-        defer_for_fastflags: bool,
+        defer_message: Option<&'static str>,
     ) -> Result<(), String> {
         let context = serde_json::json!({
             "account_id": account_id.parse::<u64>().ok(),
@@ -2891,9 +2947,9 @@ impl Engine {
                 if clear_tracker {
                     account.tracker = None;
                     account.ownership_deadline = None;
-                    if defer_for_fastflags {
+                    if let Some(msg) = defer_message {
                         account.next_retry = Some(Utc::now() + ChronoDuration::seconds(1));
-                        account.last_error = Some(FASTFLAGS_BUSY_WAIT_ERROR.into());
+                        account.last_error = Some(msg.into());
                     }
                     if account.desired_running && account.status == Status::Launching {
                         account.status = if state.network_suspended {
@@ -2951,13 +3007,20 @@ impl Engine {
         reason: &str,
         is_shutdown: bool,
     ) -> Result<(), String> {
+        let defer_message = match reason {
+            "fastflags_busy" => Some(FASTFLAGS_BUSY_WAIT_ERROR),
+            "configuration_busy" => Some(CONFIGURATION_BUSY_WAIT_ERROR),
+            "launch_target_mode_changed" => Some(LAUNCH_TARGET_CHANGED_WAIT_ERROR),
+            "launch_target_updated" => Some(LAUNCH_TARGET_UPDATED_WAIT_ERROR),
+            _ => None,
+        };
         if let Some(tracker) = account.tracker.as_deref() {
             self.cleanup_unsubmitted_launch(
                 &account.id,
                 account.generation,
                 tracker,
                 account.operation_id,
-                reason == "fastflags_busy",
+                defer_message,
             )
             .map_err(|error| {
                 format!("Launch cancelled before dispatch: reservation cleanup failed: {error}")
@@ -2999,6 +3062,7 @@ impl Engine {
         &self,
         account: &Account,
         target: &Target,
+        prepared: &bootstrapper::PreparedLaunchTarget,
         wait_ms: u128,
         effect: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
@@ -3037,17 +3101,72 @@ impl Engine {
             );
         }
 
-        // The installation-wide settings transaction and protocol handoff must
-        // not overlap a configuration writer. Defer contention before taking
-        // the dispatch lock so Stop and shutdown can still proceed.
-        let (fastflags_guard, sync_warning) = match self.0.fastflag_sync_lock.try_lock() {
-            Ok(guard) => (guard, self.sync_fastflags_before_launch_locked().err()),
+        // The installation-wide settings transactions and protocol handoff must
+        // not overlap a configuration writer. Acquire in strict lock order
+        // (`customization_sync_lock` -> `fastflag_sync_lock`) and defer contention
+        // before taking `dispatch_lock` so Stop and shutdown can still proceed.
+        let customization_guard = match self.0.customization_sync_lock.try_lock() {
+            Ok(guard) => guard,
             Err(std::sync::TryLockError::WouldBlock) => {
+                return self.handle_launch_cancellation(
+                    account,
+                    wait_ms,
+                    "configuration_busy",
+                    false,
+                );
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        let (fastflags_guard, fastflag_lock_poisoned) = match self.0.fastflag_sync_lock.try_lock() {
+            Ok(guard) => (guard, false),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                drop(customization_guard);
                 return self.handle_launch_cancellation(account, wait_ms, "fastflags_busy", false);
             }
-            Err(std::sync::TryLockError::Poisoned(error)) => {
-                (error.into_inner(), Some("configuration_lock_poisoned"))
+            Err(std::sync::TryLockError::Poisoned(error)) => (error.into_inner(), true),
+        };
+
+        if let Err(reason) = self.revalidate_prepared_launch_target(prepared) {
+            drop(fastflags_guard);
+            drop(customization_guard);
+            if reason == "launch_target_missing" {
+                if let Some(tracker) = account.tracker.as_deref() {
+                    let _ = self.cleanup_unsubmitted_launch(
+                        &account.id,
+                        account.generation,
+                        tracker,
+                        account.operation_id,
+                        None,
+                    );
+                }
+                return Err("Prepared Roblox executable is no longer available on disk.".into());
             }
+            return self.handle_launch_cancellation(account, wait_ms, reason, false);
+        }
+
+        if let Err(err) = self.sync_customization_for_target_locked(
+            prepared.versions_root.as_deref(),
+            &prepared.installation,
+        ) {
+            self.0.journal.record(
+                "customization_launch_sync_skipped",
+                serde_json::json!({
+                    "account_id": account.id.parse::<u64>().ok(),
+                    "operation_id": account.operation_id,
+                    "generation": account.generation,
+                    "reason": err,
+                }),
+            );
+        }
+
+        let sync_warning = if fastflag_lock_poisoned {
+            Some("configuration_lock_poisoned")
+        } else {
+            self.sync_fastflags_for_target_locked(
+                prepared.versions_root.as_deref(),
+                &prepared.installation,
+            )
+            .err()
         };
         if let Some(reason) = sync_warning {
             self.0.journal.record(
@@ -3075,7 +3194,29 @@ impl Engine {
         };
 
         if let Err((reason, is_shutdown)) = final_check {
+            drop(_dispatch);
+            drop(fastflags_guard);
+            drop(customization_guard);
             return self.handle_launch_cancellation(account, wait_ms, reason, is_shutdown);
+        }
+
+        if let Err(reason) = self.revalidate_prepared_launch_target(prepared) {
+            drop(_dispatch);
+            drop(fastflags_guard);
+            drop(customization_guard);
+            if reason == "launch_target_missing" {
+                if let Some(tracker) = account.tracker.as_deref() {
+                    let _ = self.cleanup_unsubmitted_launch(
+                        &account.id,
+                        account.generation,
+                        tracker,
+                        account.operation_id,
+                        None,
+                    );
+                }
+                return Err("Prepared Roblox executable is no longer available on disk.".into());
+            }
+            return self.handle_launch_cancellation(account, wait_ms, reason, false);
         }
 
         // No URI, cookie, ticket, private link or command line reaches the journal.
@@ -3109,6 +3250,7 @@ impl Engine {
         );
         drop(_dispatch);
         drop(fastflags_guard);
+        drop(customization_guard);
         if result.is_ok() && sync_warning.is_some() {
             let _ = self.update(&account.id, account.generation, |current| {
                 if current.tracker == account.tracker && current.status == Status::Launching {

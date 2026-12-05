@@ -1241,3 +1241,140 @@ async fn bootstrapper_settings_api_requires_authentication_and_persists_mode() {
     drop(engine);
     std::fs::remove_dir_all(data_path).unwrap();
 }
+
+#[tokio::test]
+async fn protocol_launch_api_requires_auth_rejects_origins_and_redacts_uri() {
+    use crate::bootstrapper::BootstrapperInstallState;
+    use crate::bootstrapper::installation::{APP_SETTINGS_XML, ManagedLayout};
+    use crate::bootstrapper::integrity::AuthenticodePolicy;
+    use std::sync::{Arc, Mutex};
+
+    let data_path = std::env::temp_dir().join(format!("bs-proto-api-{}", uuid::Uuid::new_v4()));
+    let store = Store::new(data_path.clone()).unwrap();
+    let engine = Engine::open(store, "fixture".into()).unwrap();
+
+    let layout = ManagedLayout::from_data_dir(&data_path);
+    let ver_dir = layout.version_dir("version-api01");
+    std::fs::create_dir_all(ver_dir.join("content")).unwrap();
+    std::fs::create_dir_all(ver_dir.join("shaders")).unwrap();
+    std::fs::create_dir_all(ver_dir.join("ssl")).unwrap();
+    std::fs::write(ver_dir.join("RobloxPlayerBeta.exe"), b"MZ-api").unwrap();
+    std::fs::write(ver_dir.join("RobloxPlayerBeta.dll"), b"MZ-api").unwrap();
+    std::fs::write(ver_dir.join("RobloxCrashHandler.exe"), b"MZ-api").unwrap();
+    std::fs::write(ver_dir.join("WebView2Loader.dll"), b"MZ-api").unwrap();
+    std::fs::write(ver_dir.join("AppSettings.xml"), APP_SETTINGS_XML).unwrap();
+    layout
+        .save_state(&BootstrapperInstallState {
+            active_version_guid: Some("version-api01".into()),
+            active_client_version: Some("0.749.0.7491426".into()),
+            active_instance_id: Some("inst-api01".into()),
+            last_checked_at: Some(chrono::Utc::now()),
+            latest_remote_version: Some("0.749.0.7491426".into()),
+            latest_remote_guid: Some("version-api01".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+        |_p, _e| Ok(()),
+    )));
+    engine
+        .update_bootstrapper_settings(crate::engine::bootstrapper::UpdateBootstrapperRequest {
+            install_mode: Some(crate::bootstrapper::InstallMode::Managed),
+            auto_update: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let seen_exe = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+    let seen_clone = seen_exe.clone();
+    engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |exe, _uri| {
+        *seen_clone.lock().unwrap() = Some(exe.to_path_buf());
+        Ok(())
+    })));
+
+    let app = api::router(engine.clone());
+    let payload = serde_json::json!({
+        "uri": "roblox-player:1+launchmode:play+gameinfo:SECRET_API_TICKET"
+    })
+    .to_string();
+
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/bootstrapper/protocol-launch")
+                .header("content-type", "application/json")
+                .body(Body::from(payload.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let cross_origin = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/bootstrapper/protocol-launch")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("origin", "https://evil.example")
+                .header("content-type", "application/json")
+                .body(Body::from(payload.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
+
+    let bad_scheme = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/bootstrapper/protocol-launch")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"uri":"https://evil.example/SECRET_API_TICKET"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_scheme.status(), StatusCode::BAD_REQUEST);
+    let bad_body = String::from_utf8(
+        axum::body::to_bytes(bad_scheme.into_body(), 4096)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!bad_body.contains("SECRET_API_TICKET"));
+
+    let ok_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/bootstrapper/protocol-launch")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        seen_exe.lock().unwrap().as_deref(),
+        Some(ver_dir.join("RobloxPlayerBeta.exe").as_path())
+    );
+    let diag = serde_json::to_string(&engine.diagnostics()).unwrap();
+    assert!(!diag.contains("SECRET_API_TICKET"));
+
+    drop(app);
+    drop(engine);
+    std::fs::remove_dir_all(data_path).unwrap();
+}

@@ -9,6 +9,7 @@ use super::validation::{
     is_safe_storage_basename, sanitize_display_name, validate_asset_bytes,
 };
 use crate::fastflags::sha256_hex;
+use crate::roblox_install::{InstallRootKind, is_valid_installation_key, valid_version_dir_name};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,14 @@ pub struct AppliedVersionState {
     pub files: BTreeMap<String, AppliedFileOwnership>,
     #[serde(default)]
     pub applied_revision: Option<u64>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub install_root_kind: Option<InstallRootKind>,
+    #[serde(default)]
+    pub versions_root: Option<String>,
+    #[serde(default)]
+    pub instance_token: Option<String>,
 }
 
 /// Persistent customization configuration and per-version ownership metadata stored in `Database`.
@@ -82,6 +91,8 @@ pub struct SavedCustomization {
     pub applied_versions: BTreeMap<String, AppliedVersionState>,
     #[serde(default)]
     pub last_applied_version: Option<String>,
+    #[serde(default)]
+    pub last_applied_installation_id: Option<String>,
     #[serde(default)]
     pub last_applied_at: Option<DateTime<Utc>>,
 }
@@ -209,6 +220,7 @@ pub fn validate_saved_customization(saved: &mut SavedCustomization) -> Result<()
     // Reset disk ownership after full DB restore so disk state is re-verified cleanly.
     saved.applied_versions.clear();
     saved.last_applied_version = None;
+    saved.last_applied_installation_id = None;
     saved.last_applied_at = None;
     Ok(())
 }
@@ -489,16 +501,18 @@ impl OriginalsStore {
         self
     }
 
-    fn version_dir(&self, version: &str) -> Result<PathBuf, String> {
-        if !version.starts_with("version-")
-            || version.len() > 64
-            || !version
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err("Invalid Roblox version identifier.".into());
+    fn version_dir(&self, install_key: &str) -> Result<PathBuf, String> {
+        if !is_valid_installation_key(install_key) {
+            return Err("Invalid Roblox installation identifier.".into());
         }
-        Ok(self.root.join(version))
+        Ok(self.root.join(install_key))
+    }
+
+    pub fn backup_file_path(&self, install_key: &str, rel_path: &str) -> Result<PathBuf, String> {
+        if !is_allowed_roblox_rel_path(rel_path) {
+            return Err("Invalid original asset relative path.".into());
+        }
+        Ok(self.version_dir(install_key)?.join("files").join(rel_path))
     }
 
     fn load_manifest(&self, ver_dir: &Path) -> Result<OriginalsManifest, String> {
@@ -556,10 +570,51 @@ impl OriginalsStore {
         self.get_entry_checked(version, rel_path).ok().flatten()
     }
 
+    pub fn get_entry_checked_for(
+        &self,
+        install_key: &str,
+        kind: InstallRootKind,
+        version: &str,
+        rel_path: &str,
+    ) -> Result<Option<OriginalFileEntry>, String> {
+        if let Some(entry) = self.get_entry_checked(install_key, rel_path)? {
+            return Ok(Some(entry));
+        }
+        if kind == InstallRootKind::Official && install_key != version {
+            return self.get_entry_checked(version, rel_path);
+        }
+        Ok(None)
+    }
+
     /// Captures the original Roblox file once for `(version, rel_path)` if not already recorded.
     pub fn ensure_captured(
         &self,
         version: &str,
+        rel_path: &str,
+        roblox_file: &Path,
+    ) -> Result<OriginalFileEntry, String> {
+        self.ensure_captured_internal(version, None, rel_path, roblox_file)
+    }
+
+    /// Captures the original Roblox file once for `(install_key, rel_path)`, safely migrating
+    /// legacy bare-version originals only for `InstallRootKind::Official`.
+    pub fn ensure_captured_for(
+        &self,
+        install_key: &str,
+        kind: InstallRootKind,
+        version: &str,
+        rel_path: &str,
+        roblox_file: &Path,
+    ) -> Result<OriginalFileEntry, String> {
+        let legacy_fallback =
+            (kind == InstallRootKind::Official && install_key != version).then_some(version);
+        self.ensure_captured_internal(install_key, legacy_fallback, rel_path, roblox_file)
+    }
+
+    fn ensure_captured_internal(
+        &self,
+        install_key: &str,
+        legacy_version: Option<&str>,
         rel_path: &str,
         roblox_file: &Path,
     ) -> Result<OriginalFileEntry, String> {
@@ -576,7 +631,7 @@ impl OriginalsStore {
                 "Refusing to back up non-allowlisted path '{rel_path}'."
             ));
         }
-        let ver_dir = self.version_dir(version)?;
+        let ver_dir = self.version_dir(install_key)?;
         let mut manifest = self.load_manifest(&ver_dir)?;
         if let Some(existing) = manifest.entries.get(rel_path) {
             if !existing.existed {
@@ -584,14 +639,50 @@ impl OriginalsStore {
             }
             if existing.backup_rel_path.as_deref() != Some(rel_path) {
                 return Err(format!(
-                    "Original backup manifest entry for '{rel_path}' in {version} is invalid."
+                    "Original backup manifest entry for '{rel_path}' in {install_key} is invalid."
                 ));
             }
             let expected_sha = existing.sha256.as_deref().ok_or_else(|| {
-                format!("Original backup for '{rel_path}' in {version} is missing its SHA-256.")
+                format!("Original backup for '{rel_path}' in {install_key} is missing its SHA-256.")
             })?;
-            let _ = self.read_original(version, rel_path, expected_sha)?;
+            let _ = self.read_original(install_key, rel_path, expected_sha)?;
             return Ok(existing.clone());
+        }
+
+        // Safe one-time migration from legacy bare-version originals (Official only).
+        if let Some(legacy_ver) = legacy_version
+            && let Some(legacy_entry) = self.get_entry_checked(legacy_ver, rel_path)?
+        {
+            let migrated = if legacy_entry.existed {
+                let expected_sha = legacy_entry.sha256.as_deref().ok_or_else(|| {
+                    format!(
+                        "Original backup for '{rel_path}' in {legacy_ver} is missing its SHA-256."
+                    )
+                })?;
+                let bytes = self.read_original(legacy_ver, rel_path, expected_sha)?;
+                let backup_file = ver_dir.join("files").join(rel_path);
+                let parent = backup_file
+                    .parent()
+                    .ok_or_else(|| "Invalid original backup path.".to_string())?;
+                write_file_atomic_in(parent, &backup_file, &bytes)?;
+                OriginalFileEntry {
+                    existed: true,
+                    sha256: Some(expected_sha.to_string()),
+                    backup_rel_path: Some(rel_path.to_string()),
+                }
+            } else {
+                OriginalFileEntry {
+                    existed: false,
+                    sha256: None,
+                    backup_rel_path: None,
+                }
+            };
+            manifest.schema = 1;
+            manifest
+                .entries
+                .insert(rel_path.to_string(), migrated.clone());
+            self.save_manifest(&ver_dir, &manifest)?;
+            return Ok(migrated);
         }
 
         if is_reparse_or_symlink(roblox_file) {
@@ -624,6 +715,32 @@ impl OriginalsStore {
         manifest.entries.insert(rel_path.to_string(), entry.clone());
         self.save_manifest(&ver_dir, &manifest)?;
         Ok(entry)
+    }
+
+    pub fn read_original_for(
+        &self,
+        install_key: &str,
+        kind: InstallRootKind,
+        version: &str,
+        rel_path: &str,
+        expected_sha256: &str,
+    ) -> Result<Vec<u8>, String> {
+        match self.read_original(install_key, rel_path, expected_sha256) {
+            Ok(bytes) => Ok(bytes),
+            Err(primary_err) => {
+                if kind == InstallRootKind::Official
+                    && install_key != version
+                    && !self
+                        .version_dir(install_key)?
+                        .join("manifest.json")
+                        .exists()
+                    && let Ok(bytes) = self.read_original(version, rel_path, expected_sha256)
+                {
+                    return Ok(bytes);
+                }
+                Err(primary_err)
+            }
+        }
     }
 
     pub fn read_original(
@@ -880,6 +997,8 @@ pub struct PendingFileRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingVersionJournal {
     pub version: String,
+    #[serde(default)]
+    pub versions_root: Option<String>,
     pub files: Vec<PendingFileRecord>,
 }
 
@@ -902,18 +1021,12 @@ pub fn saved_state_fingerprint(saved: &SavedCustomization) -> String {
     sha256_hex(&serde_json::to_vec(saved).unwrap_or_default())
 }
 
-fn is_valid_version_id(version: &str) -> bool {
-    version.starts_with("version-")
-        && version.len() <= 64
-        && version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
 /// Pre-operation snapshot entry `(rel_path, pre_bytes_if_existing, target_sha256_after_op)`.
 pub type PendingFileSnapshot = (String, Option<Vec<u8>>, Option<String>);
 /// Per-version pre-operation snapshots `(version, files)` for `PendingSyncMarker::begin_transaction`.
 pub type PendingVersionSnapshots = (String, Vec<PendingFileSnapshot>);
+/// Scoped per-target pre-operation snapshots `(version, optional_versions_root, files)`.
+pub type PendingTargetSnapshots = (String, Option<String>, Vec<PendingFileSnapshot>);
 
 /// Manages a durable customization transaction journal under `<data_dir>/customization/pending-sync.json`
 /// and pre-operation snapshots under `<data_dir>/customization/pending-rollback/`.
@@ -968,11 +1081,20 @@ impl PendingSyncMarker {
             return Err("Interrupted customization journal metadata is invalid.".into());
         }
         for ver in &journal.versions {
-            if !is_valid_version_id(&ver.version) {
+            if !valid_version_dir_name(&ver.version) {
                 return Err(format!(
                     "Interrupted customization journal contains invalid version '{}'.",
                     ver.version
                 ));
+            }
+            if ver
+                .versions_root
+                .as_deref()
+                .is_some_and(|root| root.trim().is_empty())
+            {
+                return Err(
+                    "Interrupted customization journal contains empty versions_root.".into(),
+                );
             }
             for file in &ver.files {
                 if !is_allowed_roblox_rel_path(&file.rel_path) {
@@ -1027,6 +1149,29 @@ impl PendingSyncMarker {
         target_state_sha256: String,
         versions: Vec<PendingVersionSnapshots>,
     ) -> Result<PendingSyncJournal, String> {
+        let targets = versions
+            .into_iter()
+            .map(|(ver, files)| (ver, None, files))
+            .collect();
+        self.begin_transaction_multi(
+            operation,
+            versions_root,
+            previous_revision,
+            target_revision,
+            target_state_sha256,
+            targets,
+        )
+    }
+
+    pub fn begin_transaction_multi(
+        &self,
+        operation: &str,
+        versions_root: &Path,
+        previous_revision: u64,
+        target_revision: Option<u64>,
+        target_state_sha256: String,
+        versions: Vec<PendingTargetSnapshots>,
+    ) -> Result<PendingSyncJournal, String> {
         if self.exists() {
             return Err(
                 "An unresolved interrupted customization transaction is pending recovery; refusing to start a new sync."
@@ -1050,8 +1195,8 @@ impl PendingSyncMarker {
         let mut version_journals = Vec::with_capacity(versions.len());
 
         let write_result = (|| -> Result<(), String> {
-            for (version, files) in versions {
-                if !is_valid_version_id(&version) {
+            for (version, ver_root_opt, files) in versions {
+                if !valid_version_dir_name(&version) {
                     return Err(format!("Invalid Roblox version identifier '{version}'."));
                 }
                 let mut file_records = Vec::with_capacity(files.len());
@@ -1085,6 +1230,7 @@ impl PendingSyncMarker {
                 }
                 version_journals.push(PendingVersionJournal {
                     version,
+                    versions_root: ver_root_opt,
                     files: file_records,
                 });
             }

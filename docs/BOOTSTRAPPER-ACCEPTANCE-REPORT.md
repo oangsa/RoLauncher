@@ -1,43 +1,42 @@
 # Bootstrapper Acceptance Report
 
-This report records the verification and live Windows acceptance results for RoLauncher Free's Roblox Bootstrapper & Client Manager (`feature/basic-client-customization-free`, PR #84).
+This report records verification and native Windows acceptance results for RoLauncher Free's Roblox Bootstrapper & Client Manager (`feature/basic-client-customization-free`, PR #84), including fixes for review findings P1-01 through P1-07.
 
 ## 1. Implementation Summary
 
-- Added a GPUI-independent native Rust bootstrapper (`src/bootstrapper/*`) supporting official CDN resolution, bounded concurrent downloads, MD5 & Windows Authenticode verification, hardened pure-Rust ZIP extraction, atomic staged promotion, startup recovery, official migration, repair, and opt-in HKCU protocol handling.
-- Unified installation resolution (`src/roblox_install.rs`, `src/platform_image.rs`, `src/engine/bootstrapper.rs`) across Bootstrapper, FastFlags, Client Customization, and Supervisor process verification.
-- Added **Settings → Roblox → Client** (`desktop/src/pages/settings_roblox_client.rs`) with installation mode selection, health badges, update checks, live download/extract progress, cancellation, repair/reinstall, cache clearing, and opt-in protocol registration.
+- Native Rust bootstrapper (`src/bootstrapper/*`): CDN resolution, bounded concurrent downloads, MD5 & Windows Authenticode verification, hardened pure-Rust ZIP extraction, manifest-verified official migration with CDN fallback, durable staged promotion/recovery, and transactional HKCU protocol registration.
+- Scoped installation & launch consistency (`src/roblox_install.rs`, `src/engine/bootstrapper.rs`, `src/engine.rs`, `src/api.rs`, `src/main.rs`): Distinct `Official`/`Managed` installation identities sharing the same version GUID, post-deploy FastFlag/Customization reconciliation with error propagation, immutable `PreparedLaunchTarget` / `PreparedLaunchLease` pin lifecycle, and verified `--protocol-launch` handling (cold start and authenticated supervisor handoff via `POST /v1/bootstrapper/protocol-launch`).
+- UI integration (`desktop/src/pages/settings_roblox_client.rs`): **Settings → Roblox → Client** keeps `InstallMode::ExistingOfficial` as default and `InstallMode::Managed` opt-in.
 
-## 2. Automated Verification Matrix
+## 2. Automated Verification Matrix (Current HEAD)
 
 | Check | Result | Details |
 | --- | --- | --- |
-| `cargo fmt --check` | Pass | 0 formatting diffs |
-| `cargo clippy --workspace --all-targets --locked` | Pass | 0 errors; 0 warnings in new/modified files |
-| `cargo clippy -p rolauncher-desktop --features ui-smoke --all-targets --locked` | Pass | 0 errors, 0 warnings |
-| `cargo test --workspace --locked` | Pass | `rolauncher` lib: 402 passed, 0 failed (15 ignored); `windows-device-identity`: 49 passed; `rolauncher-desktop`: 41 passed, 0 failed (1 ignored) |
-| `cargo build --workspace --locked` | Pass | Clean Windows debug workspace build |
+| `cargo fmt --all -- --check` | Pass | 0 formatting diffs |
+| `cargo clippy --workspace --locked -- -D warnings` | Pass | 0 errors, 0 warnings |
+| `cargo clippy -p rolauncher-desktop --features ui-smoke --all-targets --locked -- -D warnings` | Pass | 0 errors, 0 warnings |
+| `cargo clippy --workspace --locked --all-targets -- -D warnings` | Local note | 0 warnings in modified files; 1 pre-existing `needless_range_loop` on untouched `src/engine/lifecycle_tests.rs:6886` under Rust `1.100.1` (CI runs `1.99.0`) |
+| `cargo test --workspace --locked` | Pass | `rolauncher` lib: 411 passed, 0 failed (16 ignored); `windows-device-identity`: 49 passed; `rolauncher-desktop`: 41 passed, 0 failed (1 ignored) |
+| `cargo build --workspace --locked` | Pass | Clean Windows workspace debug build |
+| `scripts/test-installer.ps1` | Not run locally | Requires Inno Setup 6 (`ISCC.exe`), absent on local host; executed in GitHub Actions CI |
 | `scripts/build-desktop.ps1 -Smoke -Debug -OutputDirectory target\ui-smoke` | Pass | Built `RoLauncher.Desktop.exe` smoke shell |
-| `desktop_bootstrap_pipe_connects_to_real_rust_api_and_exits` (`--ignored`) | Pass | Real Rust API + GPUI bridge exit (15.79s) |
-| `desktop_fastflags_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + isolated FastFlags flow (2.07s) |
-| `desktop_customization_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + cursor/font/MP3 customization + restore (15.75s) |
-| `desktop_bootstrapper_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + Settings → Roblox → Client, Managed mode switch, unified target, cache clear, Dark/Light screenshots (18.50s) |
-| `live_windows_bootstrapper_install_vulkan_customization_and_repair` (`--ignored`) | Pass | Full live Windows Roblox CDN install, migration, Authenticode, managed launch, Vulkan FastFlag, cursor apply/restore, and damage/repair (85.10s) |
-| `scripts/test-ui-smoke.py` | Not run | Python is not installed on this Windows host (Microsoft Store alias stub only); covered by the 4 native Rust-GPUI smoke tests above |
+| `desktop_bootstrap_pipe_connects_to_real_rust_api_and_exits` (`--ignored`) | Pass | Real Rust API + GPUI bridge exit (15.93s) |
+| `desktop_fastflags_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + isolated FastFlags flow (23.38s) |
+| `desktop_customization_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + cursor/font/MP3 customization + restore (2.39s) |
+| `desktop_bootstrapper_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + Settings → Roblox → Client, Managed switch, cache clear, clean exit (15.95s) |
+| `windows_pins_exited_parent_and_verifies_trackerless_direct_child` (`--ignored`) | Pass | Native Windows WMI process ownership & exited-parent direct-child handoff (1.14s) |
+| `live_windows_bootstrapper_cdn_migration_transitions_and_active_config_repair` (`--ignored`) | Pass | Live `0.749.0.7491426` CDN install, `WinVerifyTrust`, manifest migration, `Official <-> Managed` same-GUID transitions, repair with active Vulkan/Customization, and clean reset (65.77s) |
+| P1-01..P1-07 regression tests | Pass | Covered in `cargo test --workspace --locked`: shared-GUID isolation & legacy migration (`p1_01_*`), active-config repair & error propagation (`p1_02_*`), protocol launch mode/recursion/secret hygiene (`p1_03_*` + `protocol_launch_api_*`), durable install recovery & failure injection (`failure_injection_promotion_*`), transactional HKCU registry backup/restore (`protocol_registry_*` + `p1_05_*`), launch-target pin concurrency (`p1_06_*`), and manifest-verified migration + CDN fallback (`official_migration_verifies_*`) |
 
-## 3. Live Windows Acceptance Verification (`0.749.0.7491426`)
+## 3. Native Windows Acceptance Verification (`0.749.0.7491426`)
 
-Executed `engine::bootstrapper::tests::live_windows_bootstrapper_install_vulkan_customization_and_repair` against live official Roblox endpoints and `RobloxPlayerBeta.exe` `0.749.0.7491426` (`version-a6be0dc9d0dd480e`) using isolated temporary directories:
-
-1. **Fresh CDN installation & Authenticode**: Downloaded all official `v0` manifest packages from `setup.rbxcdn.com`, verified MD5 digests, extracted safely, wrote `AppSettings.xml`, and passed native `WinVerifyTrust` + `CryptQueryObject` checks (`Roblox Corporation`, `Microsoft Corporation`). Reported `InstallHealth::Healthy`.
-2. **Official installation migration**: Imported verified local `version-a6be0dc9d0dd480e` files into a second isolated directory without re-downloading packages. Reported `InstallHealth::Healthy`.
-3. **Managed launch & executable ownership**: Spawned `<temp>\roblox\Versions\version-a6be0dc9d0dd480e\RobloxPlayerBeta.exe --app`; `platform::is_valid_player_pid` and `platform::player_version_dir` verified the managed PID path.
-4. **FastFlags & Client Customization on managed install**:
-   - Saved `FFlagDebugGraphicsPreferVulkan: "True"` and applied a custom 64×64 `ArrowFarCursor.png` through `Engine`.
-   - Live log `0.749.0.7491426_20261205T035042Z_Player_FA039_last.log` confirmed `LoadClientSettingsFromLocal`, `Vulkan Device: NVIDIA GeForce RTX 3060`, and `Loaded 3729 shaders from pack vulkan_desktop variant default`. Custom `ArrowFarCursor.png` persisted across startup.
-5. **Clean restoration**: `reset_fastflags` and `reset_customization` removed `ClientAppSettings.json` and restored `ArrowFarCursor.png` to its original MD5. Relaunch (`0.749.0.7491426_20261205T035056Z_Player_0200A_last.log`) restored `D3D11 Adapter`.
-6. **Damage & repair**: Deleted `RobloxPlayerBeta.dll` and corrupted `AppSettings.xml`; `inspect_managed_health` reported `RepairNeeded`. Re-running `deploy_version` restored missing/damaged files from the local cache and returned `InstallHealth::Healthy`.
-7. **Host isolation**: Confirmed `%LOCALAPPDATA%\Roblox\Versions\version-a6be0dc9d0dd480e\ClientSettings\ClientAppSettings.json` remained absent, stock cursors matched backups, and HKCU `roblox-player` remained untouched.
+1. **Current pass (`live_windows_bootstrapper_cdn_migration_transitions_and_active_config_repair`, non-disruptive)**:
+   - Downloaded all `0.749.0.7491426` (`version-a6be0dc9d0dd480e`) official `v0` manifest packages, verified MD5 + `WinVerifyTrust` / `CryptQueryObject`, migrated verified official files, switched `ExistingOfficial <-> Managed` sharing `version-a6be0dc9d0dd480e` across isolated roots, damaged `RobloxPlayerBeta.dll` + `AppSettings.xml` while Vulkan FastFlag and `ArrowFarCursor.png` remained active, repaired cleanly (`InstallHealth::Healthy`) with both configs redeployed automatically, and reset back to stock MD5.
+   - Live `--app` re-launch was skipped during this pass because an unrelated active `RobloxPlayerBeta.exe` user session was running on the host (avoiding `ROBLOX_singletonEvent` closure).
+2. **Baseline live `--app` launch evidence (`0.749.0.7491426`, preserved from initial PR #84 pass)**:
+   - Direct managed launch verified PID path discovery, `LoadClientSettingsFromLocal`, `FFlagDebugGraphicsPreferVulkan`, `Vulkan Device: NVIDIA GeForce RTX 3060` (`0.749.0.7491426_20261205T035042Z_Player_FA039_last.log`), and stock `D3D11 Adapter` + cursor restoration after reset (`0.749.0.7491426_20261205T035056Z_Player_0200A_last.log`).
+   - Note: `live_windows_bootstrapper_install_vulkan_customization_and_repair` has now also been upgraded to verify `player_executable_path`, same-GUID transitions, and post-repair Vulkan `--app` launch for isolated runs with no active Roblox session.
+3. **Host isolation**: Confirmed `%LOCALAPPDATA%\Roblox\Versions\version-a6be0dc9d0dd480e\ClientSettings\ClientAppSettings.json` remained absent and HKCU `Software\Classes\roblox-player\shell\open\command` remained unchanged.
 
 ## 4. UI Screenshots
 
@@ -47,12 +46,12 @@ Dark and light captures of **Settings → Roblox → Client** from `desktop_boot
 
 ![Settings Roblox Client Light](bootstrapper-evidence/settings-roblox-client-light.png)
 
-## 5. Remaining Limitations
+## 5. Remaining Limitations & Opt-In Gate
 
-- **Auth-gated in-experience checks**: Automated live acceptance verified native `RobloxPlayerBeta.exe --app` launch, process ownership, Vulkan FastFlag execution, cursor customization, and repair without storing personal credentials. Live authenticated experience join, multi-account simultaneous launch against live servers, and live disconnect recovery remain covered by Supervisor unit/lifecycle suites rather than automated live-account runs.
-- **Same-version repair while running**: Repairing or reinstalling the exact `version-*` directory currently locked by an active `RobloxPlayerBeta.exe` refuses to overwrite in-use binaries and asks the user to close running clients first.
+- **Auth-gated live account acceptance**: No authorized Roblox test account credentials were present in this environment. Live authenticated RoLauncher account launch, experience join, and live multi-account simultaneous join/recovery against production servers remain unverified live and must pass in an authorized test environment before promoting `InstallMode::Managed` from opt-in to default.
+- **Same-version repair while active**: Repairing or reinstalling a `version-*` folder pinned by an active or launching `RobloxPlayerBeta.exe` is rejected cleanly until those launches finish or close.
 - **Allowlist & flag compatibility**: FastFlag runtime effectiveness remains governed by Roblox's client allowlist; see [FastFlag Live Compatibility Report](FASTFLAG-LIVE-COMPATIBILITY-REPORT.md).
 
 ## 6. GO / NO-GO Assessment
 
-**GO** — All automated unit, integration, API, workspace build, GPUI smoke, and live Windows CDN install/launch/Vulkan/customization/repair acceptance checks passed.
+**CONDITIONAL GO (Opt-In `Managed` Mode)** — All seven PR #84 engineering blockers (`P1-01`..`P1-07`) are resolved and verified by deterministic regression tests, GPUI smoke tests, WMI process-ownership handoff, and live Windows CDN/Authenticode/active-config-repair checks. Keep `InstallMode::ExistingOfficial` default and `InstallMode::Managed` opt-in until authenticated live account-launch acceptance passes in an authorized test environment.
