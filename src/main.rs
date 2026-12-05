@@ -379,7 +379,7 @@ fn run() -> Result<(), String> {
         });
         Ok(())
     } else {
-        rolauncher::ui::run(engine.clone(), runtime.handle().clone(), port)
+        rolauncher::ui::run(engine.clone(), runtime.handle().clone(), bound_port)
     };
     engine.shutdown();
     rolauncher::login::wait_closed();

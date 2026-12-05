@@ -764,6 +764,37 @@ async fn managed_bootstrapper_recovery_preserves_dispatch_and_stop_rules() {
             assert_eq!(account.failures, 0);
             assert_eq!(account.transient_failures, 1);
         }
+        if initial == 2 {
+            assert_eq!(
+                engine.bootstrapper_view().install_mode,
+                InstallMode::Managed
+            );
+            let official_root = path.join("official-versions");
+            let official_guid = "version-official-fallback";
+            let official_player = official_root.join(official_guid);
+            populate_complete_player_dir(&official_player, b"official");
+            engine.set_fastflag_test_override(official_root, Some(official_guid.into()));
+            engine
+                .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                    install_mode: Some(InstallMode::ExistingOfficial),
+                    ..Default::default()
+                })
+                .unwrap();
+            let lease = engine.prepare_launch_target(true).await.unwrap();
+            assert_eq!(lease.target.install_mode, InstallMode::ExistingOfficial);
+            assert_eq!(
+                lease.target.executable_path.as_deref(),
+                Some(official_player.join("RobloxPlayerBeta.exe").as_path())
+            );
+            assert_eq!(
+                layout.load_state().unwrap().active_version_guid.as_deref(),
+                Some(CURRENT)
+            );
+            assert_eq!(
+                std::fs::read(layout.version_dir(CURRENT).join("RobloxPlayerBeta.exe")).unwrap(),
+                b"MZ-player"
+            );
+        }
 
         if stop {
             engine.command("1", "stop").unwrap();
@@ -796,7 +827,30 @@ async fn managed_bootstrapper_recovery_preserves_dispatch_and_stop_rules() {
             .await
             .unwrap();
             assert_eq!(dispatched.load(Ordering::SeqCst), 1);
-            assert!(engine.snapshot().accounts[0].tracker.is_some());
+            let submitted = engine.snapshot().accounts.remove(0);
+            let tracker = submitted.tracker.expect("replacement tracker reserved");
+            if initial == 0 {
+                let player = platform::Player {
+                    pid: 10_001,
+                    creation_time: "replacement".into(),
+                    tracker,
+                };
+                assert!(engine.reconcile_launch_discovery(&[player], true));
+                let owned = engine.snapshot().accounts.remove(0);
+                assert_eq!(owned.status, Status::Unknown);
+                engine.observe(
+                    &owned.id,
+                    owned.generation,
+                    owned.process.as_ref().unwrap(),
+                    Observation::DiskLog(
+                        crate::logs::parse_event(
+                            "[FLog::Network] Connection accepted from 127.0.0.1|5000",
+                        )
+                        .unwrap(),
+                    ),
+                );
+                assert_eq!(engine.snapshot().accounts[0].status, Status::Running);
+            }
             engine.shutdown();
             launcher.await.unwrap();
         }
@@ -893,7 +947,9 @@ async fn accepted_protocol_without_a_process_retains_tracking_and_blocks_duplica
     for secret in [
         "DISPOSABLE_FIXTURE_SESSION",
         "DISPOSABLE_FIXTURE_TICKET",
-        "roblox-player:",
+        "roblox-player:1+",
+        "gameinfo:",
+        "placelauncherurl:",
         "http://",
     ] {
         assert!(!journal.contains(secret));
@@ -1475,7 +1531,9 @@ async fn stop_while_waiting_for_slot_cancels_promptly_and_records_launch_cancell
     for secret in [
         "DISPOSABLE_FIXTURE_SESSION",
         "DISPOSABLE_FIXTURE_TICKET",
-        "roblox-player:",
+        "roblox-player:1+",
+        "gameinfo:",
+        "placelauncherurl:",
     ] {
         assert!(!diag.contains(secret));
     }
@@ -5305,6 +5363,51 @@ async fn f11_10_crash_restart_persisted_tracker_retained() {
     std::fs::remove_dir_all(path).unwrap();
 }
 
+#[test]
+fn reopening_preserves_backoff_and_stop_invalidates_the_pending_generation() {
+    let (engine, path) = super::tests::fixture(1);
+    let generation = engine.snapshot().accounts[0].generation;
+    let retry_at = Utc::now() + ChronoDuration::minutes(1);
+    engine
+        .update("1", generation, |account| {
+            account.desired_running = true;
+            account.status = Status::Backoff;
+            account.failures = 1;
+            account.next_retry = Some(retry_at);
+        })
+        .unwrap();
+    drop(engine);
+
+    let store = Store::new(path.clone()).unwrap();
+    let engine = Engine::open(store.clone(), "simulated".into()).unwrap();
+    let pending = engine.snapshot().accounts.remove(0);
+    assert_eq!(pending.generation, generation);
+    assert_eq!(pending.status, Status::Backoff);
+    assert_eq!(pending.next_retry, Some(retry_at));
+    assert!(!launch_ready(
+        &pending,
+        retry_at - ChronoDuration::seconds(1)
+    ));
+    assert!(launch_ready(
+        &pending,
+        retry_at + ChronoDuration::seconds(1)
+    ));
+
+    engine.command("1", "stop").unwrap();
+    drop(engine);
+    let engine = Engine::open(store, "simulated".into()).unwrap();
+    let stopped = engine.snapshot().accounts.remove(0);
+    assert_eq!(stopped.status, Status::Stopped);
+    assert_ne!(stopped.generation, generation);
+    assert!(stopped.next_retry.is_none());
+    assert!(!launch_ready(
+        &stopped,
+        retry_at + ChronoDuration::seconds(1)
+    ));
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn f11_11_proven_unsubmitted_tracker_allows_immediate_restart() {
     let state = Preparation::default();
@@ -6654,6 +6757,13 @@ async fn group_c_immediate_exit_loop_recovers_fast_and_updates_diagnostics() {
     let prep = Preparation::default();
     let (url, server) = http_fixture(prep.clone()).await;
     let (mut engine, path) = engine_fixture(2, &url, true);
+    let startup_log = path.join("startup-fatal.log");
+    std::fs::write(
+        &startup_log,
+        "[FLog::Error] Can't initialize the TaskScheduler before flags have been loaded\n",
+    )
+    .unwrap();
+    let first_player_pid = 10_001;
 
     #[derive(Default)]
     struct Sim {
@@ -6696,7 +6806,12 @@ async fn group_c_immediate_exit_loop_recovers_fast_and_updates_diagnostics() {
                 tracker,
             });
             s.alive.insert(pid, true);
-            s.exit_codes.insert(pid, 0xc000_0005);
+            let exit_code = if pid == first_player_pid {
+                0x8000_0003
+            } else {
+                0xc000_0005
+            };
+            s.exit_codes.insert(pid, exit_code);
             Ok(())
         }));
         inner.discovery_hook = Some(Arc::new(move || {
@@ -6710,7 +6825,15 @@ async fn group_c_immediate_exit_loop_recovers_fast_and_updates_diagnostics() {
             Ok(*s.alive.get(&id.pid).unwrap_or(&false))
         }));
         inner.close_hook = None;
-        inner.owned_logs_hook = Some(Arc::new(|_| Ok(HashMap::new())));
+        inner.owned_logs_hook = Some(Arc::new(move |ids| {
+            let mut tails = HashMap::new();
+            for id in ids.iter().filter(|id| id.pid == first_player_pid) {
+                let tail = crate::logs::Tail::new(startup_log.clone(), false)
+                    .map_err(|error| error.to_string())?;
+                tails.insert((id.pid, id.creation_time.clone()), tail);
+            }
+            Ok(tails)
+        }));
         inner.exit_info_hook = Some(Arc::new(move |id| {
             let s = sim_e.lock().unwrap();
             let code = *s.exit_codes.get(&id.pid).unwrap_or(&1);
@@ -6788,6 +6911,21 @@ async fn group_c_immediate_exit_loop_recovers_fast_and_updates_diagnostics() {
         .unwrap();
 
         let pid = engine.snapshot().accounts[0].process.as_ref().unwrap().pid;
+        if pid == first_player_pid {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !engine
+                    .0
+                    .journal
+                    .recent()
+                    .iter()
+                    .any(|row| row["event"] == "owned_log_attached")
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
         // Simulate immediate exit (~1s after launch) with no successor.
         {
             let mut s = sim.lock().unwrap();
@@ -6821,7 +6959,13 @@ async fn group_c_immediate_exit_loop_recovers_fast_and_updates_diagnostics() {
         assert_eq!(d1["process_exit_observed"], true);
         assert!(d1["verified_pid"].is_null());
         assert_eq!(d1["exited_pid"], pid);
-        assert_eq!(d1["last_exit_code"], 0xc000_0005u32);
+        let expected_exit: u32 = if pid == first_player_pid {
+            0x8000_0003
+        } else {
+            0xc000_0005
+        };
+        assert_eq!(d1["last_exit_code"], expected_exit);
+        assert_ne!(d1["last_confirmed_connection_state"], "connected");
         assert_eq!(d1["last_process_lifetime_ms"], 850);
         assert_eq!(d1["last_termination_source"], "external_or_client_exit");
 
@@ -6894,7 +7038,9 @@ async fn group_c_immediate_exit_loop_recovers_fast_and_updates_diagnostics() {
 
     let diag_text = engine.diagnostics().to_string();
     assert!(!diag_text.contains("DISPOSABLE_FIXTURE"));
-    assert!(!diag_text.contains("roblox-player:"));
+    assert!(!diag_text.contains("roblox-player:1+"));
+    assert!(!diag_text.contains("gameinfo:"));
+    assert!(!diag_text.contains("placelauncherurl:"));
     assert!(!diag_text.contains(".ROBLOSECURITY"));
     assert!(!diag_text.contains("privateServerLinkCode"));
 
