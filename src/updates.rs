@@ -111,12 +111,9 @@ fn parse_release(repo: &str, value: Release, include_beta: bool) -> Result<Updat
             .ok_or("Release is missing a matching platform package or checksum file")?;
         Ok(entry.browser_download_url.clone())
     };
-    let download_url = asset(package_suffix())?;
+    let download_url = asset("windows-x64.zip")?;
     let checksums_url = asset("SHA256SUMS.txt")?;
-    #[cfg(not(target_os = "linux"))]
     let installer_url = asset("setup-x64.exe")?;
-    #[cfg(target_os = "linux")]
-    let installer_url = String::new();
     Ok(UpdateView {
         available: newer_than_current(number, env!("CARGO_PKG_VERSION"))?,
         version: release_version,
@@ -126,13 +123,6 @@ fn parse_release(repo: &str, value: Release, include_beta: bool) -> Result<Updat
         installer_url,
         prerelease: value.prerelease,
     })
-}
-fn package_suffix() -> &'static str {
-    if cfg!(target_os = "linux") {
-        "linux-x64.tar.gz"
-    } else {
-        "windows-x64.zip"
-    }
 }
 fn select_release(repo: &str, releases: Vec<Release>) -> Result<UpdateView, String> {
     // Compare numeric versions rather than GitHub publication order. Prefer a stable
@@ -217,23 +207,18 @@ mod tests {
             tag_name: tag.into(),
             draft: false,
             prerelease,
-            assets: [
-                "windows-x64.zip",
-                "linux-x64.tar.gz",
-                "setup-x64.exe",
-                "SHA256SUMS.txt",
-            ]
-            .into_iter()
-            .map(|suffix| {
-                let name = format!("rolauncher-v{number}-{suffix}");
-                Asset {
-                    browser_download_url: format!(
-                        "https://github.com/owner/repo/releases/download/{tag}/{name}"
-                    ),
-                    name,
-                }
-            })
-            .collect(),
+            assets: ["windows-x64.zip", "setup-x64.exe", "SHA256SUMS.txt"]
+                .into_iter()
+                .map(|suffix| {
+                    let name = format!("rolauncher-v{number}-{suffix}");
+                    Asset {
+                        browser_download_url: format!(
+                            "https://github.com/owner/repo/releases/download/{tag}/{name}"
+                        ),
+                        name,
+                    }
+                })
+                .collect(),
         }
     }
     fn next_major_version() -> String {
@@ -314,14 +299,11 @@ mod tests {
         let view = parse_release("owner/repo", make(), false).unwrap();
         assert!(view.available);
         assert_eq!(view.version, ver);
-        #[cfg(not(target_os = "linux"))]
         assert!(
             view.installer_url
                 .ends_with(&format!("rolauncher-v{ver}-setup-x64.exe"))
         );
-        assert!(view.download_url.ends_with(package_suffix()));
-        #[cfg(target_os = "linux")]
-        assert!(view.installer_url.is_empty());
+        assert!(view.download_url.ends_with("windows-x64.zip"));
         assert_eq!(repository_or_default(""), DEFAULT_REPOSITORY);
         assert!(version("1.10.0").unwrap() > version("1.9.9").unwrap());
         assert!(version("1.1.0-beta").is_err());
@@ -333,7 +315,7 @@ mod tests {
         let mut bad = make();
         bad.assets
             .iter_mut()
-            .find(|a| a.name.ends_with(package_suffix()))
+            .find(|a| a.name.ends_with("windows-x64.zip"))
             .unwrap()
             .browser_download_url = "https://evil.example/malware.zip".into();
         assert!(parse_release("owner/repo", bad, false).is_err());

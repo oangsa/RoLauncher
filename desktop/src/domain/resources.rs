@@ -93,7 +93,7 @@ impl ResourceInstanceRow {
     }
 }
 
-/// Formats a byte count using base-1024 units matching the WinUI formatter.
+/// Formats a byte count using base-1024 units.
 pub fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -368,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn resource_formatting_and_sorting_match_winui_contract() {
+    fn resource_formatting_and_sorting_follow_display_contract() {
         let parsed = sample_snapshot();
         assert_eq!(parsed.metadata.cpu_normalization, "machine_percent");
         assert_eq!(parsed.aggregates.running_instances, 1);

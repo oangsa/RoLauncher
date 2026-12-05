@@ -1,4 +1,4 @@
-"""Run the real WinUI shell against a loopback fixture; never open accounts or external services."""
+"""Run the real GPUI shell against a loopback fixture; never open accounts or external services."""
 import json
 import os
 from pathlib import Path
@@ -342,10 +342,10 @@ try:
     process = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     process.communicate((json.dumps(config) + "\n").encode(), timeout=90)
     result = output / "result.txt"
-    if not result.exists(): raise RuntimeError(f"WinUI exited without a result (exit {process.returncode}).")
+    if not result.exists(): raise RuntimeError(f"GPUI exited without a result (exit {process.returncode}).")
     message = result.read_text()
     print(message)
-    if message.startswith("FAILED"): raise RuntimeError("WinUI smoke failed.")
+    if message.startswith("FAILED"): raise RuntimeError("GPUI smoke failed.")
 finally:
     if 'process' in globals() and process.poll() is None:
         process.kill()

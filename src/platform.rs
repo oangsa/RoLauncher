@@ -1,5 +1,4 @@
 use crate::model::ProcessIdentity;
-#[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -86,8 +85,7 @@ pub struct NativeResourceScan {
     pub inaccessible_processes: Option<usize>,
 }
 
-/// Windows uses the installed protocol; Linux isolates Sober by saved account.
-#[cfg(not(target_os = "linux"))]
+/// Launches the installed Roblox protocol for the account's request.
 pub fn launch_for(uri: &str, _account_id: &str) -> Result<(), String> {
     launch(uri)
 }
@@ -1431,13 +1429,7 @@ mod imp {
 #[cfg(windows)]
 pub use imp::*;
 
-#[cfg(target_os = "linux")]
-#[path = "platform_linux.rs"]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::*;
-
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 mod imp {
     use super::*;
     pub fn players() -> Result<Vec<Player>, String> {
@@ -1499,7 +1491,7 @@ mod imp {
     }
     pub fn reset_native_resources() {}
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 pub use imp::*;
 
 #[cfg(test)]

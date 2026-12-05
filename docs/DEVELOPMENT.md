@@ -1,14 +1,31 @@
 # Development
 
+## Architecture
+
+| Component | Technology |
+| --- | --- |
+| Supported platform | Windows 10/11 x64 |
+| Desktop | Rust and Zed GPUI (`desktop/`) |
+| Supervisor and core engine | Rust (`src/`) |
+| Native Roblox bootstrapper | Rust, developed independently in [PR #84](https://github.com/oangsa/RoLauncher/pull/84) |
+| Windows integration | `windows-sys` |
+| Async runtime and HTTP | Tokio and Reqwest |
+| Installer | Inno Setup |
+| Build and tests | Rust, Python, and PowerShell |
+| CI/CD | GitHub Actions |
+
+The desktop and supervisor run in separate processes. The supervisor passes the loopback API credentials to the desktop over a private startup pipe.
+Historical implementations are available through Git history. See [AGENTS.md](../AGENTS.md) for the platform policy.
+
 ## Build and test
 
 Windows prerequisites: Rust 1.99.0 (or local `.tools` toolchain via `scripts/environment.ps1`), Python 3.13, Inno Setup 6.7+, and Windows 10/11 SDK (`fxc.exe` for release HLSL shaders; offline MinGW builds fall back to `d3dcompiler_47`).
-Dependencies are pinned. Linux: [setup and checks](LINUX.md).
+Dependencies are pinned.
 
 ```powershell
 .\scripts\build.ps1
 .\scripts\test.ps1
-cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --workspace --locked --all-targets -- -D warnings
 .\scripts\test-installer.ps1
 ```
 
@@ -22,7 +39,7 @@ Remote: `git@github.com:oangsa/RoLauncher.git`.
 2. Open a PR into `dev`; pass CI.
 3. Promote `dev` into `main` through a PR with a merge commit.
 
-Required publication controls and all required Windows/Linux checks: [release governance](RELEASE-GOVERNANCE.md).
+Required publication controls and all required Windows checks: [release governance](RELEASE-GOVERNANCE.md).
 
 ## Releases
 
@@ -38,7 +55,7 @@ Follow [AGENTS.md](../AGENTS.md). Documentation-only edits need no app release.
 - Local versions use `MAJOR.MINOR.PATCH-dev.<12 random hex digits>`.
 - Build/package scripts refresh the identity; the upcoming numeric target stays fixed.
 - Cargo/desktop builds reuse it. Run `python scripts/versioning.py` before a new direct local build.
-- Use `-UseCurrentVersion` (Linux: `--use-current-version`) for checks, nested builds, and CI.
+- Use `-UseCurrentVersion` for checks, nested builds, and CI.
 - Keep manifest, lockfile, README, runtime/desktop versions, installer labels, source, and filenames consistent.
 
 For an intentional stable release:

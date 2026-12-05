@@ -218,8 +218,6 @@ pub struct Tail {
     pending: Vec<u8>,
     discard_line: bool,
     pub last_signal_time: Option<chrono::DateTime<chrono::Utc>>,
-    #[cfg(target_os = "linux")]
-    inode: (u64, u64),
     #[cfg(windows)]
     file_id: (u32, u64),
 }
@@ -238,12 +236,6 @@ impl Tail {
             last_signal_time: None,
             #[cfg(windows)]
             file_id: windows_file_id(&File::open(&path)?)?,
-            #[cfg(target_os = "linux")]
-            inode: {
-                use std::os::unix::fs::MetadataExt;
-                let metadata = std::fs::metadata(&path)?;
-                (metadata.dev(), metadata.ino())
-            },
         })
     }
     pub fn read(&mut self) -> std::io::Result<Vec<Signal>> {
@@ -261,16 +253,6 @@ impl Tail {
             return Err(std::io::Error::other(
                 "Log descriptor changed; rediscover ownership",
             ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = f.metadata()?;
-            if (metadata.dev(), metadata.ino()) != self.inode {
-                return Err(std::io::Error::other(
-                    "Log descriptor changed; rediscover ownership",
-                ));
-            }
         }
         let length = f.metadata()?.len();
         if length < self.offset {

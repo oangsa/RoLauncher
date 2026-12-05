@@ -12,11 +12,3 @@ if (Test-Path -LiteralPath $taskCompiler) {
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'gcc.exe'
     $env:CC = 'gcc.exe'
 }
-$taskDotnet = Join-Path $taskRoot '.tools\dotnet'
-if (Test-Path -LiteralPath (Join-Path $taskDotnet 'dotnet.exe')) {
-    $env:PATH = $taskDotnet + ';' + $env:PATH
-    $env:DOTNET_ROOT = $taskDotnet
-    $env:DOTNET_CLI_HOME = Join-Path $taskRoot '.tools\dotnet-home'
-}
-$env:NUGET_PACKAGES = Join-Path $taskRoot '.tools\nuget'
-$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'

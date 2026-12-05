@@ -10,11 +10,10 @@ This inventory was recorded before changing application code.
 | `src/engine.rs:845` | Monitor discovers retired tracker; calls `platform::close`, escalating after five seconds. | Every matching process was closed; tombstones have no reason, operation binding, or ambiguity guard. |
 | `src/engine.rs:1037` | Monitor closes current owned client for Stop, Queued, disconnect recovery, target fallback, or retained attempt. | Snapshot is refreshed after capture await, but command can race the effect; retained timer independently permits close and force. |
 | `src/platform.rs:196–249` | Windows verified handle; `WM_CLOSE` through `EnumWindows`, or `TerminateProcess`. | Checks PID, creation FILETIME and installed image; engine owns intent. |
-| `src/platform_linux.rs:177–209` | Linux pidfd, identity/tracker checks, SIGTERM / SIGKILL. | Kernel process handle pins termination target; engine owns intent. |
 | `src/platform.rs:689` | Unsupported-platform close stub. | Returns unsupported; no process effect. |
 
 All production Roblox close calls enter through the two monitor paths above.
-`capture.rs` and `desktop.rs` kill their own helper children; `login_linux.rs` kills the login helper.
+`capture.rs` and `desktop.rs` kill their own helper children.
 UI/login `WM_CLOSE` handlers close RoLauncher windows, not managed Roblox clients.
 
 ## Indirect command paths
@@ -50,7 +49,7 @@ PID, creation time, tracker and original launch generation remain in `ProcessIde
 3. Fresh process discovery must have exactly one tracker match with the expected PID and creation time, with no conflicting current or retired owner.
 4. The boundary persists intent before the synchronous native close and checks current eligibility again after discovery/disk work.
 5. `close_retired` additionally requires the current explicit Stop, its account binding and a frozen, unique retired process identity.
-6. Native Windows handle/creation-time/image checks and Linux pidfd/creation-time/tracker checks remain intact for every graceful or force call.
+6. Native Windows handle/creation-time/image checks remain intact for every graceful or force call.
 
 No authorization token or permit escapes these functions.
 On Windows, fresh discovery merges native same-session/image observations with tracker evidence retained on exact live process handles.
@@ -123,7 +122,7 @@ The native Windows negative test refuses graceful and force close against the te
 Discovery-counter tests cover 256 passive records, mixed passive/actionable cleanup, concurrent commands and stale observations before graceful or force close.
 Storage-counter and event tests cover repeated owned/retired denials, failed persistence, sticky recovery denial and fresh Stop/Restart intent.
 
-Run on Windows or Linux:
+Run on Windows:
 
 ```text
 cargo test --locked
@@ -132,12 +131,11 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The existing Windows pipeline also runs desktop/API integration, native process tests, installer handoff and packaging checks.
-Existing Ubuntu and Arch workflows remain enabled and unchanged.
 Hosted results must be checked at the exact Draft PR head before review or merge.
 
 ## Limits and rollback
 
-- A submitted `WM_CLOSE`, termination request or Linux signal cannot be recalled by a later command; this change orders subsequent effects.
+- A submitted `WM_CLOSE` or termination request cannot be recalled by a later command; this change orders subsequent effects.
 - Native discovery is synchronous under the command mutex only when a close needs verification. Slow WMI or storage can delay commands; no new timeout or unsafe unlocked fallback is added.
 - Process discovery and an OS call cannot be made atomic against external processes. Existing native checks remain the final identity guard, including Windows window-lifetime races.
 - If storage fails, no new destructive effect is submitted before the required pre-effect save. A denial that cannot be written survives only in the running supervisor; force timers never survive restart.

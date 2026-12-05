@@ -1,6 +1,10 @@
 # Provenance and license register
 
-Status: evidence inventory, **not commercial or legal clearance**. Reviewed October 16, 2026.
+The active Windows release uses the [Cargo dependency inventory](DEPENDENCY-INVENTORY.md), GPL-3.0 project source and notices, the Microsoft WebView2 loader and SDK notice, and the Inno Setup notice. The Windows package collects Rust dependency notices for both binaries. Review actual shipped files and corresponding source for each release.
+
+## Historical evidence — October 16, 2026
+
+This snapshot records earlier dependency, asset, and authorship findings. Legacy desktop and Linux entries apply to historical releases. Findings about shared Rust code and current redistribution obligations still warrant review.
 Dependency license compliance, authorship/provenance and Roblox platform-policy permission are separate assessments.
 GPL notices, historical releases and source obligations remain intact.
 

@@ -1,5 +1,12 @@
 # Repository instructions
 
+## Production architecture
+
+- Windows is the sole supported platform. Desktop UI uses Rust and GPUI. The supervisor, core engine, and native Roblox bootstrapper use Rust.
+- Windows integration uses `windows-sys`, async execution uses Tokio, and networking uses Reqwest.
+- Inno Setup builds the installer. Build and test tooling uses Rust, Python, and PowerShell. GitHub Actions runs CI/CD.
+- Linux, Sober, Uno, WinUI, C#, and .NET are discontinued production architectures. Reintroducing them requires explicit owner authorization. Use Git history for historical implementations and current source for architecture decisions.
+
 ## Before starting a new feature
 
 1. Inspect `git status --short`, `git diff`, and `git diff --cached` to understand existing changes before editing.

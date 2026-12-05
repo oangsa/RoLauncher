@@ -107,7 +107,7 @@ The explicit review attestation flags partial cherry-picks for human review and 
 ## Checks and artifacts
 
 - Required main CI jobs: Branch flow and Windows checks.
-- Historical Linux workflows (Ubuntu and Arch) are discontinued and are no longer required for release promotion.
+- Ubuntu runners host portable policy and security tooling.
 - All runs must be official successful pushes; exact latest attempts and named successful jobs are rechecked before final publication.
 - Artifacts must match run ID/SHA/attempt, fixed basenames and mandatory GitHub archive SHA256 digests.
 - ZIP budgets reject duplicate/path/link/encrypted/unsupported entries; payload checksum sets must match exactly.
@@ -166,5 +166,5 @@ Beta builds remain read-only; tag-local publication is removed.
 The trusted publisher retains PR01's owner-pushed `beta-vMAJOR.MINOR.PATCH`, dev-history and prerelease/never-latest policy.
 Historical beta tags retain legacy workflows; restrict new beta tag creation and never rerun old privileged jobs.
 
-The legacy beta library seam remains solely for compatibility tests; its CLI delegates to the protected boundary.
+The Windows beta workflow supplies Windows artifacts. The beta CLI delegates to the protected publisher and its library seam is retained for compatibility tests.
 No workflow calls that library directly or gives it candidate build credentials with write access.
