@@ -2,7 +2,7 @@
 
 use super::distribution::{DistributionEndpoints, fetch_client_version};
 use super::installation::ManagedLayout;
-use super::version::UpdateCheckResult;
+use super::version::{UpdateCheckResult, reject_downgrade};
 use chrono::Utc;
 use reqwest::Client;
 use std::path::Path;
@@ -17,6 +17,7 @@ pub async fn check_for_updates(
     let layout = ManagedLayout::from_data_dir(data_dir);
     let mut state = layout.load_state()?;
     let info = fetch_client_version(http, endpoints, channel).await?;
+    reject_downgrade(state.active_client_version.as_deref(), &info)?;
 
     state.last_checked_at = Some(Utc::now());
     state.latest_remote_version = Some(info.version.clone());

@@ -1,5 +1,6 @@
 //! Official Roblox distribution channel resolution, mirror probing, and manifest/package URLs.
 
+use super::error::{BootstrapperError, ErrorKind};
 use super::version::ClientVersionInfo;
 use reqwest::Client;
 use std::time::Duration;
@@ -83,8 +84,9 @@ pub async fn fetch_client_version(
     client: &Client,
     endpoints: &DistributionEndpoints,
     channel: &str,
-) -> Result<ClientVersionInfo, String> {
-    let norm = normalize_channel(channel)?;
+) -> Result<ClientVersionInfo, BootstrapperError> {
+    let norm = normalize_channel(channel)
+        .map_err(|error| BootstrapperError::new(ErrorKind::Compatibility, error))?;
     let path = if is_default_channel(&norm) {
         "/v2/client-version/WindowsPlayer".to_string()
     } else {
@@ -98,7 +100,7 @@ pub async fn fetch_client_version(
     ] {
         let url = format!("{}{}", base.trim_end_matches('/'), path);
         if let Err(err) = validate_endpoint_url(&url, endpoints.allow_insecure_test_http) {
-            errors.push(err);
+            errors.push(BootstrapperError::new(ErrorKind::Compatibility, err));
             continue;
         }
         match client
@@ -110,34 +112,54 @@ pub async fn fetch_client_version(
             Ok(resp) if resp.status().is_success() => {
                 match resp.json::<ClientVersionInfo>().await {
                     Ok(info) => {
-                        info.validate()?;
+                        info.validate().map_err(|error| {
+                            BootstrapperError::new(ErrorKind::Compatibility, error)
+                        })?;
                         return Ok(info);
                     }
-                    Err(err) => errors.push(format!("{base}: invalid JSON ({err})")),
+                    Err(err) if err.is_decode() => errors.push(BootstrapperError::new(
+                        ErrorKind::Compatibility,
+                        "Invalid version metadata JSON",
+                    )),
+                    Err(err) => errors.push(BootstrapperError::request(err)),
                 }
             }
             Ok(resp) => {
-                errors.push(format!("{base}: HTTP {}", resp.status()));
+                let status = resp.status();
+                errors.push(
+                    if status == reqwest::StatusCode::NOT_FOUND && !is_default_channel(&norm) {
+                        BootstrapperError::new(
+                            ErrorKind::Compatibility,
+                            format!("Roblox WindowsPlayer channel '{norm}' is unavailable."),
+                        )
+                    } else {
+                        BootstrapperError::http(status)
+                    },
+                );
             }
             Err(err) => {
-                errors.push(format!("{base}: {err}"));
+                errors.push(BootstrapperError::request(err));
             }
         }
     }
 
-    Err(format!(
-        "Unable to resolve current Roblox WindowsPlayer version ({})",
-        errors.join("; ")
-    ))
+    Err(errors
+        .into_iter()
+        .max_by_key(|error| error.kind)
+        .expect("both version endpoints failed")
+        .context("Unable to resolve current Roblox WindowsPlayer version"))
 }
 
 /// Races official Roblox setup CDN mirrors using the `/versionStudio` sentinel check.
 pub async fn probe_best_mirror(
     client: &Client,
     endpoints: &DistributionEndpoints,
-) -> Result<String, String> {
+) -> Result<String, BootstrapperError> {
     if endpoints.mirrors.is_empty() {
-        return Err("No Roblox setup CDN mirrors configured.".to_string());
+        return Err(BootstrapperError::new(
+            ErrorKind::Compatibility,
+            "No Roblox setup CDN mirrors configured.",
+        ));
     }
 
     let mut set = tokio::task::JoinSet::new();
@@ -162,18 +184,18 @@ pub async fn probe_best_mirror(
                 .timeout(Duration::from_secs(8))
                 .send()
                 .await
-                .map_err(|e| format!("{base}: {e}"))?;
+                .map_err(BootstrapperError::request)?;
             if !resp.status().is_success() {
-                return Err(format!("{base}: HTTP {}", resp.status()));
+                return Err(BootstrapperError::http(resp.status()));
             }
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| format!("{base}: read failed ({e})"))?;
+            let body = resp.text().await.map_err(BootstrapperError::request)?;
             if body.trim() != VERSION_STUDIO_SENTINEL {
-                return Err(format!("{base}: unexpected versionStudio sentinel"));
+                return Err(BootstrapperError::new(
+                    ErrorKind::Unavailable,
+                    "Unexpected versionStudio sentinel",
+                ));
             }
-            Ok::<String, String>(base)
+            Ok::<String, BootstrapperError>(base)
         });
     }
 
@@ -185,14 +207,17 @@ pub async fn probe_best_mirror(
                 return Ok(mirror);
             }
             Ok(Err(err)) => errors.push(err),
-            Err(join_err) => errors.push(join_err.to_string()),
+            Err(join_err) => errors.push(BootstrapperError::from(join_err.to_string())),
         }
     }
 
-    Err(format!(
-        "No Roblox CDN mirrors responded ({})",
-        errors.join("; ")
-    ))
+    Err(errors
+        .into_iter()
+        .max_by_key(|error| error.kind)
+        .unwrap_or_else(|| {
+            BootstrapperError::new(ErrorKind::Compatibility, "No valid CDN mirrors configured")
+        })
+        .context("No Roblox CDN mirrors responded"))
 }
 
 /// Builds primary and fallback HTTPS URLs for `rbxPkgManifest.txt` or a version package.
@@ -219,10 +244,10 @@ pub async fn fetch_package_manifest_raw(
     mirror: &str,
     version_guid: &str,
     allow_test_http: bool,
-) -> Result<String, String> {
+) -> Result<String, BootstrapperError> {
     let urls =
         deployment_resource_urls(mirror, version_guid, "rbxPkgManifest.txt", allow_test_http)?;
-    let mut last_err = String::new();
+    let mut errors = Vec::new();
     for url in urls {
         match client
             .get(&url)
@@ -230,17 +255,19 @@ pub async fn fetch_package_manifest_raw(
             .send()
             .await
         {
-            Ok(resp) if resp.status().is_success() => {
-                return resp
-                    .text()
-                    .await
-                    .map_err(|e| format!("Failed reading package manifest: {e}"));
-            }
-            Ok(resp) => last_err = format!("{url}: HTTP {}", resp.status()),
-            Err(err) => last_err = format!("{url}: {err}"),
+            Ok(resp) if resp.status().is_success() => match resp.text().await {
+                Ok(manifest) => return Ok(manifest),
+                Err(error) => errors.push(BootstrapperError::request(error)),
+            },
+            Ok(resp) => errors.push(BootstrapperError::http(resp.status())),
+            Err(err) => errors.push(BootstrapperError::request(err)),
         }
     }
-    Err(format!(
-        "Unable to download package manifest for {version_guid} ({last_err})"
-    ))
+    Err(errors
+        .into_iter()
+        .max_by_key(|error| error.kind)
+        .expect("both manifest URLs failed")
+        .context(format!(
+            "Unable to download package manifest for {version_guid}"
+        )))
 }

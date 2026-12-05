@@ -1,5 +1,6 @@
 //! Official Roblox WindowsPlayer version resolution and semantic/numeric version comparison.
 
+use super::error::{BootstrapperError, ErrorKind};
 use crate::roblox_install::valid_version_dir_name;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,24 @@ pub fn parse_numeric_version(raw: &str) -> Option<(u64, u64, u64, u64)> {
 /// Compares two dotted numeric Roblox version strings if both parse cleanly.
 pub fn compare_numeric_versions(local: &str, remote: &str) -> Option<std::cmp::Ordering> {
     Some(parse_numeric_version(local)?.cmp(&parse_numeric_version(remote)?))
+}
+
+pub(crate) fn reject_downgrade(
+    installed: Option<&str>,
+    remote: &ClientVersionInfo,
+) -> Result<(), BootstrapperError> {
+    if let Some(installed) = installed
+        && compare_numeric_versions(installed, &remote.version) == Some(std::cmp::Ordering::Greater)
+    {
+        return Err(BootstrapperError::new(
+            ErrorKind::Configuration,
+            format!(
+                "Roblox version discrepancy: official metadata reports {} but Managed has {installed}. No downgrade was applied.",
+                remote.version
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Outcome of comparing the managed installation against the latest remote version.

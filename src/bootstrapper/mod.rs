@@ -3,6 +3,7 @@
 pub mod deployment;
 pub mod distribution;
 pub mod download;
+pub mod error;
 pub mod installation;
 pub mod integrity;
 pub mod lifecycle;
@@ -175,6 +176,7 @@ pub struct BootstrapperView {
     pub auto_update: bool,
     pub max_download_concurrency: usize,
     pub protocol_registration_enabled: bool,
+    pub protocol_registration_owned: Option<bool>,
     pub health: InstallHealth,
     pub installed_version_guid: Option<String>,
     pub installed_client_version: Option<String>,

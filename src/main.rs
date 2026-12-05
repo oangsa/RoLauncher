@@ -4,6 +4,7 @@
 fn main() {
     if let Err(error) = run() {
         rolauncher::ui::message(&error);
+        std::process::exit(1);
     }
 }
 #[cfg(any(windows, target_os = "linux"))]
@@ -23,6 +24,8 @@ fn run() -> Result<(), String> {
     let mut diagnostic = false;
     let mut restore_backup = None;
     let mut protocol_uri: Option<String> = None;
+    #[cfg(windows)]
+    let mut browser_launcher_registration = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
@@ -47,6 +50,10 @@ fn run() -> Result<(), String> {
                         .ok_or("--protocol-launch requires a Roblox launch URI")?,
                 )
             }
+            #[cfg(windows)]
+            "--register-browser-launcher" => browser_launcher_registration = Some(true),
+            #[cfg(windows)]
+            "--restore-browser-launcher" => browser_launcher_registration = Some(false),
             _ => {
                 return Err(
                     "Arguments: --headless --data-dir FOLDER --port NUMBER --diagnose --restore-backup NAME --protocol-launch URI".into(),
@@ -54,46 +61,41 @@ fn run() -> Result<(), String> {
             }
         }
     }
-    if let Some(raw_uri) = protocol_uri {
-        let raw_uri = zeroize::Zeroizing::new(raw_uri);
-        let uri = rolauncher::bootstrapper::protocol::validate_protocol_uri(&raw_uri)?;
+    #[cfg(windows)]
+    if let Some(enabled) = browser_launcher_registration {
+        use rolauncher::engine::bootstrapper::UpdateBootstrapperRequest;
+
+        let _single = platform::InstanceGuard::acquire()?;
+        if !enabled && !directory.join("accounts.json").exists() {
+            return Ok(());
+        }
+        let engine = Engine::open(
+            Store::new(directory)?,
+            "browser-launcher-registration".into(),
+        )?;
+        engine.update_bootstrapper_settings(UpdateBootstrapperRequest {
+            protocol_registration_enabled: Some(enabled),
+            ..Default::default()
+        })?;
+        return Ok(());
+    }
+    let protocol_uri = protocol_uri
+        .map(zeroize::Zeroizing::new)
+        .map(|raw| rolauncher::bootstrapper::protocol::validate_protocol_uri(&raw))
+        .transpose()?;
+    let reserved_instance = if let Some(uri) = &protocol_uri {
         if std::env::var_os(rolauncher::bootstrapper::protocol::PROTOCOL_HANDLING_ENV).is_some() {
             return Err(
                 "Recursive RoLauncher protocol invocation detected; refusing to launch.".into(),
             );
         }
-        return match platform::InstanceGuard::acquire() {
-            Ok(_single) => {
-                #[cfg(target_os = "linux")]
-                platform::initialize(&directory)?;
-                let store = Store::new(directory)?;
-                let engine = Engine::open(store, "protocol-launch".into())?;
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                    .map_err(|_| "Unable to start protocol launch runtime")?;
-                let res = runtime.block_on(engine.prepare_and_launch_protocol_uri(&uri));
-                engine.shutdown();
-                runtime.shutdown_timeout(std::time::Duration::from_secs(3));
-                res
-            }
+        match platform::InstanceGuard::acquire() {
+            Ok(single) => Some(single),
             Err(_) => {
+                use std::time::{Duration, Instant};
+
                 let port_path = directory.join("supervisor-port.txt");
-                let active_port = std::fs::read_to_string(&port_path)
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u16>().ok())
-                    .filter(|&p| p > 0)
-                    .unwrap_or(port);
                 let store = Store::new(directory)?;
-                let saved = store.load()?;
-                if saved.encrypted_api_token.is_empty() {
-                    return Err(
-                        "Running RoLauncher supervisor has not initialized its API token yet."
-                            .into(),
-                    );
-                }
-                let token = platform::unprotect(&saved.encrypted_api_token)?;
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -101,22 +103,43 @@ fn run() -> Result<(), String> {
                 let res = runtime.block_on(async {
                     let client = reqwest::Client::builder()
                         .no_proxy()
-                        .connect_timeout(std::time::Duration::from_secs(5))
-                        .timeout(std::time::Duration::from_secs(180))
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(1))
+                        .timeout(Duration::from_secs(180))
                         .build()
                         .map_err(|_| "Unable to connect to running RoLauncher supervisor")?;
-                    let resp = client
-                        .post(format!(
-                            "http://127.0.0.1:{active_port}/v1/bootstrapper/protocol-launch"
-                        ))
-                        .bearer_auth(token.as_str())
-                        .json(&serde_json::json!({ "uri": uri.as_str() }))
-                        .send()
-                        .await
-                        .map_err(|_| {
-                            "Unable to reach running RoLauncher supervisor for protocol launch."
-                                .to_string()
-                        })?;
+                    let readiness_deadline = Instant::now() + Duration::from_secs(8);
+                    let resp = loop {
+                        let saved = store.load()?;
+                        let active_port = std::fs::read_to_string(&port_path)
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .filter(|&p| p > 0);
+                        if let Some(active_port) = active_port
+                            && !saved.encrypted_api_token.is_empty()
+                        {
+                            let token = platform::unprotect(&saved.encrypted_api_token)?;
+                            match client
+                                .post(format!(
+                                    "http://127.0.0.1:{active_port}/v1/bootstrapper/protocol-launch"
+                                ))
+                                .bearer_auth(token.as_str())
+                                .json(&serde_json::json!({ "uri": uri.as_str() }))
+                                .send()
+                                .await
+                            {
+                                Ok(response) => break response,
+                                Err(err) if err.is_connect() => {}
+                                Err(_) => return Err(
+                                    "RoLauncher did not confirm the browser launch. Check for a Roblox window before starting a fresh browser launch.".into(),
+                                ),
+                            }
+                        }
+                        if Instant::now() >= readiness_deadline {
+                            return Err("RoLauncher could not reach its running Supervisor. Open RoLauncher and start a fresh browser launch.".into());
+                        }
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    };
                     if resp.status().is_success() {
                         Ok(())
                     } else {
@@ -135,10 +158,12 @@ fn run() -> Result<(), String> {
                     }
                 });
                 runtime.shutdown_timeout(std::time::Duration::from_secs(3));
-                res
+                return res;
             }
-        };
-    }
+        }
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     platform::initialize(&directory)?;
     if diagnostic {
@@ -159,7 +184,10 @@ fn run() -> Result<(), String> {
         .map_err(|_| "Cannot save diagnostics")?;
         return Ok(());
     }
-    let _single = platform::InstanceGuard::acquire()?;
+    let _single = match reserved_instance {
+        Some(single) => single,
+        None => platform::InstanceGuard::acquire()?,
+    };
     if let Some(name) = restore_backup {
         if !platform::players()?.is_empty() {
             return Err("Close Roblox clients before offline database recovery".into());
@@ -336,6 +364,14 @@ fn run() -> Result<(), String> {
             rolauncher::ui::message(&e);
         }
     });
+    if let Some(uri) = protocol_uri {
+        let browser_engine = engine.clone();
+        runtime.spawn(async move {
+            if let Err(error) = browser_engine.prepare_and_launch_protocol_uri(&uri).await {
+                rolauncher::ui::message(&error);
+            }
+        });
+    }
     let ui_result = if headless {
         runtime.block_on(async {
             let _ = tokio::signal::ctrl_c().await;

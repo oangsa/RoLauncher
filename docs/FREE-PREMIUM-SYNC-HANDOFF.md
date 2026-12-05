@@ -171,6 +171,8 @@ Comparable dark/light captures committed under `docs/sync-evidence/` for zero-ma
 
 ## 16. Instructions for Subsequent Premium Synchronization
 
+**NO-GO for synchronization.** Managed startup after repair and reset and native browser acceptance remain open. Preserve ExistingOfficial as the default and keep browser registration separate from installation mode. See the [launch reliability report](LAUNCH-RELIABILITY-REPORT.md).
+
 Reconcile the Managed installation reservation, cancellation, and configuration failure policy with Premium's existing Supervisor before transferring the bootstrapper. Keep the account generation and durable tracker paths authoritative for Desktop, Discord, and Auto Rejoin. See the [launch reliability report](LAUNCH-RELIABILITY-REPORT.md) for verification and open live gates.
 
 Perform the Premium synchronization entirely through git after PR #84 is merged into Free `dev` (no manual file transfers required):

@@ -79,7 +79,7 @@ pub fn render(
     ) {
         (Some(ver), Some(guid)) => format!("{ver} ({guid})"),
         (None, Some(guid)) => guid.to_string(),
-        _ => "Not checked yet".to_string(),
+        _ => "Version unverified".to_string(),
     };
 
     let active_target_text = view
@@ -186,6 +186,12 @@ pub fn render(
         )
         .child(info_row("Managed version", &installed_ver_text, &theme, &density))
         .child(info_row("Latest official", &latest_ver_text, &theme, &density))
+        .child(info_row(
+            "Last successful check",
+            view.last_checked_at.as_deref().unwrap_or("Not checked yet"),
+            &theme,
+            &density,
+        ))
         .child(info_row("Managed folder", &view.managed_directory, &theme, &density))
         .when_some(
             view.integrity
@@ -456,7 +462,7 @@ pub fn render(
                 .child(checkbox(
                     "client-protocol-reg",
                     view.protocol_registration_enabled,
-                    Some("Handle roblox-player: browser links with RoLauncher (optional)".into()),
+                    Some("Use RoLauncher as default Roblox launcher".into()),
                     !loaded || busy || in_progress,
                     &theme,
                     &density,
@@ -477,12 +483,25 @@ pub fn render(
                 ))
                 .child(info_tip(
                     ("client-protocol-tip", 0),
-                    "Backups your previous HKCU roblox-player: and roblox: registrations first and restores them cleanly if you turn this off.",
+                    "Open Roblox browser links through RoLauncher. Turning this off restores the previous registration where RoLauncher still owns it.",
                     app.open_menu,
                     &theme,
                     &density,
                     cx,
                 )),
+        )
+        .when(
+            view.protocol_registration_enabled && view.protocol_registration_owned != Some(true),
+            |row| row.child(info_row(
+                "Browser registration",
+                if view.protocol_registration_owned == Some(false) {
+                    "A protocol registration changed outside RoLauncher."
+                } else {
+                    "Windows registration could not be verified."
+                },
+                &theme,
+                &density,
+            )),
         )
         .child(
             div()

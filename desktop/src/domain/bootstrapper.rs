@@ -90,6 +90,8 @@ pub struct BootstrapperView {
     #[serde(default)]
     pub protocol_registration_enabled: bool,
     #[serde(default)]
+    pub protocol_registration_owned: Option<bool>,
+    #[serde(default)]
     pub health: String,
     #[serde(default)]
     pub installed_version_guid: Option<String>,

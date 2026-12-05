@@ -4,6 +4,7 @@ use super::distribution::{
     DistributionEndpoints, fetch_client_version, fetch_package_manifest_raw, probe_best_mirror,
 };
 use super::download::{DownloadProgressSink, download_packages};
+use super::error::{BootstrapperError, ErrorKind};
 use super::installation::{
     APP_SETTINGS_XML, BootstrapperInstallState, InstallTransactionStage, ManagedLayout,
     PendingInstallTransaction, cleanup_obsolete_versions, is_version_executable_in_use,
@@ -15,7 +16,7 @@ use super::integrity::{
 use super::manifest::{PackageEntry, package_target_subdir, parse_manifest};
 use super::packages::{crc32_file, extract_zip_package, inspect_zip_package_entries};
 use super::recovery::recover_interrupted_installs_with_policy;
-use super::version::ClientVersionInfo;
+use super::version::{ClientVersionInfo, reject_downgrade};
 use super::{BootstrapperPhase, BootstrapperProgress};
 use crate::roblox_install::{discover_default_installations, is_reparse_or_symlink};
 use chrono::Utc;
@@ -105,6 +106,7 @@ pub async fn deploy_version(
         progress,
     )
     .await
+    .map_err(Into::into)
 }
 
 /// Executes a full staged install, update, or repair for `target_info` while preserving any
@@ -124,13 +126,16 @@ pub async fn deploy_version_with_pins(
     auth_policy: AuthenticodePolicy,
     cancel: &Arc<AtomicBool>,
     progress: &Arc<Mutex<BootstrapperProgress>>,
-) -> Result<BootstrapperInstallState, String> {
-    target_info.validate()?;
+) -> Result<BootstrapperInstallState, BootstrapperError> {
+    target_info
+        .validate()
+        .map_err(|error| BootstrapperError::new(ErrorKind::Compatibility, error))?;
     let layout = ManagedLayout::from_data_dir(data_dir);
     layout.ensure_dirs()?;
     recover_interrupted_installs_with_policy(data_dir, auth_policy)?;
 
     let mut state = layout.load_state()?;
+    reject_downgrade(state.active_client_version.as_deref(), target_info)?;
     let target_guid = target_info.client_version_upload.clone();
     let target_dir = layout.version_dir(&target_guid);
 
@@ -138,10 +143,10 @@ pub async fn deploy_version_with_pins(
     if pinned_versions.contains(&target_guid)
         || (target_dir.is_dir() && is_version_executable_in_use(&target_dir))
     {
-        return Err(
-            "Close running or launching Roblox instances using this version before repairing or reinstalling it."
-                .to_string(),
-        );
+        return Err(BootstrapperError::new(
+            ErrorKind::Contention,
+            "Close running or launching Roblox instances using this version before repairing or reinstalling it.",
+        ));
     }
 
     let op_id = Uuid::new_v4().to_string();
@@ -164,7 +169,7 @@ pub async fn deploy_version_with_pins(
     let _staging_guard = StagingCleanup(&staging_dir);
 
     if cancel.load(Ordering::Acquire) {
-        return Err("Operation cancelled.".to_string());
+        return Err(BootstrapperError::cancelled());
     }
 
     // Always resolve the authoritative official package manifest before staging or migrating.
@@ -182,7 +187,8 @@ pub async fn deploy_version_with_pins(
         endpoints.allow_insecure_test_http,
     )
     .await?;
-    let all_packages = parse_manifest(&manifest_raw)?;
+    let all_packages = parse_manifest(&manifest_raw)
+        .map_err(|error| BootstrapperError::new(ErrorKind::Integrity, error))?;
     let packages: Vec<PackageEntry> = all_packages
         .into_iter()
         .filter(|p| !p.is_webview2_installer())
@@ -269,7 +275,7 @@ pub async fn deploy_version_with_pins(
     .await?;
 
     if cancel.load(Ordering::Acquire) {
-        return Err("Operation cancelled.".to_string());
+        return Err(BootstrapperError::cancelled());
     }
 
     // Extract verified packages into staging directory.
@@ -284,7 +290,7 @@ pub async fn deploy_version_with_pins(
 
     for (idx, pkg) in packages.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
-            return Err("Operation cancelled.".to_string());
+            return Err(BootstrapperError::cancelled());
         }
         let Some(rel_subdir) = package_target_subdir(&pkg.name) else {
             continue;
@@ -300,7 +306,13 @@ pub async fn deploy_version_with_pins(
         } else {
             staging_dir.join(rel_subdir)
         };
-        extract_zip_package(&zip_path, &extract_dest, cancel)?;
+        extract_zip_package(&zip_path, &extract_dest, cancel).map_err(|error| {
+            if cancel.load(Ordering::Acquire) {
+                BootstrapperError::cancelled()
+            } else {
+                BootstrapperError::new(ErrorKind::Integrity, error)
+            }
+        })?;
     }
 
     // Write stock AppSettings.xml alongside RobloxPlayerBeta.exe.
@@ -431,7 +443,7 @@ fn try_stage_from_official_verified(
     auth_policy: AuthenticodePolicy,
     cancel: &AtomicBool,
     progress: &Arc<Mutex<BootstrapperProgress>>,
-) -> Result<bool, String> {
+) -> Result<bool, BootstrapperError> {
     let source_dir = official_versions_root.join(target_guid);
     if !source_dir.is_dir() || is_reparse_or_symlink(&source_dir) {
         return Ok(false);
@@ -454,7 +466,7 @@ fn try_stage_from_official_verified(
     let mut total_unpacked: u64 = 0;
     for pkg in packages {
         if cancel.load(Ordering::Acquire) {
-            return Err("Operation cancelled.".to_string());
+            return Err(BootstrapperError::cancelled());
         }
         let Some(subdir) = package_target_subdir(&pkg.name) else {
             return Ok(false);
@@ -505,7 +517,7 @@ fn try_stage_from_official_verified(
 
     for (lower, (canonical_rel, expected_size, expected_crc)) in &expected_files {
         if cancel.load(Ordering::Acquire) {
-            return Err("Operation cancelled.".to_string());
+            return Err(BootstrapperError::cancelled());
         }
         let Some(src_file) = actual_by_lower.get(lower) else {
             return Ok(false);
@@ -538,7 +550,7 @@ fn try_stage_from_official_verified(
     );
     for (lower, (canonical_rel, _, _)) in &expected_files {
         if cancel.load(Ordering::Acquire) {
-            return Err("Operation cancelled.".to_string());
+            return Err(BootstrapperError::cancelled());
         }
         let src_file = &actual_by_lower[lower];
         let mut dst_file = staging_dir.to_path_buf();
@@ -616,7 +628,7 @@ fn finalize_and_promote(
     pinned_versions: &BTreeSet<String>,
     auth_policy: AuthenticodePolicy,
     progress: &Arc<Mutex<BootstrapperProgress>>,
-) -> Result<BootstrapperInstallState, String> {
+) -> Result<BootstrapperInstallState, BootstrapperError> {
     set_progress(
         progress,
         BootstrapperPhase::Verifying,
@@ -625,7 +637,7 @@ fn finalize_and_promote(
     );
     let report = verify_installation_files(staging_dir, auth_policy);
     if !report.healthy {
-        return Err(report.summary);
+        return Err(BootstrapperError::new(ErrorKind::Integrity, report.summary));
     }
 
     set_progress(
@@ -665,8 +677,9 @@ fn finalize_and_promote(
     {
         state.pending_transaction = None;
         let _ = layout.save_state(state);
-        return Err(format!(
-            "Unable to prepare existing version folder for replacement: {e}"
+        return Err(BootstrapperError::new(
+            ErrorKind::Configuration,
+            format!("Unable to prepare existing version folder for replacement: {e}"),
         ));
     }
 
@@ -678,7 +691,7 @@ fn finalize_and_promote(
             backup_dir.as_deref(),
             &format!("Unable to promote staged Roblox installation: {err}"),
         );
-        return Err(msg);
+        return Err(msg.into());
     }
 
     let post_report = verify_installation_files(&target_dir, auth_policy);
@@ -693,7 +706,7 @@ fn finalize_and_promote(
                 post_report.summary
             ),
         );
-        return Err(msg);
+        return Err(BootstrapperError::new(ErrorKind::Integrity, msg));
     }
 
     let previous_active = pre_state
@@ -729,7 +742,7 @@ fn finalize_and_promote(
             backup_dir.as_deref(),
             &format!("Unable to persist committed Roblox installation state: {err}"),
         );
-        return Err(msg);
+        return Err(msg.into());
     }
 
     *state = committed_state;
@@ -753,7 +766,7 @@ pub async fn resolve_latest_and_official_paths(
     http: &Client,
     endpoints: &DistributionEndpoints,
     channel: &str,
-) -> Result<(ClientVersionInfo, Option<PathBuf>, Option<PathBuf>), String> {
+) -> Result<(ClientVersionInfo, Option<PathBuf>, Option<PathBuf>), BootstrapperError> {
     let info = fetch_client_version(http, endpoints, channel).await?;
     let official_root = std::env::var_os("LOCALAPPDATA")
         .map(|l| PathBuf::from(l).join("Roblox").join("Versions"))

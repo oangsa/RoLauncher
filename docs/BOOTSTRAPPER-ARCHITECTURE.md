@@ -45,8 +45,12 @@ All managed Roblox files live inside `<data_dir>/roblox/`, isolated from user ac
 
 Manual install, update, and repair reserve the installation lock before publishing progress. Account launches wait for the lock and inspect the installation after acquiring it. Explicit update checks use the same lock because they persist installation metadata.
 
+Cache cleanup uses the installation lock and retains raw MD5 package filenames referenced by the active or pending installation. Download futures drop before the lock is released. Managed deployment rejects older numeric version metadata before staging.
+
 If an account launch is cancelled during deployment, it closes active progress before releasing the lock. Managed account and protocol launches return configuration sync errors before process dispatch. ExistingOfficial continues with the existing configuration and records a warning. See the [launch reliability report](LAUNCH-RELIABILITY-REPORT.md).
-3. **Protocol registry & `--protocol-launch`**: `update_bootstrapper_settings` persists `previous_protocol_backup` (exact `REG_SZ`/`REG_EXPAND_SZ`, empty strings, missing values, and subkey existence) and `PendingProtocolOperation` before mutating HKCU, verifies writes by readback, preserves newer external registrations on disable, and recovers incomplete transitions on startup. `--protocol-launch` never bypasses verification: it forwards via authenticated loopback `POST /v1/bootstrapper/protocol-launch` (`supervisor-port.txt`) when the Supervisor is active, or runs `prepare_and_launch_protocol_uri` on cold start with `Zeroizing` URI handling and `ROLAUNCHER_PROTOCOL_HANDLING=1` recursion protection.
+3. **Protocol registry and browser handoff.** Settings and installer opt-in use `update_bootstrapper_settings` to persist the exact prior registry values before writing HKCU. Disable and uninstall use the same restoration transaction and preserve external replacements. Warm browser requests use the authenticated loopback endpoint. Cold requests start the normal Supervisor, then use the same preparation and dispatch path.
+
+Browser dispatch takes the shared launch slot and checks the Supervisor launch gate. The original URI reaches the verified executable without account substitution. Short-lived request identities are held in memory, and recursion is checked using `ROLAUNCHER_PROTOCOL_HANDLING=1`.
 4. **Process ownership & verification**: `Engine::open_with_launch_gate` registers `<data_dir>/roblox/Versions` with `platform::register_managed_versions_root` so `valid_player_image` and `player_executable_path(pid)` verify managed PIDs identically to official installs. The `roblox-metadata` WMI worker uses a 4 MiB stack on Windows.
 
 ## 5. Security Boundaries

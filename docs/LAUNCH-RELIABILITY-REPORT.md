@@ -8,6 +8,8 @@
 - **Stale progress after Stop.** The account coordinator aborts superseded workers. If it aborts a worker during Managed deployment, neither the success nor the error branch runs. The worker now marks active progress cancelled before dropping the installation lock, allowing another account to continue safely.
 - **Dispatch after incomplete configuration.** Account and protocol launch both caught configuration errors and continued. Managed launches now return the error before dispatch for FastFlags and Client Customization, including sync conflicts and failed recovery. ExistingOfficial keeps the existing warning and compatibility path.
 - **Update check state writes.** The user-triggered update check reads and writes the same installation state as deploy. It now holds the installation lock while checking and saving metadata, so it cannot write back a stale installation snapshot across a promotion.
+- **Bootstrapper failure recovery.** Version and CDN failures reach the Supervisor as typed errors. Network failures retain transient pacing, rate limiting retains cooldown, and timeouts, service errors, and temporary contention use bounded recovery. Integrity and configuration failures pause the account. Cancellation stops the attempt without scheduling recovery.
+- **Cache cleanup during deployment.** Cleanup acquires the installation lock before reading state or removing files. It retains the raw MD5 names recorded for the active installation and any pending recovery transaction. Download futures and partial file cleanup stay within the installation lock's lifetime.
 
 Earlier tests covered serialized deployment and healthy configuration. The new fixtures assert reservation ownership while installation preparation holds the lock, cancellation while a mirror probe is pending, and actual dispatch counts when configuration fails.
 
@@ -57,11 +59,26 @@ Managed Player `0.749.0.7491426` installed from official packages. The authentic
 | Stop during recovery | The second authorized account reached recovery backoff. Stop returned it to `stopped`, with zero additional dispatches during the 20-second observation. |
 | Repair with active configuration | Native CDN, migration, same-GUID transitions, and active FastFlag/customization repair test passed. |
 | Updated Managed `--app` launch | Initial and post-repair Vulkan startup passed in an isolated run. A separate retry passed initial Vulkan and repair, then crashed before post-repair initialization. |
-| Reset to default renderer | Cursor bytes restored. The stock Player hit `Can't initialize the TaskScheduler before flags have been loaded` before Direct3D 11 initialized. The end-to-end native fixture did not pass. |
+| Managed reset to default renderer | Cursor bytes restored. The Managed Player hit `Can't initialize the TaskScheduler before flags have been loaded` before Direct3D 11 initialized. This was a Managed installation using stock configuration. |
+| Follow-up isolated startup reproduction | Official CDN installation and Official-to-Managed migration passed at `0.749.0.7491426`. A separate active Roblox Player triggered the fixture's isolation guard before Managed startup. Root cause and a same-host Official comparison remain open. |
+| Follow-up after closing the active Player | Initial Vulkan, post-repair Vulkan, and default D3D11 after reset all passed in a single isolated run. |
+| Same-host Official and Managed comparison | Fresh Managed reproduced the TaskScheduler crash. Initial Vulkan, repaired Vulkan, reset D3D11, and both same-version Official D3D11 checks passed. The complete comparison failed. |
+| Comparison with graceful-close attempt | Repaired Managed reproduced the same crash with its Vulkan configuration on disk. Fresh Managed, initial Vulkan, reset D3D11, and both Official starts reached their expected renderer. The desktop close request did not exit the test Players within eight seconds, so the fixture reaped only its own processes with the existing fallback. |
 
 The first authenticated connection was recorded about 33 seconds after dispatch. The journal recorded Windows acceptance and verified ownership before the connected state. During Auto Rejoin, about 14 seconds elapsed between confirmed exit and replacement dispatch, followed by 34 seconds to connection.
 
 Both authorized accounts joined in separate single-instance runs. Simultaneous joins and live Roblox session-conflict handling remain unverified. The fixtures cover concurrent account ownership and cooldown handling.
+
+The failed fresh Managed run used the expected executable path and working directory, with no local FastFlag file. The Official and Managed executable, DLL, CrashHandler, and WebView2Loader hashes matched. Their AppSettings fields matched. The Managed layout omits the stock updater and retained its normal managed update policy.
+
+Fresh Managed began CDN flag fetch at 0.14 seconds and crashed at 8.93 seconds without logging successful flag loading. Official completed flag loading around 7.8 seconds in its first two runs. Fresh and repaired installations both reproduced the crash before renderer setup. The reason Player sometimes fails to finish flag initialization remains open.
+
+## Browser and version follow-up
+
+- The existing protocol handler submits the supplied URI through the shared dispatch slot and gate. A cold request starts the normal Supervisor. The Supervisor records short-lived, process-keyed request identities in memory to suppress a second dispatch of the same request.
+- The Settings control and installer opt-in use the existing registry transaction. The uninstaller requests restoration before removing the handler executable. Registry fixtures cover prior-value recovery and preserving external replacements.
+- Managed preparation compares numeric versions before promotion and rechecks apparently older metadata through the alternate official endpoint. An unresolved discrepancy blocks dispatch. The Client page shows the last successful version check.
+- Browser Play, Join Friend, private-server links, account and destination verification, simultaneous browser and Desktop requests, and opt-in/uninstall restoration still need native acceptance. The interactive update-failure decision and mandatory-update continuation policy are also open.
 
 ## Reference launchers
 

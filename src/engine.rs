@@ -123,6 +123,7 @@ struct LaunchCoordinator {
     ambiguous_logged_for: Option<String>,
     ambiguous_first_seen: Option<Instant>,
     ambiguous_timeout_logged_for: Option<String>,
+    browser_dispatches: HashMap<u64, Instant>,
 }
 impl Default for LaunchCoordinator {
     fn default() -> Self {
@@ -135,6 +136,7 @@ impl Default for LaunchCoordinator {
             ambiguous_logged_for: None,
             ambiguous_first_seen: None,
             ambiguous_timeout_logged_for: None,
+            browser_dispatches: HashMap::new(),
         }
     }
 }
@@ -164,7 +166,7 @@ pub(crate) type ProtocolLaunchHook =
 /// Strict Partial Lock Hierarchy (Level 1 -> Level 7)
 /// Locks must ALWAYS be acquired in top-to-bottom order to guarantee provable ordering and zero AB-BA deadlocks:
 ///
-/// 1. `launch_slot`: Tokio Mutex (async, held only by `launch_one` to serialize launch attempts across accounts)
+/// 1. `launch_slot`: Tokio Mutex (async, serializes account and browser launch dispatch)
 /// 2. `bootstrapper_op_lock`: Tokio Mutex (async, serializes managed install/update/repair operations and pin issuance)
 /// 3. `customization_sync_lock`: std Mutex (synchronous, serializes Client Customization disk+backup transactions)
 /// 4. `fastflag_sync_lock`: std Mutex (synchronous, serializes ClientAppSettings.json disk+backup transactions)
@@ -1850,8 +1852,10 @@ impl Engine {
             apply_failure(a, &error);
             let paused = a.status == Status::NeedsAttention;
             let opid = a.operation_id;
-            if paused && let Some(op) = opid.and_then(|id| s.operations.get_mut(&id)) {
-                op.state = "failed".into();
+            if (paused || error.kind == FailureKind::Cancelled)
+                && let Some(op) = opid.and_then(|id| s.operations.get_mut(&id))
+            {
+                op.state = if paused { "failed" } else { "cancelled" }.into();
                 op.error = Some(error.message);
             }
             Ok(())
@@ -2529,7 +2533,7 @@ impl Engine {
                 self.failure(
                     &account.id,
                     account.generation,
-                    Failure::new(FailureKind::Unsupported, &err),
+                    bootstrapper_launch_failure(err),
                 );
                 return;
             }
@@ -5052,6 +5056,21 @@ fn snapshot(s: &State) -> Snapshot {
         include_beta_updates: s.database.include_beta_updates,
     }
 }
+fn bootstrapper_launch_failure(error: crate::bootstrapper::error::BootstrapperError) -> Failure {
+    use crate::bootstrapper::error::ErrorKind;
+
+    let kind = match error.kind {
+        ErrorKind::Network => FailureKind::Network,
+        ErrorKind::Timeout | ErrorKind::Unavailable | ErrorKind::Contention => FailureKind::Other,
+        ErrorKind::RateLimited => FailureKind::RateLimit,
+        ErrorKind::Integrity | ErrorKind::Compatibility | ErrorKind::Configuration => {
+            FailureKind::Unsupported
+        }
+        ErrorKind::Cancelled => FailureKind::Cancelled,
+    };
+    Failure::new(kind, &error.to_string())
+}
+
 fn apply_failure(a: &mut Account, error: &Failure) {
     let cooldown = active_cooldown(a).then(|| (a.next_retry, a.recovery_reason.clone()));
     a.close_intent = None;
@@ -5059,6 +5078,12 @@ fn apply_failure(a: &mut Account, error: &Failure) {
     a.last_error = Some(error.message.clone());
     a.connected_since = None;
     a.disconnected_since = None;
+    if error.kind == FailureKind::Cancelled {
+        a.desired_running = false;
+        a.status = Status::Stopped;
+        a.next_retry = None;
+        return;
+    }
     if error.kind == FailureKind::Network {
         a.transient_failures = a.transient_failures.saturating_add(1);
         let base = [2u64, 5, 10, 20, 30][a.transient_failures.saturating_sub(1).min(4) as usize];

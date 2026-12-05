@@ -5,20 +5,24 @@ use super::fastflags::RobloxInstallationView;
 use crate::bootstrapper::deployment::{
     deploy_version_with_pins, resolve_latest_and_official_paths,
 };
-use crate::bootstrapper::distribution::{DistributionEndpoints, normalize_channel};
+use crate::bootstrapper::distribution::{
+    DistributionEndpoints, fetch_client_version, normalize_channel,
+};
 use crate::bootstrapper::download::{cache_stats, clear_cache};
+use crate::bootstrapper::error::{BootstrapperError, ErrorKind};
 use crate::bootstrapper::installation::ManagedLayout;
 use crate::bootstrapper::integrity::{AuthenticodePolicy, verify_installation_files};
 use crate::bootstrapper::lifecycle::launch_player_executable;
 #[cfg(windows)]
 use crate::bootstrapper::protocol::WindowsHkcuRegistry;
 use crate::bootstrapper::protocol::{
-    PROTOCOL_HANDLING_ENV, ProtocolRegistryStore, apply_protocol_registration_with,
+    PROTOCOL_HANDLING_ENV, PROTOCOL_KEYS, ProtocolRegistryStore, apply_protocol_registration_with,
     capture_protocol_backup_with, restore_protocol_handler_with, validate_protocol_uri,
 };
 use crate::bootstrapper::recovery::recover_interrupted_installs_with_policy;
 use crate::bootstrapper::repair::inspect_managed_health;
 use crate::bootstrapper::update::check_for_updates;
+use crate::bootstrapper::version::reject_downgrade;
 use crate::bootstrapper::{
     BootstrapperPhase, BootstrapperProgress, BootstrapperView, InstallHealth, InstallMode,
     PendingProtocolOperation,
@@ -30,8 +34,15 @@ use crate::roblox_install::{
 use chrono::Utc;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::Ordering};
+use std::time::{Duration, Instant};
+
+// Bound how long a browser request can wait for installation or be deduplicated.
+// This is RoLauncher's handoff window, independent of Roblox's ticket lifetime.
+const BROWSER_HANDOFF_WINDOW: Duration = Duration::from_secs(120);
+const MAX_RECENT_BROWSER_DISPATCHES: usize = 4096;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct UpdateBootstrapperRequest {
@@ -286,11 +297,11 @@ impl Engine {
                 p.phase = BootstrapperPhase::Failed;
                 p.message = "Bootstrapper operation failed.".to_string();
                 p.cancellable = false;
-                p.error = Some(err.clone());
+                p.error = Some(err.to_string());
                 p.updated_at = Utc::now();
             }
         }
-        res
+        res.map_err(Into::into)
     }
 
     /// Returns the current bootstrapper configuration, health, cache metrics, and progress.
@@ -309,6 +320,33 @@ impl Engine {
         let official = discover_default_installations();
         let can_import_official = official.active_version.is_some();
         let (_root, active_install) = self.discover_fastflag_installations();
+        let protocol_registration_owned = cfg
+            .previous_protocol_backup
+            .as_ref()
+            .filter(|_| cfg.protocol_registration_enabled)
+            .and_then(|backup| {
+                let store = self.protocol_registry_store().ok()?;
+                let mut owned = true;
+                for protocol in PROTOCOL_KEYS {
+                    let expected = backup
+                        .keys
+                        .iter()
+                        .find(|key| key.protocol == *protocol)
+                        .and_then(|key| key.registered_command.as_deref());
+                    let current = store
+                        .read_value(
+                            &format!("Software\\Classes\\{protocol}\\shell\\open\\command"),
+                            "",
+                        )
+                        .ok()?;
+                    owned &= expected
+                        .zip(current.as_ref())
+                        .is_some_and(|(expected, current)| {
+                            current.data.trim().eq_ignore_ascii_case(expected.trim())
+                        });
+                }
+                Some(owned)
+            });
 
         BootstrapperView {
             install_mode: cfg.install_mode,
@@ -316,6 +354,7 @@ impl Engine {
             auto_update: cfg.auto_update,
             max_download_concurrency: cfg.max_download_concurrency,
             protocol_registration_enabled: cfg.protocol_registration_enabled,
+            protocol_registration_owned,
             health,
             installed_version_guid: install_state.active_version_guid,
             installed_client_version: install_state.active_client_version,
@@ -616,8 +655,8 @@ impl Engine {
                     p.updated_at = Utc::now();
                 }
                 Err(err) => {
-                    let cancelled = engine.0.bootstrapper_cancel.load(Ordering::Acquire)
-                        || err.to_ascii_lowercase().contains("cancelled");
+                    let cancelled = err.kind == ErrorKind::Cancelled
+                        || engine.0.bootstrapper_cancel.load(Ordering::Acquire);
                     p.phase = if cancelled {
                         BootstrapperPhase::Cancelled
                     } else {
@@ -629,7 +668,7 @@ impl Engine {
                         "Bootstrapper operation failed.".to_string()
                     };
                     p.cancellable = false;
-                    p.error = if cancelled { None } else { Some(err) };
+                    p.error = if cancelled { None } else { Some(err.into()) };
                     p.updated_at = Utc::now();
                 }
             }
@@ -681,29 +720,25 @@ impl Engine {
         &self,
         prefer_official_migration: bool,
         force_reinstall: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), BootstrapperError> {
         let cfg = self.0.state.lock().unwrap().database.bootstrapper.clone();
         let auth_policy = self.bootstrapper_auth_policy();
         let endpoints = self.bootstrapper_endpoints();
         let http = self.bootstrapper_http_client()?;
-        let (target_info, official_root, official_dl) =
-            resolve_latest_and_official_paths(&http, &endpoints, &cfg.channel).await?;
+        let resolved = resolve_latest_and_official_paths(&http, &endpoints, &cfg.channel).await;
+        if self.0.bootstrapper_cancel.load(Ordering::Acquire) {
+            return Err(BootstrapperError::cancelled());
+        }
+        let (target_info, official_root, official_dl) = resolved?;
 
         recover_interrupted_installs_with_policy(&self.0.store.directory, auth_policy)?;
 
         let pinned = self.pinned_managed_versions();
         if pinned.contains(&target_info.client_version_upload) {
-            return Err(
-                "Close or wait for launching Roblox instances using this version before repairing or reinstalling it."
-                    .to_string(),
-            );
-        }
-
-        if force_reinstall {
-            let layout = ManagedLayout::from_data_dir(&self.0.store.directory);
-            let mut st = layout.load_state().unwrap_or_default();
-            st.package_hashes.clear();
-            let _ = layout.save_state(&st);
+            return Err(BootstrapperError::new(
+                ErrorKind::Contention,
+                "Close or wait for launching Roblox instances using this version before repairing or reinstalling it.",
+            ));
         }
 
         let deployed = deploy_version_with_pins(
@@ -761,13 +796,23 @@ impl Engine {
 
     /// Clears downloaded package archives not needed by the active managed version.
     pub fn clear_bootstrapper_cache(&self) -> Result<BootstrapperView, String> {
+        let _operation = self
+            .0
+            .bootstrapper_op_lock
+            .try_lock()
+            .map_err(|_| "A bootstrapper operation is already in progress.".to_string())?;
         let layout = ManagedLayout::from_data_dir(&self.0.store.directory);
-        let mut keep = BTreeSet::new();
-        if let Ok(state) = layout.load_state() {
-            for hash in state.package_hashes.values() {
-                keep.insert(format!("{hash}.zip"));
-            }
-        }
+        let state = layout.load_state()?;
+        let keep = state
+            .package_hashes
+            .into_values()
+            .chain(
+                state
+                    .pending_transaction
+                    .into_iter()
+                    .flat_map(|tx| tx.target_package_hashes.into_values()),
+            )
+            .collect();
         let _ = clear_cache(&layout.downloads_dir, &keep)?;
         Ok(self.bootstrapper_view())
     }
@@ -777,7 +822,7 @@ impl Engine {
     pub(super) async fn prepare_launch_target(
         &self,
         require_verified_direct_exe: bool,
-    ) -> Result<PreparedLaunchLease, String> {
+    ) -> Result<PreparedLaunchLease, BootstrapperError> {
         loop {
             let cfg = self.0.state.lock().unwrap().database.bootstrapper.clone();
             if cfg.install_mode == InstallMode::ExistingOfficial {
@@ -792,34 +837,41 @@ impl Engine {
                         install.active_version_dir.as_deref(),
                         install.active_executable_path.as_deref(),
                     ) else {
-                        return Err(
-                            "No verified official Roblox Player installation is available to launch."
-                                .to_string(),
-                        );
+                        return Err(BootstrapperError::new(
+                            ErrorKind::Compatibility,
+                            "No verified official Roblox Player installation is available to launch.",
+                        ));
                     };
                     if install.install_root_kind != InstallRootKind::Official {
-                        return Err(
-                            "Official launch mode cannot fall back to a Managed installation."
-                                .to_string(),
-                        );
+                        return Err(BootstrapperError::new(
+                            ErrorKind::Compatibility,
+                            "Official launch mode cannot fall back to a Managed installation.",
+                        ));
                     }
                     if install.target_mismatch {
-                        return Err(install.mismatch_reason.unwrap_or_else(|| {
-                            "Official Roblox installation target mismatch.".to_string()
-                        }));
+                        return Err(install
+                            .mismatch_reason
+                            .unwrap_or_else(|| {
+                                "Official Roblox installation target mismatch.".to_string()
+                            })
+                            .into());
                     }
                     let exe_path = PathBuf::from(exe_str);
                     if is_reparse_or_symlink(&exe_path) || !exe_path.is_file() {
-                        return Err(
-                            "Official RobloxPlayerBeta.exe is missing or unsafe.".to_string()
-                        );
+                        return Err(BootstrapperError::new(
+                            ErrorKind::Integrity,
+                            "Official RobloxPlayerBeta.exe is missing or unsafe.",
+                        ));
                     }
                     let report =
                         verify_installation_files(ver_dir, self.bootstrapper_auth_policy());
                     if !report.healthy {
-                        return Err(format!(
-                            "Official Roblox Player installation failed verification: {}",
-                            report.summary
+                        return Err(BootstrapperError::new(
+                            ErrorKind::Integrity,
+                            format!(
+                                "Official Roblox Player installation failed verification: {}",
+                                report.summary
+                            ),
                         ));
                     }
                     (Some(exe_path), true)
@@ -861,7 +913,7 @@ impl Engine {
                 let detail = integrity.map(|r| r.summary).unwrap_or_else(|| {
                     "Managed Roblox installation requires recovery.".to_string()
                 });
-                return Err(detail);
+                return Err(detail.into());
             }
 
             let check_stale = state.last_checked_at.is_none_or(|ts| {
@@ -875,10 +927,46 @@ impl Engine {
             ) || (cfg.auto_update && check_stale);
 
             if needs_deploy {
+                {
+                    let mut progress = self.0.bootstrapper_progress.lock().unwrap();
+                    self.0.bootstrapper_cancel.store(false, Ordering::Release);
+                    *progress = BootstrapperProgress {
+                        phase: BootstrapperPhase::ResolvingVersion,
+                        message: "Checking the official Roblox version…".to_string(),
+                        cancellable: true,
+                        updated_at: Utc::now(),
+                        ..Default::default()
+                    };
+                }
+                let _progress_on_abort = LaunchDeploymentProgress(&self.0.bootstrapper_progress);
                 let endpoints = self.bootstrapper_endpoints();
-                let http = self.bootstrapper_http_client()?;
-                let (target_info, official_root, official_dl) =
-                    resolve_latest_and_official_paths(&http, &endpoints, &cfg.channel).await?;
+                let resolved = async {
+                    let http = self.bootstrapper_http_client()?;
+                    let (mut target_info, official_root, official_dl) =
+                        resolve_latest_and_official_paths(&http, &endpoints, &cfg.channel).await?;
+                    if let Err(discrepancy) =
+                        reject_downgrade(state.active_client_version.as_deref(), &target_info)
+                    {
+                        let mut alternate = endpoints.clone();
+                        std::mem::swap(
+                            &mut alternate.primary_version_base,
+                            &mut alternate.fallback_version_base,
+                        );
+                        target_info = fetch_client_version(&http, &alternate, &cfg.channel)
+                            .await
+                            .map_err(|_| discrepancy)?;
+                        reject_downgrade(state.active_client_version.as_deref(), &target_info)?;
+                    }
+                    Ok::<_, BootstrapperError>((http, target_info, official_root, official_dl))
+                }
+                .await;
+                let resolved = if self.0.bootstrapper_cancel.load(Ordering::Acquire) {
+                    Err(BootstrapperError::cancelled())
+                } else {
+                    resolved
+                };
+                let (http, target_info, official_root, official_dl) =
+                    resolved.inspect_err(|error| self.finish_launch_preparation_failure(error))?;
                 let up_to_date = state.active_version_guid.as_deref()
                     == Some(target_info.client_version_upload.as_str())
                     && health == InstallHealth::Healthy;
@@ -890,21 +978,8 @@ impl Engine {
                     refreshed.latest_remote_guid = Some(target_info.client_version_upload);
                     let _ = layout.save_state(&refreshed);
                 } else {
-                    {
-                        let mut progress = self.0.bootstrapper_progress.lock().unwrap();
-                        self.0.bootstrapper_cancel.store(false, Ordering::Release);
-                        *progress = BootstrapperProgress {
-                            phase: BootstrapperPhase::ResolvingVersion,
-                            message: "Preparing Roblox for launch…".to_string(),
-                            cancellable: true,
-                            updated_at: Utc::now(),
-                            ..Default::default()
-                        };
-                    }
-                    let _progress_on_abort =
-                        LaunchDeploymentProgress(&self.0.bootstrapper_progress);
                     let pinned = self.pinned_managed_versions();
-                    let deployed = match deploy_version_with_pins(
+                    let deployed = deploy_version_with_pins(
                         data_dir,
                         &http,
                         &endpoints,
@@ -920,29 +995,7 @@ impl Engine {
                         &self.0.bootstrapper_progress,
                     )
                     .await
-                    {
-                        Ok(st) => st,
-                        Err(err) => {
-                            if let Ok(mut p) = self.0.bootstrapper_progress.lock() {
-                                let cancelled = self.0.bootstrapper_cancel.load(Ordering::Acquire)
-                                    || err.to_ascii_lowercase().contains("cancelled");
-                                p.phase = if cancelled {
-                                    BootstrapperPhase::Cancelled
-                                } else {
-                                    BootstrapperPhase::Failed
-                                };
-                                p.message = if cancelled {
-                                    "Operation cancelled.".to_string()
-                                } else {
-                                    "Bootstrapper operation failed.".to_string()
-                                };
-                                p.cancellable = false;
-                                p.error = if cancelled { None } else { Some(err.clone()) };
-                                p.updated_at = Utc::now();
-                            }
-                            return Err(err);
-                        }
-                    };
+                    .inspect_err(|error| self.finish_launch_preparation_failure(error))?;
                     self.bump_launch_target_generation();
                     if let Ok(mut p) = self.0.bootstrapper_progress.lock() {
                         p.phase = BootstrapperPhase::PreparingConfig;
@@ -962,15 +1015,15 @@ impl Engine {
                             p.error = Some(err.clone());
                             p.updated_at = Utc::now();
                         }
-                        return Err(err);
+                        return Err(err.into());
                     }
-                    if let Ok(mut p) = self.0.bootstrapper_progress.lock() {
-                        p.phase = BootstrapperPhase::Ready;
-                        p.message = "Managed Roblox installation is ready.".to_string();
-                        p.cancellable = false;
-                        p.error = None;
-                        p.updated_at = Utc::now();
-                    }
+                }
+                if let Ok(mut p) = self.0.bootstrapper_progress.lock() {
+                    p.phase = BootstrapperPhase::Ready;
+                    p.message = "Managed Roblox installation is ready.".to_string();
+                    p.cancellable = false;
+                    p.error = None;
+                    p.updated_at = Utc::now();
                 }
             }
 
@@ -981,17 +1034,20 @@ impl Engine {
             let ver_dir = layout.version_dir(&active_guid);
             let report = verify_installation_files(&ver_dir, auth_policy);
             if !report.healthy {
-                return Err(format!(
-                    "Managed RobloxPlayerBeta.exe failed verification: {}",
-                    report.summary
+                return Err(BootstrapperError::new(
+                    ErrorKind::Integrity,
+                    format!(
+                        "Managed RobloxPlayerBeta.exe failed verification: {}",
+                        report.summary
+                    ),
                 ));
             }
             let exe_path = ver_dir.join("RobloxPlayerBeta.exe");
             if is_reparse_or_symlink(&exe_path) || !exe_path.is_file() {
-                return Err(
-                    "Managed RobloxPlayerBeta.exe is missing or unsafe after verification."
-                        .to_string(),
-                );
+                return Err(BootstrapperError::new(
+                    ErrorKind::Integrity,
+                    "Managed RobloxPlayerBeta.exe is missing or unsafe after verification.",
+                ));
             }
             let install = discover_managed_installation_with_instance(
                 &layout.versions_dir,
@@ -1012,6 +1068,26 @@ impl Engine {
                 engine: self.clone(),
                 pin_id: Some(pin_id),
             });
+        }
+    }
+
+    fn finish_launch_preparation_failure(&self, error: &BootstrapperError) {
+        if let Ok(mut progress) = self.0.bootstrapper_progress.lock() {
+            let cancelled = error.kind == ErrorKind::Cancelled;
+            progress.phase = if cancelled {
+                BootstrapperPhase::Cancelled
+            } else {
+                BootstrapperPhase::Failed
+            };
+            progress.message = if cancelled {
+                "Operation cancelled."
+            } else {
+                "Bootstrapper operation failed."
+            }
+            .to_string();
+            progress.cancellable = false;
+            progress.error = (!cancelled).then(|| error.to_string());
+            progress.updated_at = Utc::now();
         }
     }
 
@@ -1068,6 +1144,7 @@ impl Engine {
         recursion_env_set: bool,
     ) -> Result<(), String> {
         let uri = validate_protocol_uri(raw_uri)?;
+        let received_at = Instant::now();
         if recursion_env_set {
             return Err(
                 "Recursive RoLauncher protocol invocation detected; refusing to launch."
@@ -1076,6 +1153,22 @@ impl Engine {
         }
 
         let lease = self.prepare_launch_target(true).await?;
+        let _launch_slot = tokio::time::timeout(
+            BROWSER_HANDOFF_WINDOW.saturating_sub(received_at.elapsed()),
+            self.0.launch_slot.lock(),
+        )
+        .await
+        .map_err(|_| "Roblox preparation took too long. Start a fresh launch from the browser.")?;
+        let pacing_delay = self
+            .0
+            .launch_coordinator
+            .lock()
+            .unwrap()
+            .next_allowed_at
+            .saturating_duration_since(Instant::now());
+        if !pacing_delay.is_zero() {
+            tokio::time::sleep(pacing_delay).await;
+        }
         let cust_guard = self.0.customization_sync_lock.lock().unwrap();
         let ff_guard = self.0.fastflag_sync_lock.lock().unwrap();
 
@@ -1118,6 +1211,15 @@ impl Engine {
         }
 
         let dispatch_guard = self.0.dispatch_lock.lock().unwrap();
+        if self.is_shutdown() || !self.0.launch_allowed.load(Ordering::Acquire) {
+            return Err("Roblox launch coordination is unavailable. Open RoLauncher and check launch status.".to_string());
+        }
+        if received_at.elapsed() >= BROWSER_HANDOFF_WINDOW {
+            return Err(
+                "Roblox preparation took too long. Start a fresh launch from the browser."
+                    .to_string(),
+            );
+        }
         if let Err(reason) = self.revalidate_prepared_launch_target(&lease.target) {
             return Err(format!(
                 "Prepared Roblox protocol launch target changed before dispatch ({reason})."
@@ -1130,27 +1232,55 @@ impl Engine {
             .as_deref()
             .ok_or_else(|| "Verified Roblox Player executable is unavailable.".to_string())?;
 
-        self.0.journal.record(
-            "protocol_launch_dispatched",
-            serde_json::json!({
-                "install_mode": lease.target.install_mode,
-                "install_root_kind": lease.target.installation.install_root_kind,
-                "version": lease.target.installation.active_version,
-                "installation_id": lease.target.installation.active_installation_id,
-            }),
-        );
+        // Keep only nonpersistent, process-keyed identities of recent requests.
+        let request_key = {
+            let mut coordinator = self.0.launch_coordinator.lock().unwrap();
+            let request_key = coordinator
+                .browser_dispatches
+                .hasher()
+                .hash_one(uri.as_str());
+            coordinator
+                .browser_dispatches
+                .retain(|_, received| received.elapsed() < BROWSER_HANDOFF_WINDOW);
+            if coordinator.browser_dispatches.contains_key(&request_key) {
+                return Ok(());
+            }
+            if coordinator.browser_dispatches.len() >= MAX_RECENT_BROWSER_DISPATCHES
+                || coordinator.last_dispatched.is_some()
+                || coordinator.bootstrapper_active
+            {
+                return Err("Roblox startup is already in progress. Start a fresh launch from the browser when it finishes.".to_string());
+            }
+            request_key
+        };
 
         #[cfg(test)]
-        if let Some(hook) = self.0.protocol_launch_hook.lock().unwrap().clone() {
-            let res = hook(exe, &uri);
-            drop(dispatch_guard);
-            drop(ff_guard);
-            drop(cust_guard);
-            drop(lease);
-            return res;
-        }
-
+        let hook = self.0.protocol_launch_hook.lock().unwrap().clone();
+        #[cfg(test)]
+        let res = if let Some(hook) = hook {
+            hook(exe, &uri)
+        } else {
+            launch_player_executable(exe, &uri)
+        };
+        #[cfg(not(test))]
         let res = launch_player_executable(exe, &uri);
+
+        if res.is_ok() {
+            let mut coordinator = self.0.launch_coordinator.lock().unwrap();
+            coordinator
+                .browser_dispatches
+                .insert(request_key, Instant::now());
+            coordinator.next_allowed_at = Instant::now() + self.0.launch_spacing;
+            self.0.journal.record(
+                "protocol_launch_dispatched",
+                serde_json::json!({
+                    "install_mode": lease.target.install_mode,
+                    "install_root_kind": lease.target.installation.install_root_kind,
+                    "version": lease.target.installation.active_version,
+                    "installation_id": lease.target.installation.active_installation_id,
+                }),
+            );
+        }
         drop(dispatch_guard);
         drop(ff_guard);
         drop(cust_guard);
@@ -1160,7 +1290,7 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::bootstrapper::BootstrapperInstallState;
     use crate::bootstrapper::installation::APP_SETTINGS_XML;
@@ -1172,8 +1302,23 @@ mod tests {
     #[tokio::test]
     async fn manual_deployment_cannot_reserve_while_launch_prepares_installation() {
         let data_dir = std::env::temp_dir().join(format!("bs-operation-{}", uuid::Uuid::new_v4()));
-        let engine = Engine::open(Store::new(data_dir).unwrap(), "fixture".into()).unwrap();
-        let _preparing_launch = engine.0.bootstrapper_op_lock.lock().await;
+        let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        let layout = ManagedLayout::from_data_dir(&data_dir);
+        layout.ensure_dirs().unwrap();
+        let active_hash = "0123456789abcdef0123456789abcdef";
+        layout
+            .save_state(&BootstrapperInstallState {
+                active_version_guid: Some("version-active".into()),
+                package_hashes: BTreeMap::from([("RobloxApp.zip".into(), active_hash.into())]),
+                ..Default::default()
+            })
+            .unwrap();
+        let active = layout.downloads_dir.join(active_hash);
+        let staging = layout.downloads_dir.join("new-package.part.fixture");
+        std::fs::write(&active, b"active").unwrap();
+        std::fs::write(&staging, b"staging").unwrap();
+
+        let preparing_launch = engine.0.bootstrapper_op_lock.lock().await;
         let phase = engine.bootstrapper_progress().phase;
 
         for (migrate, repair) in [(true, false), (false, false), (false, true)] {
@@ -1184,6 +1329,16 @@ mod tests {
             );
             assert_eq!(engine.bootstrapper_progress().phase, phase);
         }
+        assert!(engine.clear_bootstrapper_cache().is_err());
+        assert_eq!(std::fs::read(&staging).unwrap(), b"staging");
+        assert_eq!(engine.bootstrapper_progress().phase, phase);
+        drop(preparing_launch);
+
+        engine.clear_bootstrapper_cache().unwrap();
+        assert_eq!(std::fs::read(&active).unwrap(), b"active");
+        assert!(!staging.exists());
+        drop(engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
@@ -1520,7 +1675,10 @@ mod tests {
         (rt, active_guid, endpoints, handle)
     }
 
-    fn populate_complete_player_dir(ver_dir: &std::path::Path, stock_cursor: &[u8]) {
+    pub(in crate::engine) fn populate_complete_player_dir(
+        ver_dir: &std::path::Path,
+        stock_cursor: &[u8],
+    ) {
         let cursors = ver_dir.join("content/textures/Cursors/KeyboardMouse");
         std::fs::create_dir_all(&cursors).unwrap();
         std::fs::create_dir_all(ver_dir.join("shaders")).unwrap();
@@ -1989,8 +2147,11 @@ mod tests {
         )));
 
         let launched_exe = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        let dispatches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = dispatches.clone();
         let hook_exe = launched_exe.clone();
         engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |exe, _uri| {
+            count.fetch_add(1, Ordering::SeqCst);
             *hook_exe.lock().unwrap() = Some(exe.to_path_buf());
             Ok(())
         })));
@@ -2013,13 +2174,19 @@ mod tests {
             "roblox-player:1+launchmode:play+gameinfo:SECRET_TICKET_XYZ_999+placelauncherurl:abc";
 
         // 1. ExistingOfficial mode launches verified Official exe (never Managed).
-        rt.block_on(engine.prepare_and_launch_protocol_uri_inner(secret_uri, false))
-            .unwrap();
+        let (first, duplicate) = rt.block_on(async {
+            tokio::join!(
+                engine.prepare_and_launch_protocol_uri_inner(secret_uri, false),
+                engine.prepare_and_launch_protocol_uri_inner(secret_uri, false),
+            )
+        });
+        first.unwrap();
+        duplicate.unwrap();
+        assert_eq!(dispatches.load(Ordering::SeqCst), 1);
         assert_eq!(
             launched_exe.lock().unwrap().as_deref(),
             Some(off_ver.join("RobloxPlayerBeta.exe").as_path())
         );
-
         // 2. Managed mode launches verified Managed exe + syncs FastFlags to Managed (never Official).
         engine
             .update_bootstrapper_settings(UpdateBootstrapperRequest {
@@ -2029,7 +2196,9 @@ mod tests {
             })
             .unwrap();
         *launched_exe.lock().unwrap() = None;
-        rt.block_on(engine.prepare_and_launch_protocol_uri_inner(secret_uri, false))
+        engine.0.launch_coordinator.lock().unwrap().next_allowed_at = Instant::now();
+        let managed_uri = secret_uri.replace("XYZ_999", "MANAGED");
+        rt.block_on(engine.prepare_and_launch_protocol_uri_inner(&managed_uri, false))
             .unwrap();
         assert_eq!(
             launched_exe.lock().unwrap().as_deref(),
@@ -2047,7 +2216,8 @@ mod tests {
             .0
             .fail_next_fastflag_sync
             .store(true, Ordering::SeqCst);
-        let result = rt.block_on(engine.prepare_and_launch_protocol_uri_inner(secret_uri, false));
+        let failed_uri = secret_uri.replace("XYZ_999", "FAILURE");
+        let result = rt.block_on(engine.prepare_and_launch_protocol_uri_inner(&failed_uri, false));
         assert!(result.is_err());
         assert!(launched_exe.lock().unwrap().is_none());
 
@@ -2067,7 +2237,7 @@ mod tests {
         }));
         std::fs::remove_file(mgr_ver.join("RobloxPlayerBeta.dll")).unwrap();
         let no_fallback_err = rt
-            .block_on(engine.prepare_and_launch_protocol_uri_inner(secret_uri, false))
+            .block_on(engine.prepare_and_launch_protocol_uri_inner(&failed_uri, false))
             .unwrap_err();
         assert!(!no_fallback_err.contains("SECRET_TICKET_XYZ_999"));
 
@@ -2082,7 +2252,7 @@ mod tests {
             test_auth_fail,
         )));
         let auth_fail_err = rt
-            .block_on(engine.prepare_and_launch_protocol_uri_inner(secret_uri, false))
+            .block_on(engine.prepare_and_launch_protocol_uri_inner(&failed_uri, false))
             .unwrap_err();
         assert!(
             auth_fail_err.contains("failed verification"),
@@ -2092,7 +2262,7 @@ mod tests {
 
         // 6. Secret URI & ticket must never appear in diagnostic journal entries.
         let journal_dump = serde_json::to_string(&engine.0.journal.recent()).unwrap();
-        assert!(!journal_dump.contains("SECRET_TICKET_XYZ_999"));
+        assert!(!journal_dump.contains("SECRET_TICKET_"));
         assert!(!journal_dump.contains("gameinfo:"));
 
         drop(engine);
@@ -2239,6 +2409,7 @@ mod tests {
             })
             .unwrap();
         assert!(enabled_view.protocol_registration_enabled);
+        assert_eq!(enabled_view.protocol_registration_owned, Some(true));
 
         mem.set_raw_value(
             "Software\\Classes\\roblox-player\\shell\\open\\command",
@@ -2247,6 +2418,10 @@ mod tests {
                 reg_type: REG_SZ_TYPE,
                 data: r#""C:\OtherBootstrapper\Other.exe" "%1""#.into(),
             },
+        );
+        assert_eq!(
+            engine.bootstrapper_view().protocol_registration_owned,
+            Some(false)
         );
         let disabled_view = engine
             .update_bootstrapper_settings(UpdateBootstrapperRequest {
@@ -2505,12 +2680,13 @@ mod tests {
                 .collect()
         }
 
-        fn launch_managed_and_capture_log(
+        fn check_player_startup(
+            case: &str,
             exe: &std::path::Path,
             ver_dir: &std::path::Path,
             logs_dir: &std::path::Path,
-            verify_platform_discovery: bool,
-        ) -> (PathBuf, String) {
+            expect_vulkan: bool,
+        ) -> bool {
             fn other_player_present(test_pid: Option<u32>) -> bool {
                 let scan =
                     crate::platform::observe_all_players().expect("inspect Player processes");
@@ -2528,14 +2704,17 @@ mod tests {
 
             assert!(
                 !other_player_present(None),
-                "close other Roblox Players and installers before the Managed --app check"
+                "close other Roblox Players and installers before the isolated --app check"
             );
             let before = snapshot_player_logs(logs_dir);
             let mut child = Command::new(exe)
                 .arg("--app")
                 .current_dir(ver_dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
-                .expect("spawn managed RobloxPlayerBeta.exe --app");
+                .expect("spawn RobloxPlayerBeta.exe --app");
             let child_pid = child.id();
             let startup_deadline = std::time::Instant::now() + Duration::from_secs(14);
             let mut checked_image = false;
@@ -2550,10 +2729,7 @@ mod tests {
                     early_exit = Some(status);
                     break;
                 }
-                if verify_platform_discovery
-                    && !checked_image
-                    && crate::platform::is_valid_player_pid(child_pid)
-                {
+                if !checked_image && crate::platform::is_valid_player_pid(child_pid) {
                     let obs_exe = crate::platform::player_executable_path(child_pid)
                         .expect("player_executable_path for managed PID");
                     checked_image = obs_exe.canonicalize().unwrap() == exe.canonicalize().unwrap()
@@ -2563,8 +2739,37 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(250));
             }
 
-            let _ = child.kill();
-            child.wait().expect("reap managed Player test process");
+            let mut closed_gracefully = false;
+            if early_exit.is_none()
+                && checked_image
+                && !overlapped
+                && let Some(player) = crate::platform::observe_all_players()
+                    .expect("inspect owned test Player")
+                    .players
+                    .into_iter()
+                    .find(|player| player.pid == child_pid)
+            {
+                let identity = player.identity(uuid::Uuid::nil());
+                if crate::platform::close(&identity, false).is_ok() {
+                    let close_deadline = Instant::now() + Duration::from_secs(8);
+                    while Instant::now() < close_deadline {
+                        if child
+                            .try_wait()
+                            .expect("check test Player shutdown")
+                            .is_some()
+                        {
+                            closed_gracefully = true;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                crate::platform::unpin_close(&identity);
+            }
+            if !closed_gracefully && early_exit.is_none() {
+                let _ = child.kill();
+            }
+            child.wait().expect("reap owned Player test process");
 
             // Windows may release the executable mapping after signalling process exit.
             let release_deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -2583,23 +2788,39 @@ mod tests {
             let mut found = None;
             for _ in 0..15 {
                 let after = snapshot_player_logs(logs_dir);
-                if let Some(new_log) = after.difference(&before).max().cloned() {
-                    found = Some(new_log);
+                let mut new_logs = after.difference(&before);
+                if let Some(log) = new_logs.next()
+                    && new_logs.next().is_none()
+                {
+                    found = Some(log.clone());
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
-            let log_path = found.expect("expected new Player log from managed launch");
-            let content = std::fs::read_to_string(&log_path).expect("read new Player log");
-            assert!(
-                early_exit.is_none(),
-                "Managed --app exited during startup with {early_exit:?} ({log_path:?})"
+            let content = found
+                .as_ref()
+                .and_then(|log| std::fs::read_to_string(log).ok())
+                .unwrap_or_default();
+            let log = found
+                .as_ref()
+                .and_then(|log| log.file_name())
+                .unwrap_or_default();
+            let local_settings = content.contains("LoadClientSettingsFromLocal");
+            let vulkan = content.contains("Vulkan Device:")
+                && content.contains("FFlagDebugGraphicsPreferVulkan");
+            let d3d11 = content.contains("D3D11 Adapter:");
+            let scheduler_failure = content
+                .contains("Can't initialize the TaskScheduler before flags have been loaded");
+            println!(
+                "{case} pid={child_pid} exit={early_exit:?} image_verified={checked_image} \
+                 log={log:?} local_settings={local_settings} vulkan={vulkan} d3d11={d3d11} \
+                 scheduler_failure={scheduler_failure} graceful_close={closed_gracefully}"
             );
-            assert!(
-                !verify_platform_discovery || checked_image,
-                "Managed --app did not report the expected executable and version directory"
-            );
-            (log_path, content)
+            early_exit.is_none()
+                && checked_image
+                && !scheduler_failure
+                && local_settings == expect_vulkan
+                && if expect_vulkan { vulkan } else { d3d11 }
         }
 
         let data_dir = std::env::temp_dir().join(format!("bs-live-cdn-{}", uuid::Uuid::new_v4()));
@@ -2695,6 +2916,45 @@ mod tests {
             .expect("switch to InstallMode::Managed");
         assert_eq!(bs_view.install_mode, InstallMode::Managed);
 
+        let layout = ManagedLayout::from_data_dir(&data_dir);
+        let ver_dir = layout.version_dir(&target_info.client_version_upload);
+        let exe_path = ver_dir.join("RobloxPlayerBeta.exe");
+        let local_app_data = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let logs_dir = local_app_data.join("Roblox").join("logs");
+        let official_dir = official_root
+            .as_ref()
+            .expect("same-host Official installation")
+            .join(&target_info.client_version_upload);
+        let official_exe = official_dir.join("RobloxPlayerBeta.exe");
+        let official_integrity =
+            verify_installation_files(&official_dir, AuthenticodePolicy::NativeWindows);
+        assert!(official_integrity.healthy, "{}", official_integrity.summary);
+        for file in ["RobloxPlayerBeta.exe", "RobloxPlayerBeta.dll"] {
+            assert_eq!(
+                crate::bootstrapper::integrity::md5_file(&official_dir.join(file)).unwrap(),
+                crate::bootstrapper::integrity::md5_file(&ver_dir.join(file)).unwrap(),
+                "fresh Managed executable or DLL differs from the same-version Official installation"
+            );
+        }
+        assert!(
+            !official_dir
+                .join("ClientSettings/ClientAppSettings.json")
+                .exists()
+        );
+        assert!(
+            !ver_dir
+                .join("ClientSettings/ClientAppSettings.json")
+                .exists()
+        );
+        let stock_before = check_player_startup(
+            "Official before",
+            &official_exe,
+            &official_dir,
+            &logs_dir,
+            false,
+        );
+        let fresh = check_player_startup("Fresh Managed", &exe_path, &ver_dir, &logs_dir, false);
+
         let ff_saved = engine
             .save_fastflags(SaveFastFlagsRequest {
                 sync_enabled: true,
@@ -2708,9 +2968,6 @@ mod tests {
             SyncStatusKind::WrittenToDisk | SyncStatusKind::RestartRequired
         ));
 
-        let layout = ManagedLayout::from_data_dir(&data_dir);
-        let ver_dir = layout.version_dir(&target_info.client_version_upload);
-        let exe_path = ver_dir.join("RobloxPlayerBeta.exe");
         let arrow_far_path = ver_dir
             .join("content")
             .join("textures")
@@ -2750,27 +3007,7 @@ mod tests {
             .expect("save ArrowFarCursor customization");
         assert_eq!(std::fs::read(&arrow_far_path).unwrap(), custom_png);
 
-        let local_app_data = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
-        let logs_dir = local_app_data.join("Roblox").join("logs");
-
-        let (vulkan_log_path, vulkan_log) =
-            launch_managed_and_capture_log(&exe_path, &ver_dir, &logs_dir, true);
-        let vulkan_log_name = vulkan_log_path.file_name().unwrap().to_string_lossy();
-        println!("BOOTSTRAPPER_MANAGED_VULKAN_LOG={vulkan_log_name}");
-        for line in vulkan_log.lines() {
-            if line.contains("LoadClientSettingsFromLocal")
-                || line.contains("Vulkan Device:")
-                || line.contains("vulkan_desktop")
-            {
-                let redacted = line
-                    .replace(data_dir.to_string_lossy().as_ref(), "<MANAGED_DATA>")
-                    .replace(local_app_data.to_string_lossy().as_ref(), "%LOCALAPPDATA%");
-                println!("  {redacted}");
-            }
-        }
-        assert!(vulkan_log.contains("LoadClientSettingsFromLocal"));
-        assert!(vulkan_log.contains("FFlagDebugGraphicsPreferVulkan"));
-        assert!(vulkan_log.contains("Vulkan Device:"));
+        let vulkan = check_player_startup("Managed Vulkan", &exe_path, &ver_dir, &logs_dir, true);
         assert_eq!(std::fs::read(&arrow_far_path).unwrap(), custom_png);
 
         // 4. Test Official <-> Managed mode transitions with the SAME live version GUID in an isolated root
@@ -2856,15 +3093,8 @@ mod tests {
         println!("BOOTSTRAPPER_DAMAGE_REPAIR_WITH_ACTIVE_CONFIG_HEALTHY=true");
 
         // Launch repaired Managed player and confirm Vulkan + customization still work post-repair.
-        let (post_repair_log_path, post_repair_log) =
-            launch_managed_and_capture_log(&exe_path, &ver_dir, &logs_dir, true);
-        println!(
-            "BOOTSTRAPPER_POST_REPAIR_LOG={}",
-            post_repair_log_path.file_name().unwrap().to_string_lossy()
-        );
-        assert!(post_repair_log.contains("LoadClientSettingsFromLocal"));
-        assert!(post_repair_log.contains("FFlagDebugGraphicsPreferVulkan"));
-        assert!(post_repair_log.contains("Vulkan Device:"));
+        let repaired =
+            check_player_startup("Managed repaired", &exe_path, &ver_dir, &logs_dir, true);
 
         // 6. Reset FastFlags + Customization and verify stock D3D11 + original cursor restore.
         engine.reset_fastflags().expect("reset FastFlags");
@@ -2873,12 +3103,25 @@ mod tests {
             md5_bytes(&std::fs::read(&arrow_far_path).unwrap()),
             md5_bytes(&orig_cursor_bytes)
         );
-        let (stock_log_path, stock_log) =
-            launch_managed_and_capture_log(&exe_path, &ver_dir, &logs_dir, false);
-        let stock_log_name = stock_log_path.file_name().unwrap().to_string_lossy();
-        println!("BOOTSTRAPPER_MANAGED_RESET_LOG={stock_log_name}");
-        assert!(!stock_log.contains("LoadClientSettingsFromLocal"));
-        assert!(stock_log.contains("D3D11 Adapter:"));
+        assert!(
+            !ver_dir
+                .join("ClientSettings/ClientAppSettings.json")
+                .exists()
+        );
+        let reset = check_player_startup("Managed reset", &exe_path, &ver_dir, &logs_dir, false);
+        let stock_after = check_player_startup(
+            "Official after",
+            &official_exe,
+            &official_dir,
+            &logs_dir,
+            false,
+        );
+        assert!(
+            stock_before && fresh && vulkan && repaired && reset && stock_after,
+            "startup matrix failed: official before={stock_before}, fresh Managed={fresh}, \
+             Managed Vulkan={vulkan}, repaired Managed={repaired}, Managed reset={reset}, \
+             official after={stock_after}"
+        );
     }
 
     #[cfg(windows)]

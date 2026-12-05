@@ -17,6 +17,7 @@ pub enum FailureKind {
     TargetUnavailable,
     Unsupported,
     Other,
+    Cancelled,
 }
 #[derive(Clone, Debug)]
 pub struct Failure {

@@ -8,7 +8,7 @@ This report records verification and native Windows acceptance results for RoLau
 - Scoped installation & launch consistency (`src/roblox_install.rs`, `src/engine/bootstrapper.rs`, `src/engine.rs`, `src/api.rs`, `src/main.rs`): Distinct `Official`/`Managed` installation identities sharing the same version GUID, post-deploy FastFlag/Customization reconciliation with error propagation, immutable `PreparedLaunchTarget` / `PreparedLaunchLease` pin lifecycle, and verified `--protocol-launch` handling (cold start and authenticated supervisor handoff via `POST /v1/bootstrapper/protocol-launch`).
 - UI integration (`desktop/src/pages/settings_roblox_client.rs`): **Settings → Roblox → Client** keeps `InstallMode::ExistingOfficial` as default and `InstallMode::Managed` opt-in.
 
-## 2. Automated Verification Matrix (Current HEAD)
+## 2. Baseline Automated Verification Matrix
 
 | Check | Result | Details |
 | --- | --- | --- |
@@ -48,16 +48,22 @@ Dark and light captures of **Settings → Roblox → Client** from `desktop_boot
 
 ## 5. Remaining Limitations & Opt-In Gate
 
-- **Auth-gated live account acceptance**: No authorized Roblox test account credentials were present in this environment. Live authenticated RoLauncher account launch, experience join, and live multi-account simultaneous join/recovery against production servers remain unverified live and must pass in an authorized test environment before promoting `InstallMode::Managed` from opt-in to default.
+- **Authenticated live acceptance**. The earlier authorized run verified single-account launch, experience join, restart, and recovery. Simultaneous account launches, production network interruption and browser-originated joins still need native evidence.
 - **Same-version repair while active**: Repairing or reinstalling a `version-*` folder pinned by an active or launching `RobloxPlayerBeta.exe` is rejected cleanly until those launches finish or close.
 - **Allowlist & flag compatibility**: FastFlag runtime effectiveness remains governed by Roblox's client allowlist; see [FastFlag Live Compatibility Report](FASTFLAG-LIVE-COMPATIBILITY-REPORT.md).
 
 ## 6. GO / NO-GO Assessment
 
-**CONDITIONAL GO (Opt-In `Managed` Mode)** — All seven PR #84 engineering blockers (`P1-01`..`P1-07`) are resolved and verified by deterministic regression tests, GPUI smoke tests, WMI process-ownership handoff, and live Windows CDN/Authenticode/active-config-repair checks. Keep `InstallMode::ExistingOfficial` default and `InstallMode::Managed` opt-in until authenticated live account-launch acceptance passes in an authorized test environment.
+**NO-GO for development merge, Managed by default, and Premium synchronization.** Keep `ExistingOfficial` as the default installation mode and Managed as opt-in. Default browser registration is a separate opt-in and still needs native browser acceptance.
 
 ## Launch reliability follow-up
 
 The [launch reliability report](LAUNCH-RELIABILITY-REPORT.md) tracks the follow-up on PR #84. Local Inno Setup verification passed, including update handoff and data preservation. The authorized live run verified Managed account joins, repeated Start, manual Restart, Auto Rejoin, Stop during backoff, and Supervisor restart reconciliation.
 
 The updated native `--app` run verified the executable path, initial Vulkan use, repair with active configuration, and Vulkan startup after repair. Roblox also crashed before renderer initialization during the stock reset check and during a separate post-repair retry. The complete native `--app` gate remains open.
+
+The follow-up official endpoint returned `0.749.0.7491426` and `version-a6be0dc9d0dd480e`. Native CDN installation and Official migration passed. The isolated Player comparison stopped at the active-session guard before dispatch.
+
+After the active session closed, the initial, repaired, and reset Managed launches passed in one isolated run. Subsequent same-host comparisons reproduced the crash on fresh and repaired Managed startup. All four Official starts initialized their renderer. See the [launch reliability report](LAUNCH-RELIABILITY-REPORT.md).
+
+The follow-up Windows workspace suite passed 415 Supervisor, 49 device identity, and 41 desktop tests. Formatting, workspace Clippy, all four GPUI bridge checks, and isolated installer verification passed. Fixture evidence covers recovery, cache retention, and protocol dispatch. Live browser identity, destinations, and uninstall restoration remain open.
