@@ -1,16 +1,13 @@
 """Behavioral tests for the read-only security CLI; all credentials are synthetic."""
 import json
-from contextlib import redirect_stdout
 from datetime import datetime, timezone
-import io
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
-from security import evaluate, main
+from security import evaluate
 
 SCRIPT = Path(__file__).with_name("security.py")
 
@@ -228,43 +225,6 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("unverified", result.stdout)
             self.assertFalse((Path(directory) / "gitleaks").exists())
-
-    def test_unreviewed_empty_nuget_graphs_are_unverified(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in ("fixture/App.csproj", "desktop.linux/RoLauncher.Linux.csproj", "other.csproj"):
-                with self.subTest(project=name):
-                    project = root / name
-                    project.parent.mkdir(parents=True, exist_ok=True)
-                    project.write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
-                    project.with_name("packages.lock.json").write_text(json.dumps({"version": 1, "dependencies": {"net8.0": {}}}))
-                    result = self.cli("audit", "--kind", "nuget", "--root", root, "--project", name,
-                                      "--tool", "intentionally-absent")
-                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                    self.assertEqual(json.loads(result.stdout)["status"], "unverified")
-
-    def test_empty_or_incomplete_production_locks_cannot_use_a_clean_native_report(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            project = root / "fixture/App.csproj"
-            project.parent.mkdir()
-            project.write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
-            native = json.dumps({"version": 1, "sources": ["https://api.nuget.org/v3/index.json"],
-                                 "projects": [{"path": str(project)}]}).encode()
-            for lock in ({"version": 1, "dependencies": {"net8.0": {}}},
-                         {"version": 1, "dependencies": {}}, {"version": 1},
-                         {"version": 1, "dependencies": {"net8.0": None}},
-                         {"version": 1, "dependencies": []}):
-                with self.subTest(lock=lock):
-                    project.with_name("packages.lock.json").write_text(json.dumps(lock))
-                    output = io.StringIO()
-                    with patch.object(sys, "argv", [str(SCRIPT), "audit", "--kind", "nuget", "--root", str(root),
-                                    "--project", "fixture/App.csproj"]), \
-                         patch("security.subprocess.run", return_value=subprocess.CompletedProcess([], 0, native, b"")), \
-                         redirect_stdout(output):
-                        code = main()
-                    self.assertEqual(code, 2)
-                    self.assertEqual(json.loads(output.getvalue())["status"], "unverified")
 
     def test_workflow_uses_untrusted_pr_boundary_without_writes_secrets_or_artifacts(self):
         # JSON is valid YAML; stdlib parsing keeps the trust contract test dependency-free.

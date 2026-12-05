@@ -208,7 +208,7 @@ fn legend_item(label: &str, value: String, color: Hsla, theme: &AppTheme) -> gpu
         )
 }
 
-/// Renders an 8 x 3-hour activity histogram (`24h` window) matching the WinUI Dashboard chart.
+/// Renders an 8 x 3-hour activity histogram (`24h` window).
 pub fn activity_8x3h_chart(
     buckets: &[u32; 8],
     theme: &AppTheme,

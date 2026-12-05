@@ -6458,7 +6458,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn discord_persists_encrypted_settings_and_records_only_committed_incidents() {
         let (engine, path) = fixture(1);
@@ -6560,7 +6560,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn switching_rejoin_off_cancels_backoff_and_on_resumes_only_that_pause() {
         let (engine, path) = fixture(1);
@@ -6618,7 +6618,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn recoverable_disconnect_waits_for_grace_and_connected_stop_or_disable_cancel() {
         let (engine, path) = fixture(1);
@@ -6647,7 +6647,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn connection_failure_preserves_target_and_stop() {
         let (engine, path) = fixture(1);
@@ -6672,7 +6672,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn unknown_client_distinguishes_join_failure_from_http_request_error() {
         for (line, terminal) in [
@@ -6808,7 +6808,7 @@ mod tests {
         attach_verified_player(&mut account, identity);
         assert_eq!(account.status, Status::Stopped);
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn bulk_settings_are_atomic_preserve_omissions_and_expand_aliases() {
         let (engine, path) = fixture(3);
@@ -6889,7 +6889,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn profiles_capture_each_account_and_import_validates_membership_atomically() {
         let (engine, path) = fixture(2);
@@ -6997,7 +6997,7 @@ mod tests {
             }
         }
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn retry_now_retains_failures_and_respects_rate_limits_and_attention() {
         let (engine, path) = fixture(1);
@@ -7020,7 +7020,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn history_persists_deduplicates_and_support_reports_allowlist_fields() {
         let (engine, path) = fixture(1);
@@ -7082,7 +7082,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn repair_rejects_wrong_or_removed_account_and_retains_settings() {
         let (engine, path) = fixture(2);
@@ -7141,7 +7141,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn encrypted_backups_rotate_restore_stopped_and_recover_corrupt_database() {
         let (engine, path) = fixture(1);
@@ -7537,7 +7537,7 @@ mod tests {
         drop(reopened);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn fifty_accounts_stop_start_idempotence_and_stale_signals() {
         let (engine, path) = fixture(50);
@@ -7576,7 +7576,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn stop_cancels_backoff_and_retains_late_launch_ownership() {
         let (engine, path) = fixture(1);
@@ -7597,7 +7597,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn save_failure_rolls_back_state() {
         let (engine, path) = fixture(1);
@@ -7607,7 +7607,7 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(windows)]
     #[test]
     fn reconnect_clears_disconnect_without_relaunch() {
         let (engine, path) = fixture(1);

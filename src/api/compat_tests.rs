@@ -1,4 +1,4 @@
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(windows)]
 
 use crate::{
     api,
@@ -902,8 +902,7 @@ async fn customization_api_rejects_cross_slot_substitution_inconsistent_metadata
     std::fs::write(&import_png, &custom_png).unwrap();
 
     // Valid TTF font & MP3 fixtures
-    let repo_font = std::path::PathBuf::from("assets/fonts/Inter-Regular.ttf");
-    let ttf_bytes = std::fs::read(&repo_font).unwrap();
+    let ttf_bytes = crate::customization::make_sfnt_font("Fixture Sans", false, false);
     let import_ttf = fixture_dir.join("font.ttf");
     std::fs::write(&import_ttf, &ttf_bytes).unwrap();
 

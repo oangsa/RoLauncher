@@ -205,7 +205,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn destination_validation_matches_winui_rules() {
+    fn destination_validation_checks_required_values() {
         let valid_public = EditorDraft {
             place: "1818".into(),
             ..Default::default()

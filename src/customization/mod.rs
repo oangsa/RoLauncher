@@ -40,3 +40,5 @@ pub use validation::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::make_sfnt_font;

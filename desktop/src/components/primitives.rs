@@ -51,7 +51,7 @@ pub fn button(
     .into_any_element()
 }
 
-/// Glyph from the same Windows font used by the WinUI navigation.
+/// Glyph from the Windows navigation font.
 pub fn icon(glyph: &'static str, size: f32) -> Div {
     div()
         .font_family("Segoe Fluent Icons")

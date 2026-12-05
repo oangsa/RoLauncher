@@ -34,7 +34,7 @@ with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
     for filename in ["Cargo.toml", "Cargo.lock", "AGENTS.md", "README.md", "src/engine/management.rs",
                      "src/updates.rs", "desktop/src/main.rs", "desktop/src/app/mod.rs",
                      "desktop/src/api.rs", "desktop/src/pages/resources.rs", "desktop/Cargo.toml",
-                     "scripts/sober-isolation/options.json", "desktop.linux/MainWindow.Smoke.cs",
+                     "desktop/src/bootstrap.rs", "desktop/src/platform/window.rs",
                      f"docs/RELEASE-{core(version)}.md", "docs/VALIDATION.md", "docs/API.md", "docs/USAGE.md",
                      "docs/DEVELOPMENT.md", "docs/PERFORMANCE.md", "desktop/build.rs", "desktop/app.manifest",
                      "desktop/CHANGELOG.txt", "src/store.rs", "src/platform.rs",
@@ -43,33 +43,19 @@ with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
                      "CHANGELOG.md"]:
         assert filename in paths, filename
         assert source.read(paths[filename]) == (root / filename).read_bytes(), filename
-    for filename in ["desktop.linux/RoLauncher.Linux.csproj", "desktop.linux/packages.lock.json",
-                     "desktop.linux/MainWindow.Platform.cs", "desktop/src/bootstrap.rs", "desktop/src/platform/window.rs",
-                     "src/platform_linux.rs", "src/login_linux.rs", "src/ui_linux.rs", "docs/LINUX.md",
-                     "scripts/build-linux.sh", "scripts/package-linux.py", "scripts/login-linux.py",
-                     "scripts/message-linux.py", "scripts/apply-update-linux.py", "scripts/install-linux.py",
-                     "scripts/test-linux-update.py", "scripts/ui-smoke-linux.py", "scripts/verify-linux-package.py",
-                     "scripts/publish-beta.py", "scripts/test-publish-beta.py", ".github/workflows/beta-release.yml", ".github/workflows/linux.yml"]:
-        assert filename in paths, filename
-        assert source.read(paths[filename]) == (root / filename).read_bytes(), filename
-    for file in (root / "desktop.linux").iterdir():
-        if file.is_file():
-            filename = "desktop.linux/" + file.name
-            assert filename in paths, filename
-            assert source.read(paths[filename]) == file.read_bytes(), filename
     assert not any("/bin/" in p or "/obj/" in p or ".tools/" in p for p in paths)
+    assert not any(Path(p).suffix.lower() in {".cs", ".xaml", ".csproj", ".sln", ".slnx"} for p in paths)
     assert f'version = "{version}"'.encode() in source.read(paths["Cargo.toml"])
     assert re.search(r'name = "rolauncher"\s+version = "' + re.escape(version) + '"', source.read(paths["Cargo.lock"]).decode())
     assert source.read(paths["README.md"]).decode().startswith(f"# RoLauncher {version}")
-    for filename in ["assets/fonts/Inter-Regular.ttf", "assets/fonts/Inter-SemiBold.ttf", "assets/fonts/Inter-Bold.ttf",
-                     "assets/fonts/Inter-Italic.ttf", "assets/fonts/Inter-Regular.ttf.manifest", "assets/fonts/README.md", "licenses/inter-OFL.txt"]:
-        assert source.read(paths[filename]) == (root / filename).read_bytes(), filename
+    assert source.read(paths["licenses/inter-OFL.txt"]) == (root / "licenses/inter-OFL.txt").read_bytes()
     assert not any("RbxTools.Desktop" in p for p in paths)
 with zipfile.ZipFile(dist / f"{name}-windows-x64.zip") as package:
     assert package.testzip() is None
     paths = {p.replace("\\", "/"): p for p in package.namelist()}
     for filename in ["RoLauncher.exe", "WebView2Loader.dll", "AGENTS.md", "README.md", "LICENSE",
                      "THIRD_PARTY_NOTICES.md", "desktop/RoLauncher.Desktop.exe",
+                     "licenses/WebView2-SDK-LICENSE.txt", "licenses/inno-setup.txt",
                      "desktop/CHANGELOG.txt", "desktop/RoLauncher.ico", "desktop/licenses/dependencies.json", "licenses/dependencies.json"]:
         assert f"{name}/{filename}" in paths, filename
     assert package.read(paths[f"{name}/AGENTS.md"]) == (root / "AGENTS.md").read_bytes()

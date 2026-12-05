@@ -8,10 +8,7 @@ pub fn run(engine: Engine, _runtime: tokio::runtime::Handle, port: u16) -> Resul
         .parent()
         .ok_or("Cannot locate the application folder")?
         .to_path_buf();
-    #[cfg(windows)]
     let shell = root.join("desktop").join("RoLauncher.Desktop.exe");
-    #[cfg(target_os = "linux")]
-    let shell = root.join("desktop").join("RoLauncher.Desktop");
     run_shell(engine, port, &shell)
 }
 fn run_shell(engine: Engine, port: u16, shell: &std::path::Path) -> Result<(), String> {
@@ -196,13 +193,8 @@ mod tests {
         }
         std::fs::write(fixture_dir.join("cursor.png"), &custom_png).unwrap();
 
-        // Copy real Inter TTF from assets/fonts if available, else build minimal valid SFNT.
-        let repo_font = std::path::PathBuf::from("assets/fonts/Inter-Regular.ttf");
-        if repo_font.is_file() {
-            std::fs::copy(&repo_font, fixture_dir.join("font.ttf")).unwrap();
-        } else {
-            panic!("Missing assets/fonts/Inter-Regular.ttf");
-        }
+        let font = crate::customization::make_sfnt_font("Fixture Sans", false, false);
+        std::fs::write(fixture_dir.join("font.ttf"), font).unwrap();
         let mut mp3 = vec![0xFFu8, 0xFB, 0x90, 0x00];
         mp3.resize(417 * 4, 0x55);
         std::fs::write(fixture_dir.join("jump.mp3"), &mp3).unwrap();

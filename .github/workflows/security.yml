@@ -39,11 +39,11 @@
         },
         {
           "name": "RustSec baseline; unavailable data fails as unverified",
-          "run": "python3 scripts/security.py audit --kind rust --tool .tools/security/cargo-audit --database .tools/security/advisory-db"
+          "run": "mkdir -p target\npython3 scripts/security.py audit --kind rust --tool .tools/security/cargo-audit --database .tools/security/advisory-db > target/rust-audit.json\ncat target/rust-audit.json"
         },
         {
           "name": "Locked license and source evidence; baseline findings remain visible",
-          "run": "cargo fetch --locked\npython3 scripts/security.py audit --kind licenses --tool .tools/security/cargo-deny"
+          "run": "cargo fetch --locked\npython3 scripts/security-inventory.py --rust-audit target/rust-audit.json --output target/dependency-inventory.json\npython3 scripts/security.py audit --kind licenses --tool .tools/security/cargo-deny"
         }
       ]
     }
