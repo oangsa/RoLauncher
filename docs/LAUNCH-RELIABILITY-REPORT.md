@@ -393,3 +393,39 @@ The monitored account never reached `running`. Stop reconciled within the 15.05-
 The signature-verified same-version Official control fetched and loaded flags, initialized D3D11 in 13.16 seconds, and closed gracefully. The control used direct `--app` startup and recorded zero TaskScheduler matches. It provides no authenticated ExistingOfficial or Supervisor Stop result.
 
 The remaining three B trials ran with Auto Rejoin enabled. All connected with one dispatch each and reconciled after one force submission each. The fatal did not recur in these three starts, so automatic recovery from the real TaskScheduler fatal remains unverified.
+
+## December 6 external bootstrapper compatibility audit
+
+**Finding B — unnecessary protocol coupling.** The old discovery warning also acted as a direct launch veto in PR #84. The native pre-fix trial used Froststrap registration and the same signed stock Player that passed the Official control. ExistingOfficial failed before dispatch with `The Official Roblox launch target could not be verified.` [Discovery](../src/roblox_install.rs#L681) [Version preparation](../src/engine/bootstrapper.rs#L451)
+
+| Baseline | Saved-account Windows dispatch | Installation owner |
+|---|---|---|
+| Stable `v2.0.4` | Account launch calls `platform::launch_for`, which opens the Roblox URI through `ShellExecuteW`. | Effective Windows protocol handler chooses the Player. |
+| `dev` at `470db45df4e8d` and pre-Managed `5cf369d47566` | Both retain the stable Windows protocol dispatch. | Effective Windows protocol handler chooses the Player. |
+| PR #84 before correction | ExistingOfficial authenticated preparation verifies the stock selection and dispatches its executable directly. Managed independently verifies and invokes its own Player. | Explicit RoLauncher installation mode chooses the Player. |
+| PR #84 with correction | A recognized external browser handler no longer vetoes a separately verified stock executable. The direct lease rechecks root, installation identity, executable, version, and integrity before dispatch. | ExistingOfficial selects stock. Managed selects its isolated deployment. |
+
+Source traces for the old and new paths. [Stable account dispatch](https://github.com/oangsa/RoLauncher/blob/v2.0.4/src/engine.rs#L2647) [Stable Windows shell dispatch](https://github.com/oangsa/RoLauncher/blob/v2.0.4/src/platform.rs#L771) [Development baseline](https://github.com/oangsa/RoLauncher/blob/470db45df4e8d/src/engine.rs#L2659) [Pre-Managed account dispatch](https://github.com/oangsa/RoLauncher/blob/5cf369d47566/src/engine.rs#L2692) [Current lease verification](../src/engine/bootstrapper.rs#L1949) [Current account dispatch](../src/engine.rs#L2816)
+
+The native stable `2.0.4` process launched `%LOCALAPPDATA%\Froststrap\current\froststrap.exe`, which launched `%APPDATA%\Froststrap\Versions\version-a6be0dc9d0dd480e\RobloxPlayerBeta.exe`. Player logs confirmed the expected account and place plus network connection. The stable Supervisor never attached ownership and its Stop left the test Player running. Verified external test cleanup closed that Player while the pre-existing Froststrap process was left alone.
+
+| Stable C01 executable | SHA256 |
+|---|---|
+| Installed RoLauncher Supervisor | `5e4dcb63a90dc63eef32ecb5b0eda9dd4f648c2a909b95942d6a3fbed045ddef` |
+| Signature-verified Froststrap Player | `4011637bb0c8f167a263224ce1d2dc931f8b72fc325b7f57f29c1deef8db62b9` |
+
+### Ownership and update boundaries
+
+- Verified direct launches leave the browser handler in place. A missing browser handler already permits independently verified direct launch, and an unrecognized or conflicting stock selection still fails verification. [Direct launch eligibility](../src/roblox_install.rs#L243)
+- Automatic stock updates still require a supported handler, signed installer, official root, and safe updater lifecycle. The external handler receives manual-update guidance for an outdated stock installation. Cached continuation remains unavailable in that configuration. [Update checks](../src/engine/bootstrapper.rs#L521) [Continuation eligibility](../src/engine/bootstrapper.rs#L317) [Updater worker](../src/bootstrapper/official_updater.rs#L248)
+- FastFlags and customization keep the external-handler warning and ExistingOfficial launch-sync guard. Managed configuration is scoped to its verified Managed installation. Browser dispatch, installation selection, and configuration writes have separate safety checks. [FastFlags guard](../src/engine/fastflags.rs#L827) [Customization guard](../src/engine/customization.rs#L590)
+- Stable could launch from a Froststrap-only installation through the Windows protocol. ExistingOfficial needs a verifiable stock installation and Managed needs its own deployment. Restoring legacy external delegation as a selectable path would require an explicit product decision about external update and configuration ownership.
+
+### Compatibility build identity
+
+Native confirmation used developer build `2.1.0-dev.4c782cec8030` from `e28d8284d0b38af0af82b5b4762675a4c5c80446`. The package, checksums, isolated GPUI polling, and real Supervisor-to-GPUI smoke passed. The Windows workspace suite passed 515 tests with 17 ignored. Formatting and strict workspace Clippy passed.
+
+| Compatibility executable | SHA256 |
+|---|---|
+| `RoLauncher.exe` | `63759215dc84171d397346523a7887e6f84335024c1d7a1373b56fcc159d688f` |
+| `RoLauncher.Desktop.exe` | `62f25efcd4d44989ed3d4e9cc08a13d142ac71cb1f451172d38c5a651b3fab54` |
