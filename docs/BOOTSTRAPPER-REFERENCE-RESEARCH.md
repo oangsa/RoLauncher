@@ -1,6 +1,6 @@
 # Bootstrapper Reference Research
 
-This document records the source-level research across Bloxstrap, Froststrap, Fishstrap, Roblox Client Tracker, and Horizon used to design RoLauncher Free's Roblox bootstrapper (`feature/roblox-bootstrapper`).
+This document records the source-level research across Bloxstrap, Froststrap, Fishstrap, Roblox Client Tracker, and Horizon used to design RoLauncher Free's Roblox bootstrapper (`feature/basic-client-customization-free`, PR #84).
 
 ## 1. Inspected References and Revisions
 

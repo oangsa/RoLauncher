@@ -99,7 +99,7 @@ These files are shared with Premium-only features (Product Lab, Workspaces, Perf
 
 ## 9. Dependency Changes
 
-- **None**. `Cargo.toml`, `desktop/Cargo.toml`, and `Cargo.lock` are completely unchanged (`git diff Cargo.toml desktop/Cargo.toml Cargo.lock` is empty).
+- Root `Cargo.toml` / `Cargo.lock` added `crc32fast = "1.5"` and `flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }` for the native pure-Rust ZIP extractor (both already present in the workspace lockfile; 0 external crate downloads; `desktop/Cargo.toml` unchanged).
 
 ## 10. Regression Tests to Synchronize
 
@@ -135,14 +135,16 @@ Executed on Windows (`x86_64-pc-windows-msvc`) against the synchronized PR #84 w
 | Check | Result | Details |
 | --- | --- | --- |
 | `cargo fmt --check` | Pass | Zero formatting diffs |
-| `cargo test --workspace --locked` | Pass | `rolauncher` lib: 393 passed, 0 failed (13 ignored); `windows-device-identity`: 49 passed; `rolauncher-desktop`: 41 passed, 0 failed (1 ignored) |
+| `cargo test --workspace --locked` | Pass | `rolauncher` lib: 402 passed, 0 failed (15 ignored); `windows-device-identity`: 49 passed; `rolauncher-desktop`: 41 passed, 0 failed (1 ignored) |
 | `cargo clippy --workspace --all-targets --locked` | Pass | 0 errors; 0 warnings in changed/new files (1 pre-existing `needless_range_loop` warning at `src/engine/lifecycle_tests.rs:6886`) |
 | `cargo clippy -p rolauncher-desktop --features ui-smoke --all-targets --locked` | Pass | 0 errors, 0 warnings |
 | `cargo build --workspace --locked` | Pass | Full Windows workspace debug build (`RoLauncher.exe` + `rolauncher-desktop.exe`) |
 | `scripts/build-desktop.ps1 -Smoke -Debug -OutputDirectory target\ui-smoke` | Pass | Built smoke binary and generated locked license inventory (`dependencies.json`) |
 | `desktop_bootstrap_pipe_connects_to_real_rust_api_and_exits` (`--ignored`) | Pass | Real Rust supervisor + GPUI bootstrap pipe (1.08s) |
 | `desktop_fastflags_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + isolated Roblox install FastFlags flow (2.06s) |
-| `desktop_customization_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + cursor/font/MP3 import, previews, backup/restore, clean original restoration (2.34s) |
+| `desktop_customization_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + cursor/font/MP3 customization, previews, backup/restore, clean original restoration (2.34s) |
+| `desktop_bootstrapper_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + Settings → Roblox → Client, Managed mode switch, unified target, cache clear, Dark/Light screenshots (18.50s) |
+| `live_windows_bootstrapper_install_vulkan_customization_and_repair` (`--ignored`) | Pass | Full live Windows Roblox CDN install, migration, Authenticode, managed launch, Vulkan FastFlag, cursor apply/restore, and damage/repair (85.10s) |
 | `live_roblox_fastflag_deployment_vulkan_and_clean_reset` (`--ignored`) | Pass | Live `RobloxPlayerBeta.exe` `0.749.0.7491426`: `Engine::save_fastflags` switched to `Vulkan Device` and `Engine::reset_fastflags` restored `D3D11 Adapter` (28.40s) |
 | `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-msvc` | Pass | 395 locked packages verified; zero dependency changes |
 | Premium leakage scan | Pass | Zero references to Premium-only modules/symbols in Free code |

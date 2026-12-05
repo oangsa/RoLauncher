@@ -1,6 +1,6 @@
 # Bootstrapper Acceptance Report
 
-This report records the verification and live Windows acceptance results for RoLauncher Free's Roblox Bootstrapper & Client Manager (`feature/roblox-bootstrapper`, stacked on PR #84).
+This report records the verification and live Windows acceptance results for RoLauncher Free's Roblox Bootstrapper & Client Manager (`feature/basic-client-customization-free`, PR #84).
 
 ## 1. Implementation Summary
 
