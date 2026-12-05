@@ -2511,6 +2511,25 @@ mod tests {
             logs_dir: &std::path::Path,
             verify_platform_discovery: bool,
         ) -> (PathBuf, String) {
+            fn other_player_present(test_pid: Option<u32>) -> bool {
+                let scan =
+                    crate::platform::observe_all_players().expect("inspect Player processes");
+                scan.bootstrapper_active
+                    || scan.rejected > 0
+                    || scan
+                        .players
+                        .iter()
+                        .any(|player| Some(player.pid) != test_pid)
+                    || scan
+                        .inaccessible_processes
+                        .iter()
+                        .any(|player| Some(player.pid) != test_pid)
+            }
+
+            assert!(
+                !other_player_present(None),
+                "close other Roblox Players and installers before the Managed --app check"
+            );
             let before = snapshot_player_logs(logs_dir);
             let mut child = Command::new(exe)
                 .arg("--app")
@@ -2518,27 +2537,32 @@ mod tests {
                 .spawn()
                 .expect("spawn managed RobloxPlayerBeta.exe --app");
             let child_pid = child.id();
-            std::thread::sleep(Duration::from_secs(4));
-
-            if verify_platform_discovery {
-                assert!(
-                    crate::platform::is_valid_player_pid(child_pid),
-                    "platform::valid_player_image must accept managed RobloxPlayerBeta.exe PID {child_pid}"
-                );
-                assert_eq!(
-                    crate::platform::player_version_dir(child_pid).as_deref(),
-                    ver_dir.file_name().and_then(|n| n.to_str())
-                );
-                let obs_exe = crate::platform::player_executable_path(child_pid)
-                    .expect("player_executable_path for managed PID");
-                assert_eq!(
-                    obs_exe.canonicalize().unwrap(),
-                    exe.canonicalize().unwrap(),
-                    "physical executable path must match managed RobloxPlayerBeta.exe"
-                );
+            let startup_deadline = std::time::Instant::now() + Duration::from_secs(14);
+            let mut checked_image = false;
+            let mut overlapped = false;
+            let mut early_exit = None;
+            while std::time::Instant::now() < startup_deadline {
+                if other_player_present(Some(child_pid)) {
+                    overlapped = true;
+                    break;
+                }
+                if let Some(status) = child.try_wait().expect("check Managed Player exit") {
+                    early_exit = Some(status);
+                    break;
+                }
+                if verify_platform_discovery
+                    && !checked_image
+                    && crate::platform::is_valid_player_pid(child_pid)
+                {
+                    let obs_exe = crate::platform::player_executable_path(child_pid)
+                        .expect("player_executable_path for managed PID");
+                    checked_image = obs_exe.canonicalize().unwrap() == exe.canonicalize().unwrap()
+                        && crate::platform::player_version_dir(child_pid).as_deref()
+                            == ver_dir.file_name().and_then(|n| n.to_str());
+                }
+                std::thread::sleep(Duration::from_millis(250));
             }
 
-            std::thread::sleep(Duration::from_secs(10));
             let _ = child.kill();
             child.wait().expect("reap managed Player test process");
 
@@ -2551,6 +2575,10 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(100));
             }
+            assert!(
+                !overlapped,
+                "another Roblox Player or installer started during the isolated Managed --app check"
+            );
 
             let mut found = None;
             for _ in 0..15 {
@@ -2563,6 +2591,14 @@ mod tests {
             }
             let log_path = found.expect("expected new Player log from managed launch");
             let content = std::fs::read_to_string(&log_path).expect("read new Player log");
+            assert!(
+                early_exit.is_none(),
+                "Managed --app exited during startup with {early_exit:?} ({log_path:?})"
+            );
+            assert!(
+                !verify_platform_discovery || checked_image,
+                "Managed --app did not report the expected executable and version directory"
+            );
             (log_path, content)
         }
 
