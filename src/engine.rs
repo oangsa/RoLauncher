@@ -3148,6 +3148,11 @@ impl Engine {
             prepared.versions_root.as_deref(),
             &prepared.installation,
         ) {
+            if prepared.install_mode == crate::bootstrapper::InstallMode::Managed {
+                return Err(format!(
+                    "Managed Roblox launch blocked by Client Customization: {err}"
+                ));
+            }
             self.0.journal.record(
                 "customization_launch_sync_skipped",
                 serde_json::json!({
@@ -3169,6 +3174,11 @@ impl Engine {
             .err()
         };
         if let Some(reason) = sync_warning {
+            if prepared.install_mode == crate::bootstrapper::InstallMode::Managed {
+                return Err(format!(
+                    "Managed Roblox launch blocked by FastFlags ({reason})."
+                ));
+            }
             self.0.journal.record(
                 "fastflags_launch_sync_skipped",
                 serde_json::json!({
@@ -5264,6 +5274,66 @@ mod tests {
             })
             .unwrap();
         assert!(engine.0.fastflag_sync_lock.try_lock().is_ok());
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn managed_account_launch_does_not_dispatch_when_fastflag_sync_fails() {
+        use crate::bootstrapper::installation::ManagedLayout;
+        use crate::bootstrapper::{BootstrapperInstallState, InstallMode};
+        use std::cell::Cell;
+
+        let (engine, path) = fixture(1);
+        let layout = ManagedLayout::from_data_dir(&path);
+        let version = "version-managed-test";
+        let version_dir = layout.version_dir(version);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(version_dir.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        layout
+            .save_state(&BootstrapperInstallState {
+                active_version_guid: Some(version.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        engine
+            .update_bootstrapper_settings(bootstrapper::UpdateBootstrapperRequest {
+                install_mode: Some(InstallMode::Managed),
+                ..Default::default()
+            })
+            .unwrap();
+        engine
+            .save_fastflags(fastflags::SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: std::collections::BTreeMap::from([(
+                    "FIntDebugForceMSAASamples".into(),
+                    "2".into(),
+                )]),
+                expected_revision: None,
+                conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        engine.command("1", "start").unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let dispatches = Cell::new(0);
+        let dispatch = || {
+            dispatches.set(dispatches.get() + 1);
+            Ok(())
+        };
+
+        engine
+            .0
+            .fail_next_fastflag_sync
+            .store(true, Ordering::SeqCst);
+        let error = engine
+            .submit_launch(&account, target, dispatch)
+            .unwrap_err();
+        assert!(error.contains("sync_write_failed"), "{error}");
+        assert_eq!(dispatches.get(), 0);
+        engine.submit_launch(&account, target, dispatch).unwrap();
+        assert_eq!(dispatches.get(), 1);
 
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();

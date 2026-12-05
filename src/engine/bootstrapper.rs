@@ -94,6 +94,21 @@ impl Drop for PreparedLaunchLease {
     }
 }
 
+// A cancelled account task drops this before releasing the installation lock.
+struct LaunchDeploymentProgress<'a>(&'a std::sync::Mutex<BootstrapperProgress>);
+
+impl Drop for LaunchDeploymentProgress<'_> {
+    fn drop(&mut self) {
+        let mut progress = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if progress.phase.is_active() {
+            progress.phase = BootstrapperPhase::Cancelled;
+            progress.message = "Launch preparation cancelled.".into();
+            progress.cancellable = false;
+            progress.updated_at = Utc::now();
+        }
+    }
+}
+
 impl Engine {
     fn bootstrapper_http_client(&self) -> Result<reqwest::Client, String> {
         reqwest::Client::builder()
@@ -540,6 +555,7 @@ impl Engine {
 
     /// Checks official Roblox endpoints for a newer WindowsPlayer build.
     pub async fn check_bootstrapper_updates(&self) -> Result<BootstrapperView, String> {
+        let _operation = self.0.bootstrapper_op_lock.lock().await;
         let channel = self
             .0
             .state
@@ -561,15 +577,15 @@ impl Engine {
         prefer_official_migration: bool,
         force_reinstall: bool,
     ) -> Result<BootstrapperProgress, String> {
-        {
-            let current = self.0.bootstrapper_progress.lock().unwrap();
-            if current.phase.is_active() {
-                return Err("A bootstrapper operation is already in progress.".to_string());
-            }
-        }
-        self.0.bootstrapper_cancel.store(false, Ordering::Release);
-        {
+        let operation = self
+            .0
+            .bootstrapper_op_lock
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| "A bootstrapper operation is already in progress.".to_string())?;
+        let initial_progress = {
             let mut p = self.0.bootstrapper_progress.lock().unwrap();
+            self.0.bootstrapper_cancel.store(false, Ordering::Release);
             *p = BootstrapperProgress {
                 phase: BootstrapperPhase::ResolvingVersion,
                 message: if force_reinstall {
@@ -581,12 +597,12 @@ impl Engine {
                 updated_at: Utc::now(),
                 ..Default::default()
             };
-        }
+            p.clone()
+        };
 
         let engine = self.clone();
-        let initial_progress = self.bootstrapper_progress();
         tokio::spawn(async move {
-            let _op_guard = engine.0.bootstrapper_op_lock.lock().await;
+            let _op_guard = operation;
             let res = engine
                 .run_bootstrapper_deploy(prefer_official_migration, force_reinstall)
                 .await;
@@ -734,9 +750,9 @@ impl Engine {
 
     /// Requests cooperative cancellation of any active bootstrapper download/extraction.
     pub fn cancel_bootstrapper_operation(&self) -> BootstrapperProgress {
-        self.0.bootstrapper_cancel.store(true, Ordering::Release);
         let mut p = self.0.bootstrapper_progress.lock().unwrap();
         if p.phase.is_active() && p.cancellable {
+            self.0.bootstrapper_cancel.store(true, Ordering::Release);
             p.message = "Cancelling…".to_string();
             p.updated_at = Utc::now();
         }
@@ -874,7 +890,19 @@ impl Engine {
                     refreshed.latest_remote_guid = Some(target_info.client_version_upload);
                     let _ = layout.save_state(&refreshed);
                 } else {
-                    self.0.bootstrapper_cancel.store(false, Ordering::Release);
+                    {
+                        let mut progress = self.0.bootstrapper_progress.lock().unwrap();
+                        self.0.bootstrapper_cancel.store(false, Ordering::Release);
+                        *progress = BootstrapperProgress {
+                            phase: BootstrapperPhase::ResolvingVersion,
+                            message: "Preparing Roblox for launch…".to_string(),
+                            cancellable: true,
+                            updated_at: Utc::now(),
+                            ..Default::default()
+                        };
+                    }
+                    let _progress_on_abort =
+                        LaunchDeploymentProgress(&self.0.bootstrapper_progress);
                     let pinned = self.pinned_managed_versions();
                     let deployed = match deploy_version_with_pins(
                         data_dir,
@@ -1061,6 +1089,11 @@ impl Engine {
             lease.target.versions_root.as_deref(),
             &lease.target.installation,
         ) {
+            if lease.target.install_mode == InstallMode::Managed {
+                return Err(format!(
+                    "Managed Roblox launch blocked by Client Customization: {err}"
+                ));
+            }
             self.0.journal.record(
                 "customization_launch_sync_skipped",
                 serde_json::json!({ "reason": err }),
@@ -1070,6 +1103,11 @@ impl Engine {
             lease.target.versions_root.as_deref(),
             &lease.target.installation,
         ) {
+            if lease.target.install_mode == InstallMode::Managed {
+                return Err(format!(
+                    "Managed Roblox launch blocked by FastFlags ({reason})."
+                ));
+            }
             self.0.journal.record(
                 "fastflags_launch_sync_skipped",
                 serde_json::json!({
@@ -1130,6 +1168,67 @@ mod tests {
     use crate::fastflags::{ConflictPolicy, SelectionReason};
     use crate::store::Store;
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn manual_deployment_cannot_reserve_while_launch_prepares_installation() {
+        let data_dir = std::env::temp_dir().join(format!("bs-operation-{}", uuid::Uuid::new_v4()));
+        let engine = Engine::open(Store::new(data_dir).unwrap(), "fixture".into()).unwrap();
+        let _preparing_launch = engine.0.bootstrapper_op_lock.lock().await;
+        let phase = engine.bootstrapper_progress().phase;
+
+        for (migrate, repair) in [(true, false), (false, false), (false, true)] {
+            assert!(
+                engine
+                    .start_bootstrapper_operation(migrate, repair)
+                    .is_err()
+            );
+            assert_eq!(engine.bootstrapper_progress().phase, phase);
+        }
+    }
+
+    #[test]
+    fn aborted_managed_launch_clears_active_deployment_progress() {
+        use std::time::Duration;
+
+        let (runtime, _, mut endpoints, _) = start_mock_cdn("version-cancel01", b"");
+        let data_dir =
+            std::env::temp_dir().join(format!("bs-abort-launch-{}", uuid::Uuid::new_v4()));
+        let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
+        engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                install_mode: Some(InstallMode::Managed),
+                ..Default::default()
+            })
+            .unwrap();
+
+        runtime.block_on(async {
+            // Leave the mirror probe pending after the local version endpoint responds.
+            let stalled_mirror = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            endpoints.mirrors = vec![format!("http://{}", stalled_mirror.local_addr().unwrap())];
+            engine.set_bootstrapper_endpoints_override_for_test(Some(endpoints));
+            let worker = {
+                let engine = engine.clone();
+                tokio::spawn(async move { engine.prepare_launch_target(false).await })
+            };
+            tokio::time::timeout(Duration::from_secs(5), stalled_mirror.accept())
+                .await
+                .expect("launch preparation reached the mirror probe")
+                .unwrap();
+            assert!(engine.bootstrapper_progress().phase.is_active());
+            worker.abort();
+            assert!(matches!(worker.await, Err(error) if error.is_cancelled()));
+            assert_eq!(
+                engine.bootstrapper_progress().phase,
+                BootstrapperPhase::Cancelled
+            );
+            assert!(engine.0.bootstrapper_op_lock.try_lock().is_ok());
+        });
+
+        drop(engine);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
 
     #[test]
     fn managed_install_mode_unifies_fastflags_customization_and_rolls_back_db_failure() {
@@ -1942,6 +2041,16 @@ mod tests {
                 .is_file()
         );
 
+        // Managed configuration failures must stop before the dispatch hook.
+        *launched_exe.lock().unwrap() = None;
+        engine
+            .0
+            .fail_next_fastflag_sync
+            .store(true, Ordering::SeqCst);
+        let result = rt.block_on(engine.prepare_and_launch_protocol_uri_inner(secret_uri, false));
+        assert!(result.is_err());
+        assert!(launched_exe.lock().unwrap().is_none());
+
         // 3. Recursion guard rejects invocation when PROTOCOL_HANDLING_ENV is set.
         let rec_err = rt
             .block_on(engine.prepare_and_launch_protocol_uri_inner(secret_uri, true))
@@ -2431,7 +2540,17 @@ mod tests {
 
             std::thread::sleep(Duration::from_secs(10));
             let _ = child.kill();
-            let _ = child.wait();
+            child.wait().expect("reap managed Player test process");
+
+            // Windows may release the executable mapping after signalling process exit.
+            let release_deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while crate::bootstrapper::installation::is_version_executable_in_use(ver_dir) {
+                assert!(
+                    std::time::Instant::now() < release_deadline,
+                    "managed Player executable stayed in use after test process exit"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
 
             let mut found = None;
             for _ in 0..15 {
