@@ -229,3 +229,45 @@ Thirty targeted Rust tests, formatting, and strict Clippy on the Rust library an
 - **Current-build authenticated Managed and overlap.** The prebuilt Supervisor passed focused sequential launch and Stop for both test accounts. Native overlap requires an environment where Roblox supports concurrent Players.
 
 **Recommendations.** Development merge **NO-GO** pending a causal Managed startup correction and focused native evidence. Managed default **NO-GO**, with ExistingOfficial as the default. Premium synchronization **NO-GO** pending startup and supported concurrent-account acceptance.
+
+## December 5 authenticated acceptance gates
+
+Fresh Supervisor and GPUI binaries were built and packaged from PR #84 head `e95e3c6276fbc147624ce954f680f3d2703a158f`. The native baseline used the packaged Supervisor and its supported API. [Executable hashes and trial matrix](LAUNCH-RELIABILITY-REPORT.md#december-5-authenticated-acceptance)
+
+| Gate | Result |
+|---|---|
+| Managed sequential authenticated Start and Stop | **FAIL on the corrected build.** The initial build passed ten cycles. The corrected package connected 9/10 starts. B2 reproduced the historical fatal, and all ten Stops reconciled. |
+| ExistingOfficial sequential authenticated Start and Stop | **BLOCKED.** Effective Windows registration targets an external bootstrapper. The Supervisor reported a mismatch with the expected stock deployment. |
+| Managed Auto Rejoin | **PASS for tested exit, Stop during backoff, and manual Restart during backoff.** One recovery was scheduled in each trial and both intended replacements authenticated. |
+| ExistingOfficial recovery and temporary network loss | **BLOCKED.** Requires a verified stock registration and a network fault scoped to test traffic. |
+| Native overlap M01–M10 | **BLOCKED.** No supported same-host concurrent Player configuration was available. The isolated Supervisor used single-instance mode. |
+| Native Official update and browser handoff | **BLOCKED.** Requires a verified Official test profile, an officially outdated installation for the updater case, and an authorized signed-in browser for handoff. |
+| 60-minute stability session | **BLOCKED.** Focused acceptance remains incomplete. |
+| Historical TaskScheduler error | **REPRODUCED.** The corrected Managed Player exited with `0x80000003` before flags loaded. The same-version signed Official control reached D3D11. The root cause and automatic recovery from a real recurrence remain open. [Native fatal evidence](LAUNCH-RELIABILITY-REPORT.md#corrected-package-confirmation-and-native-fatal) |
+
+### Deterministic startup and recovery coverage
+
+The Windows workspace suite passed with 514 tests and 17 ignored. These scenarios use disposable launch hooks, process fixtures, and sanitized log events.
+
+| Case | Observed fixture behavior |
+|---|---|
+| F01 Early exit | A verified fixture Player exited before connection. The Supervisor confirmed the exit, released ownership, and entered the documented retry or attention state. |
+| F02 Historical fatal marker | The owned fixture log contained the exact fatal marker and the Player exited with `0x80000003`. Supervisor diagnostics recorded the code and classified it as a pre-connection exit. |
+| F03 Repeated pre-connection exit | Five failed attempts ended in `needs_attention`. A new manual Restart was required for the sixth dispatch. |
+| F04 Stop during recovery | The Stop fixture cancelled the pending retry and observed zero further dispatches. |
+| F05 Transient startup failure | The initial Managed version-service timeout was followed by one replacement dispatch and a verified synthetic connection. |
+| F06 Independent account | A second account retained its original owned PID and running state throughout the first account's failure sequence. |
+| F07 Supervisor reopen during backoff | Reopening preserved the retry deadline and generation. Stop invalidated that generation and kept the account ineligible after a second reopen. Concurrent coordinator tests separately cover dispatch deduplication. |
+| F08 Explicit fallback | The terminal Managed preparation failure kept Managed selected. An explicit mode change prepared a verified Official fixture and preserved the Managed deployment. |
+
+The F02 equivalence uses generic Supervisor startup-exit classification. The native log monitor recognizes the TaskScheduler text independently of the exit code.
+
+### Readiness decisions
+
+| Decision | Assessment |
+|---|---|
+| Development merge | **NO-GO.** Current-build Managed startup reproduced the historical fatal and ExistingOfficial acceptance remains open. |
+| Managed experimental opt-in | **HOLD wider use.** Keep the experimental option limited to owner-directed validation until the recurrence and recovery behavior are understood. |
+| Managed by default | **NO-GO.** Historical fatal and broader acceptance gates remain open. |
+| Production release | **NO-GO.** Focused and 60-minute stability gates remain incomplete. |
+| Premium synchronization | **NO-GO.** Supported concurrent-account and release acceptance remain open. |

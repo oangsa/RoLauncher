@@ -290,3 +290,106 @@ Both Stops confirmed the owned Player exit and reconciled to `stopped` with no o
 Both accounts passed sequential native validation. Same-host Player overlap remains open under the supported-environment requirement. [Roblox platform support statement](https://devforum.roblox.com/t/an-update-on-automated-action-against-modified-clients/3640609/381)
 
 **Readiness.** Keep Managed opt-in. Development merge, Managed default, and Premium synchronization remain **NO-GO**. The campaign reused existing images, and live Official updating, browser handoff, and current-build follow-up acceptance remain open.
+
+## December 5 authenticated acceptance
+
+The fetched PR head was `e95e3c6276fbc147624ce954f680f3d2703a158f`. It contained the fetched `dev` baseline `470db45`. All five GitHub checks passed at that head.
+
+The native tests used a fresh `2.1.0-dev.95368d4f786a` package and an isolated Supervisor data directory. The Managed installation came from official packages and passed verification at `version-a6be0dc9d0dd480e`. Two distinct authorized accounts imported through the existing account API and used the same public test place.
+
+| Packaged executable | SHA256 |
+|---|---|
+| `RoLauncher.exe` | `82d7a5d73096479080f4189bfad9fda30e7f53b58b6964b5198cdca8b1a49bc7` |
+| `RoLauncher.Desktop.exe` | `5e84937fffd6d8eaf776c5570162b5ba562ca06090b001cfc4a316974f085a37` |
+
+### Sequential native Start and Stop
+
+Each Managed row had one journaled dispatch for its Start operation, one verified Player parented by the Supervisor, and an authenticated connection. The matching Player logs confirmed the account and place, flag fetch, successful flag loading, and D3D11 initialization. Every Stop reached `stopped` with zero remaining Players and no external cleanup.
+
+| Mode | Alias | Cycle | Player PID | Stop | Cycle time |
+|---|---|---:|---:|---|---:|
+| Managed | A | 1 | 15764 | Escalated | 51.25 s |
+| Managed | A | 2 | 21568 | Escalated | 43.93 s |
+| Managed | A | 3 | 14740 | Escalated | 44.10 s |
+| Managed | A | 4 | 3436 | Escalated | 43.68 s |
+| Managed | A | 5 | 7912 | Escalated | 43.63 s |
+| Managed | B | 1 | 25860 | Escalated | 43.66 s |
+| Managed | B | 2 | 27428 | Escalated | 51.56 s |
+| Managed | B | 3 | 26356 | Escalated | 44.02 s |
+| Managed | B | 4 | 19160 | Escalated | 43.75 s |
+| Managed | B | 5 | 14636 | Escalated | 44.21 s |
+| ExistingOfficial | A | 1–5 | — | BLOCKED | — |
+| ExistingOfficial | B | 1–5 | — | BLOCKED | — |
+
+The baseline accounted for 10 dispatches, 10 connections, zero duplicate dispatches, and zero startup failures. It recorded zero graceful-only Stops and 10 escalated Stops, each with five graceful submissions before one verified force submission. No incorrect ownership, stuck operations, or unrelated Player interference were observed in these trials.
+
+The Official preflight resolved the same deployment GUID on disk, but Windows routed Roblox launches through an external bootstrapper and the Supervisor reported a target mismatch. The authenticated ExistingOfficial cells require a test profile with a verified stock installation and effective stock registration.
+
+### TaskScheduler evidence
+
+The sequential Managed trials yielded zero exact `Can't initialize the TaskScheduler before flags have been loaded` matches and zero observed `0x80000003` exits. A second monitor opened active logs with shared reads and corroborated the milestones after the first monitor missed locked files. The historical Managed fatal remains unresolved.
+
+### Auto Rejoin and cancellation
+
+Account A repeated three Managed scenarios with Auto Rejoin enabled. Each stimulus terminated only the verified test Player after matching its PID, creation time, and Managed executable path. The Supervisor recorded the prior exit as `0xFFFFFFFF` and scheduled one recovery per scenario.
+
+| Scenario | Total dispatches | Observed result |
+|---|---:|---|
+| Automatic reconnect after verified exit | 2 | The replacement dispatched 14.05 seconds after recovery scheduling, reached verified ownership, and connected to the expected place. |
+| Stop during backoff | 1 | Stop invalidated the previous generation. There was no replacement through the scheduled retry deadline plus five seconds. |
+| Manual Restart during backoff | 2 | One manually requested replacement dispatched 2.22 seconds after recovery scheduling and connected under a new generation. |
+
+All three scenarios finished stopped with zero remaining Players. Five starts loaded flags, initialized D3D11, and logged the expected account and place. No TaskScheduler fatal or overlapping replacement was observed.
+
+ExistingOfficial recovery was blocked by the effective registration. Native temporary network loss was blocked because the test session lacked permission for a network fault scoped to the isolated Player.
+
+### Desktop handoff and fixture findings
+
+The initial packaged Desktop preflight failed with `--port 0`. The Supervisor bound an ephemeral port and published it to disk, while GPUI received the requested port `0` and rejected the bootstrap. The fix passes the bound port to GPUI and adds a packaged entry-point regression under `--smoke-shell`.
+
+Three tests in the initial Windows workspace run matched the bare Roblox protocol scheme in a legitimate installation warning. Fixture journals contained no session, ticket, or authenticated URL. The assertions now check the launch URI prefix and its sensitive parameter labels in addition to the actual disposable secrets.
+
+### Corrected package identity
+
+The verified repeat package used source commit `f7fe81ab92e0c40a857fc2227f85436e694b1b53` and development identity `2.1.0-dev.9de28d908342`. Its archives, runtime files, installer, and checksums passed verification. The first fixed-package smoke opened GPUI but timed out waiting for window close. The rebuilt package passed after the smoke fixture took ownership of its own process cleanup.
+
+| Packaged executable | SHA256 |
+|---|---|
+| `RoLauncher.exe` | `be6ca4c960ddf7410776719fc6ad99c08fcce2b33a4aae92ab29ef4ff582bcbe` |
+| `RoLauncher.Desktop.exe` | `3b00a7237e8331e1272d968b71d4b06aa0f996c126300784dbd1804c4997e3e9` |
+
+The packaged tests verified GPUI polling against a fixture and the actual Supervisor launching GPUI on an OS-assigned port. Workspace formatting, strict Clippy, and the Windows workspace test suite passed. All five PR checks passed on the corrected code head. [Windows CI and packaging](https://github.com/oangsa/RoLauncher/actions/runs/47542644188/job/145744217683)
+
+### Corrected-package confirmation and native fatal
+
+GPUI stayed connected to the isolated Supervisor while these Managed trials ran on `version-a6be0dc9d0dd480e`. Successful rows authenticated the expected account and destination, showed flag fetch and successful flag loading, and initialized D3D11. Every attempted row had one journaled dispatch.
+
+| Account | Cycle | Player PID | Verified child PID | Outcome |
+|---|---:|---:|---:|---|
+| A | 1 | 14004 | 17852 | Connected, escalated Stop |
+| A | 2 | 20516 | 17268 | Connected, escalated Stop |
+| A | 3 | 25916 | 30084 | Connected, escalated Stop |
+| A | 4 | 11768 | 22104 | Connected, escalated Stop |
+| A | 5 | 8668 | 30700 | Connected, escalated Stop |
+| B | 1 | 25208 | 11508 | Connected, escalated Stop |
+| B | 2 | 30452 | — | TaskScheduler fatal, Stop reconciled the observed exit |
+| B | 3 | 18748 | 31248 | Connected, escalated Stop |
+| B | 4 | 24372 | 10624 | Connected, escalated Stop |
+| B | 5 | 31456 | 29820 | Connected, escalated Stop |
+
+At 23:42:58 Bangkok time, B2 emitted `Can't initialize the TaskScheduler before flags have been loaded`. The Supervisor had verified Player PID `30452` under parent `29212`. The Player fetched flags, then exited with `0x80000003` before successful flag loading, renderer initialization, or connection.
+
+| Sanitized evidence | Value |
+|---|---|
+| Start operation | `b8332a6f-2671-40d4-a119-f8b1d4d21e85` |
+| Account generation | `e31fd935-fcaf-4a3c-9ba3-ef6539d10cf8` |
+| Player log SHA256 | `0511171a3f4eb72ed9c05c17e899060f1a0e4d9dd992e69a81e9f0fb0604ae51` |
+| Flag fetch timestamp | `2026-12-05T16:42:51.301Z` |
+| Fatal timestamp | `2026-12-05T16:42:58.691Z` |
+| Supervisor journal | `391 launch_submitted`, `398 launch_ownership_verified`, `402 process_exit_pending`, `407 process_exit_confirmed` |
+
+The monitored account never reached `running`. Stop reconciled within the 15.05-second trial, with no force submission, replacement dispatch, or remaining Player. Baseline Auto Rejoin was disabled. The original log stayed in the Windows Roblox log directory, and the local acceptance data preserved an allowlisted log extract and corresponding Supervisor events.
+
+The signature-verified same-version Official control fetched and loaded flags, initialized D3D11 in 13.16 seconds, and closed gracefully. The control used direct `--app` startup and recorded zero TaskScheduler matches. It provides no authenticated ExistingOfficial or Supervisor Stop result.
+
+The remaining three B trials ran with Auto Rejoin enabled. All connected with one dispatch each and reconciled after one force submission each. The fatal did not recur in these three starts, so automatic recovery from the real TaskScheduler fatal remains unverified.
