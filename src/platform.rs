@@ -815,13 +815,6 @@ mod imp {
         let parent = path.parent()?.file_name()?.to_str()?;
         crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
     }
-    #[cfg(test)]
-    pub fn is_valid_player_pid(pid: u32) -> bool {
-        let Ok(handle) = process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
-            return false;
-        };
-        valid_player_image(handle.0)
-    }
     pub fn launch(uri: &str) -> Result<(), String> {
         let result = unsafe {
             ShellExecuteW(

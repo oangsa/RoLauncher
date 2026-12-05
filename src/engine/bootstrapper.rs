@@ -2747,7 +2747,6 @@ pub(super) mod tests {
         DistributionEndpoints,
         tokio::task::JoinHandle<()>,
     ) {
-        use crate::bootstrapper::distribution::VERSION_STUDIO_SENTINEL;
         use crate::bootstrapper::integrity::md5_bytes;
         use axum::{Router, extract::State, http::StatusCode, routing::get};
 
@@ -2819,7 +2818,6 @@ pub(super) mod tests {
                     }))
                 }),
             )
-            .route("/versionStudio", get(|| async { VERSION_STUDIO_SENTINEL }))
             .route(
                 "/channel/common/{resource}",
                 get(
@@ -3954,26 +3952,16 @@ pub(super) mod tests {
             expect_vulkan: bool,
             launch_arg: Option<&str>,
         ) -> bool {
-            fn other_player_present(test_pid: Option<u32>) -> bool {
-                let scan =
-                    crate::platform::observe_all_players().expect("inspect Player processes");
-                scan.bootstrapper_active
-                    || scan.rejected > 0
-                    || scan
-                        .players
-                        .iter()
-                        .any(|player| Some(player.pid) != test_pid)
-                    || scan
-                        .inaccessible_processes
-                        .iter()
-                        .any(|player| Some(player.pid) != test_pid)
-            }
-
+            let initial_scan = crate::platform::observe_all_players().expect("inspect Players");
             assert!(
-                !other_player_present(None),
+                !initial_scan.bootstrapper_active
+                    && initial_scan.rejected == 0
+                    && initial_scan.inaccessible == 0
+                    && initial_scan.players.is_empty(),
                 "close other Roblox Players and installers before the isolated --app check"
             );
             let before = snapshot_player_logs(logs_dir);
+            let canonical_exe = exe.canonicalize().expect("resolve control executable");
             let mut child = Command::new(exe)
                 .args(launch_arg)
                 .current_dir(ver_dir)
@@ -3990,22 +3978,43 @@ pub(super) mod tests {
             let mut overlapped = false;
             let mut early_exit = None;
             let mut renderer_at = None;
+            let scan_players = || {
+                let scan = crate::platform::observe_all_players().expect("inspect Players");
+                let mut unrelated = scan.bootstrapper_active
+                    || scan.rejected > 0
+                    || scan
+                        .inaccessible_processes
+                        .iter()
+                        .any(|player| player.pid != child_pid);
+                let mut owned = Vec::new();
+                for player in &scan.players {
+                    // The retained Child handle anchors the launch PID. Verify the image of
+                    // every direct child before treating it as part of this test.
+                    let from_launch =
+                        player.pid == child_pid || scan.parent_pid(player.pid) == Some(child_pid);
+                    let same_image = from_launch
+                        && crate::platform::player_executable_path(player.pid)
+                            .and_then(|path| path.canonicalize().ok())
+                            .is_some_and(|path| path == canonical_exe);
+                    if same_image {
+                        owned.push(player.identity(uuid::Uuid::nil()));
+                    } else if player.pid != child_pid {
+                        unrelated = true;
+                    }
+                }
+                (owned, unrelated)
+            };
             while std::time::Instant::now() < startup_deadline {
-                if other_player_present(Some(child_pid)) {
+                let (owned, unrelated) = scan_players();
+                if unrelated {
                     overlapped = true;
                     break;
                 }
-                if let Some(status) = child.try_wait().expect("check Managed Player exit") {
-                    early_exit = Some(status);
+                early_exit = child.try_wait().expect("check Managed Player exit");
+                if early_exit.is_some() && owned.is_empty() {
                     break;
                 }
-                if !checked_image && crate::platform::is_valid_player_pid(child_pid) {
-                    let obs_exe = crate::platform::player_executable_path(child_pid)
-                        .expect("player_executable_path for managed PID");
-                    checked_image = obs_exe.canonicalize().unwrap() == exe.canonicalize().unwrap()
-                        && crate::platform::player_version_dir(child_pid).as_deref()
-                            == ver_dir.file_name().and_then(|n| n.to_str());
-                }
+                checked_image |= !owned.is_empty();
                 let after = snapshot_player_logs(logs_dir);
                 let new_logs: Vec<_> = after.difference(&before).collect();
                 if let [log] = new_logs.as_slice() {
@@ -4022,59 +4031,56 @@ pub(super) mod tests {
                 if checked_image
                     && renderer_at.is_some()
                     && started.elapsed() >= Duration::from_secs(14)
-                    && crate::platform::test_player_has_visible_window(child_pid)
+                    && owned
+                        .iter()
+                        .any(|player| crate::platform::test_player_has_visible_window(player.pid))
                 {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
 
-            let visible_at_close = crate::platform::test_player_has_visible_window(child_pid);
-            let mut close_result = None;
-            let mut graceful_exit = None;
-            if early_exit.is_none()
-                && checked_image
-                && !overlapped
-                && let Some(player) = crate::platform::observe_all_players()
-                    .expect("inspect owned test Player")
-                    .players
-                    .into_iter()
-                    .find(|player| player.pid == child_pid)
+            let (owned, unrelated) = scan_players();
+            overlapped |= unrelated;
+            let player_alive_after_observation = !owned.is_empty();
+            let visible_at_close = owned
+                .iter()
+                .any(|player| crate::platform::test_player_has_visible_window(player.pid));
+            let close_submitted = owned
+                .iter()
+                .filter(|identity| crate::platform::close(identity, false).is_ok())
+                .count();
+            let still_alive = |identity: &crate::model::ProcessIdentity| {
+                crate::platform::alive(identity).unwrap_or(true)
+            };
+            let close_deadline = Instant::now() + Duration::from_secs(8);
+            while close_submitted > 0
+                && Instant::now() < close_deadline
+                && owned.iter().any(still_alive)
             {
-                let identity = player.identity(uuid::Uuid::nil());
-                let result = crate::platform::close(&identity, false);
-                if result.is_ok() {
-                    let close_deadline = Instant::now() + Duration::from_secs(8);
-                    while Instant::now() < close_deadline {
-                        graceful_exit = child.try_wait().expect("check test Player shutdown");
-                        if graceful_exit.is_some() {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                }
-                close_result = Some(result);
-                crate::platform::unpin_close(&identity);
-            }
-            let fallback_cleanup = graceful_exit.is_none() && early_exit.is_none();
-            if fallback_cleanup {
-                let _ = child.kill();
-            }
-            let final_exit = child.wait().expect("reap owned Player test process");
-
-            // Windows may release the executable mapping after signalling process exit.
-            let release_deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while crate::bootstrapper::installation::is_version_executable_in_use(ver_dir) {
-                assert!(
-                    std::time::Instant::now() < release_deadline,
-                    "managed Player executable stayed in use after test process exit"
-                );
                 std::thread::sleep(Duration::from_millis(100));
             }
-            assert!(
-                !overlapped,
-                "another Roblox Player or installer started during the isolated Managed --app check"
-            );
+            let graceful_exits = owned
+                .iter()
+                .filter(|identity| !still_alive(identity))
+                .count();
+            let (remaining, unrelated) = scan_players();
+            overlapped |= unrelated;
+            let verified_force = remaining
+                .iter()
+                .filter(|identity| {
+                    crate::platform::close(identity, true).is_ok() && !still_alive(identity)
+                })
+                .count();
+            for identity in owned.iter().chain(&remaining) {
+                crate::platform::unpin_close(identity);
+            }
+            let external_cleanup_submitted = child
+                .try_wait()
+                .expect("check test Player shutdown")
+                .is_none()
+                .then(|| child.kill().is_ok());
+            let final_exit = child.wait().expect("reap owned Player test process");
 
             let after = snapshot_player_logs(logs_dir);
             let new_logs: Vec<_> = after.difference(&before).collect();
@@ -4094,26 +4100,68 @@ pub(super) mod tests {
             let vulkan = content.contains("Vulkan Device:")
                 && content.contains("FFlagDebugGraphicsPreferVulkan");
             let d3d11 = content.contains("D3D11 Adapter:");
+            let flag_fetch_seen = content.contains("FlagFetchingStarterModule");
+            let flags_loaded = content.contains("Successfully loaded flags");
             let scheduler_failure = content
                 .contains("Can't initialize the TaskScheduler before flags have been loaded");
+            let observed_startup = if overlapped {
+                "unrelated_process_interference"
+            } else if scheduler_failure {
+                "fatal_task_scheduler"
+            } else if renderer_at.is_some() && !player_alive_after_observation {
+                "renderer_observed_before_exit"
+            } else if renderer_at.is_some_and(|elapsed| elapsed > Duration::from_secs(14)) {
+                "slow_renderer_initialized"
+            } else if renderer_at.is_some() {
+                "renderer_initialized"
+            } else if early_exit.is_some() && !player_alive_after_observation {
+                "exit_before_renderer"
+            } else {
+                "renderer_unobserved_at_deadline"
+            };
             println!(
-                "{case} pid={child_pid} exit={early_exit:?} image_verified={checked_image} \
-                 log={log:?} local_settings={local_settings} vulkan={vulkan} d3d11={d3d11} \
+                "{case} pid={child_pid} startup={observed_startup} exit={early_exit:?} \
+                 image_verified={checked_image} log={log:?} local_settings={local_settings} \
+                 flag_fetch_seen={flag_fetch_seen} flags_loaded={flags_loaded} \
+                 vulkan={vulkan} d3d11={d3d11} \
                  scheduler_failure={scheduler_failure} renderer_at={renderer_at:?} \
-                 visible_at_close={visible_at_close} close_result={close_result:?} \
-                 graceful_exit={graceful_exit:?} fallback_cleanup={fallback_cleanup} \
+                 visible_at_close={visible_at_close} close_submitted={close_submitted} \
+                 test_graceful_exits={graceful_exits} test_verified_force={verified_force} \
+                 external_cleanup_submitted={external_cleanup_submitted:?} \
                  final_exit={final_exit} log_candidates={}",
                 new_logs.len()
             );
-            early_exit.is_none()
-                && checked_image
+            assert!(
+                !overlapped,
+                "unrelated Roblox process interrupted the isolated startup"
+            );
+            assert!(
+                !scheduler_failure,
+                "{case} hit the fatal TaskScheduler error"
+            );
+            // Windows may release the executable mapping after signalling process exit.
+            let release_deadline = Instant::now() + Duration::from_secs(10);
+            while crate::bootstrapper::installation::is_version_executable_in_use(ver_dir) {
+                assert!(
+                    Instant::now() < release_deadline,
+                    "Player executable stayed in use after test cleanup"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            checked_image
+                && player_alive_after_observation
                 && renderer_at.is_some()
-                && !scheduler_failure
                 && local_settings == expect_vulkan
                 && if expect_vulkan { vulkan } else { d3d11 }
         }
 
-        let data_dir = std::env::temp_dir().join(format!("bs-live-cdn-{}", uuid::Uuid::new_v4()));
+        let alternate_root = std::env::var_os("ROLAUNCHER_NATIVE_LOCALAPPDATA_ROOT").is_some();
+        let data_parent = if alternate_root {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
+        } else {
+            std::env::temp_dir()
+        };
+        let data_dir = data_parent.join(format!("bs-live-cdn-{}", uuid::Uuid::new_v4()));
         let mig_dir = std::env::temp_dir().join(format!("bs-live-mig-{}", uuid::Uuid::new_v4()));
         let iso_off_root =
             std::env::temp_dir().join(format!("bs-live-off-{}", uuid::Uuid::new_v4()));
@@ -4156,7 +4204,7 @@ pub(super) mod tests {
                 4,
                 false,
                 official_root.as_deref(),
-                official_dl.as_deref(),
+                None,
                 AuthenticodePolicy::NativeWindows,
                 &cancel,
                 &progress,
@@ -4169,31 +4217,37 @@ pub(super) mod tests {
         let (health, _) = inspect_managed_health(&data_dir, AuthenticodePolicy::NativeWindows);
         assert_eq!(health, InstallHealth::Healthy);
         println!("BOOTSTRAPPER_CDN_INSTALL_HEALTHY=true");
+        if std::env::var_os("ROLAUNCHER_NATIVE_CDN_ONLY").is_some() {
+            return;
+        }
 
-        // 2. Verified official migration into second temp directory.
-        let migrated = runtime
-            .block_on(deploy_version(
-                &mig_dir,
-                &http,
-                &endpoints,
-                &target_info,
-                "production",
-                4,
-                true,
-                official_root.as_deref(),
-                official_dl.as_deref(),
-                AuthenticodePolicy::NativeWindows,
-                &cancel,
-                &progress,
-            ))
-            .expect("official migration deploy_version");
-        assert_eq!(
-            migrated.active_version_guid.as_deref(),
-            Some(target_info.client_version_upload.as_str())
-        );
-        let (mig_health, _) = inspect_managed_health(&mig_dir, AuthenticodePolicy::NativeWindows);
-        assert_eq!(mig_health, InstallHealth::Healthy);
-        println!("BOOTSTRAPPER_OFFICIAL_MIGRATION_HEALTHY=true");
+        if !alternate_root {
+            // Verify Official migration unless the run only compares the startup location.
+            let migrated = runtime
+                .block_on(deploy_version(
+                    &mig_dir,
+                    &http,
+                    &endpoints,
+                    &target_info,
+                    "production",
+                    4,
+                    true,
+                    official_root.as_deref(),
+                    official_dl.as_deref(),
+                    AuthenticodePolicy::NativeWindows,
+                    &cancel,
+                    &progress,
+                ))
+                .expect("official migration deploy_version");
+            assert_eq!(
+                migrated.active_version_guid.as_deref(),
+                Some(target_info.client_version_upload.as_str())
+            );
+            let (mig_health, _) =
+                inspect_managed_health(&mig_dir, AuthenticodePolicy::NativeWindows);
+            assert_eq!(mig_health, InstallHealth::Healthy);
+            println!("BOOTSTRAPPER_OFFICIAL_MIGRATION_HEALTHY=true");
+        }
 
         // 3. Engine integration: Managed mode + FastFlags (Vulkan) + Client Customization (ArrowFarCursor).
         let store = Store::new(data_dir.clone()).unwrap();
@@ -4263,10 +4317,26 @@ pub(super) mod tests {
                 (official != managed).then_some((path, official, managed))
             })
             .collect();
+        let shared_changes: Vec<_> = differences
+            .iter()
+            .filter(|(_, official, managed)| official.is_some() && managed.is_some())
+            .collect();
+        let official_only = differences
+            .iter()
+            .filter(|(_, _, managed)| managed.is_none())
+            .count();
+        let managed_only = differences
+            .iter()
+            .filter(|(_, official, _)| official.is_none())
+            .count();
+        let only_xml_changed =
+            shared_changes.len() == 1 && shared_changes[0].0 == "AppSettings.xml";
         println!(
-            "Inventory entries Official={} Managed={}; differences={differences:?}",
+            "Inventory entries Official={} Managed={}; official_only={official_only} \
+             managed_only={managed_only} shared_changed={} only_xml_changed={only_xml_changed}",
             official_inventory.len(),
-            managed_inventory.len()
+            managed_inventory.len(),
+            shared_changes.len()
         );
         for file in ["RobloxPlayerBeta.exe", "RobloxPlayerBeta.dll"] {
             assert_eq!(
@@ -4355,6 +4425,13 @@ pub(super) mod tests {
             false,
             Some("--app"),
         );
+        if alternate_root {
+            assert!(
+                stock_before && fresh,
+                "isolated LOCALAPPDATA startup comparison failed"
+            );
+            return;
+        }
 
         let force_vulkan = std::env::var_os("ROLAUNCHER_NATIVE_STOCK_ONLY").is_none();
         if force_vulkan {

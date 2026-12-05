@@ -608,7 +608,6 @@ async fn browser_and_desktop_serialize_startup_and_expire_waiting_handoffs() {
 
 #[tokio::test]
 async fn managed_bootstrapper_recovery_preserves_dispatch_and_stop_rules() {
-    use crate::bootstrapper::distribution::VERSION_STUDIO_SENTINEL;
     use crate::bootstrapper::{
         AuthenticodePolicy, BootstrapperInstallState, DistributionEndpoints, InstallMode,
         ManagedLayout,
@@ -685,21 +684,16 @@ async fn managed_bootstrapper_recovery_preserves_dispatch_and_stop_rules() {
                 ),
             )
             .route(
-                "/versionStudio",
+                "/{*resource}",
                 get(
                     |HttpState(failure): HttpState<Arc<AtomicUsize>>| async move {
-                        let status = if failure.load(Ordering::SeqCst) == 1 {
-                            StatusCode::SERVICE_UNAVAILABLE
+                        if failure.load(Ordering::SeqCst) == 1 {
+                            (StatusCode::SERVICE_UNAVAILABLE, "")
                         } else {
-                            StatusCode::OK
-                        };
-                        (status, VERSION_STUDIO_SENTINEL)
+                            (StatusCode::OK, "invalid manifest")
+                        }
                     },
                 ),
-            )
-            .route(
-                "/channel/common/{resource}",
-                get(|| async { "invalid manifest" }),
             )
             .with_state(failure.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -195,3 +195,34 @@ The current production endpoint and active Official registration selected `0.749
 Formatting, strict workspace Clippy, and `cargo test --workspace --locked` passed under the interactive Windows profile. Tests passed 422 Supervisor, 49 device identity, and 41 desktop, with 17 ignored. The restricted shell lacked the key-provider access required by 12 native device-identity tests, and the interactive rerun passed all 12.
 
 Development merge and Managed by default remain **NO-GO**.
+
+## December 5 root cause recovery
+
+The Windows host selected official Player `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). The targeted run used the current harness and a disposable LocalAppData Managed root with an empty package cache. [Experiment ledger and architecture decision](LAUNCH-RELIABILITY-REPORT.md#december-5-root-cause-recovery)
+
+### Targeted results
+
+| Check | Result |
+| --- | --- |
+| Healthy CDN and fallback | **PASS.** Native Rust requests obtained the exact Player manifest from three official mirrors where the Studio probe timed out. A deterministic test rejects unavailable, malformed, and oversized responses and selects a healthy root mirror even without a working sentinel. |
+| Fresh Managed installation | **PASS.** Downloaded from the configured official CDNs, verified and extracted packages, and promoted the signed installation to `Healthy` without reusing stock download files. |
+| Same-version Official control | **PASS for startup.** Reached D3D11 at 12.56 seconds. The direct harness attempted external cleanup after its close wait. This check provides no production Supervisor Stop evidence. |
+| Fresh stock Managed startup | **FAIL.** After a successful clean install outside the temporary directory, Player failed before flags-loaded and D3D11 and exited `0x80000003`. |
+| Managed repair, reset, and authenticated entry | **DEFERRED after fatal.** The focused run stopped before these cases. Historical repair, reset, and authenticated results remain in the evidence above. |
+| Cursor-only miss | **UNCLASSIFIED.** The historical log is unavailable. A later cursor-only start reached D3D11, and the original cutoff could miss a slow healthy start. |
+| Production Supervisor Stop | **One historical escalated pass for the observed account.** Account 1 reached `stopped` after five graceful submissions and one verified force submission with no external cleanup. Current focused fixtures cover account ownership, verified handoff, and suppression of pending recovery. The native fatal blocked a new end-to-end pass. |
+| Supported concurrent launch | **OPEN.** The earlier second account hit the startup fatal before game entry. Two simultaneous verified entries and isolated Stops remain outstanding. |
+| Preserved P1-05 and P1-07 | **PASS.** Transactional class backup/restoration and verified Official migration with CDN fallback passed focused regression checks. |
+
+For a production Stop, record graceful exit or verified bounded escalation separately. Require exit of the account's owned Player and verified descendants, no action on unrelated processes, reconciliation to `stopped`, no pending recovery or Auto Rejoin dispatch, and no external cleanup. The direct stock harness records test-only teardown and unrelated process interference separately from account Stop.
+
+Thirty targeted Rust tests, formatting, and strict Clippy on the Rust library and tests passed. The broad matrix remains deferred, including the five independent fresh deployments, ten Managed start/Stop cycles, five repairs, five resets, and five same-version Official controls after a causal startup correction.
+
+### External prerequisites
+
+- **Live Official update and registration recovery.** Provide an isolated Windows profile or VM with a naturally outdated, supported and signed Official installation still selected by Roblox. The stock updater must offer a newer version. The inactive older directory on this host is insufficient.
+- **Browser handoff.** In the isolated Windows profile, select RoLauncher as the effective `roblox-player` handler through Windows Default apps and sign the intended browser profile into the designated test account. Use a place that account can enter.
+- **Authenticated Managed and overlap.** After a startup correction, make two authorized test accounts available through the existing secure account flow and provide a test place both can enter. Native overlap requires a supported configuration where Roblox permits concurrent Players.
+- **Reference startup and trace.** Provide a disposable same-host Windows profile for the trusted reference release, with the same official WindowsPlayer GUID and stock settings. Use administrator access to enable a filtered Sysinternals Process Monitor capture of unauthenticated Player file and registry operations through the flag-fetch phase.
+
+**Recommendations.** Development merge **NO-GO** pending a causal Managed startup correction and focused native evidence. Managed default **NO-GO**, with ExistingOfficial as the default. Premium synchronization **NO-GO** pending startup and supported concurrent-account acceptance.

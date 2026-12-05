@@ -1,12 +1,15 @@
 //! Official Roblox distribution channel resolution, mirror probing, and manifest/package URLs.
 
 use super::error::{BootstrapperError, ErrorKind};
+use super::manifest::{PackageEntry, parse_manifest};
 use super::version::ClientVersionInfo;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use reqwest::Client;
 use std::time::Duration;
 
 pub const DEFAULT_CHANNEL: &str = "production";
-pub const VERSION_STUDIO_SENTINEL: &str = "version-012732894899482c";
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+const MANIFEST_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub const DEFAULT_CDN_MIRRORS: &[&str] = &[
     "https://setup.rbxcdn.com",
@@ -150,11 +153,13 @@ pub async fn fetch_client_version(
         .context("Unable to resolve current Roblox WindowsPlayer version"))
 }
 
-/// Races official Roblox setup CDN mirrors using the `/versionStudio` sentinel check.
-pub async fn probe_best_mirror(
+/// Selects the first setup mirror serving a valid manifest for this Player deployment.
+pub(crate) async fn resolve_package_manifest(
     client: &Client,
     endpoints: &DistributionEndpoints,
-) -> Result<String, BootstrapperError> {
+    version_guid: &str,
+    mut on_rejection: impl FnMut(&BootstrapperError),
+) -> Result<(String, Vec<PackageEntry>), BootstrapperError> {
     if endpoints.mirrors.is_empty() {
         return Err(BootstrapperError::new(
             ErrorKind::Compatibility,
@@ -162,62 +167,40 @@ pub async fn probe_best_mirror(
         ));
     }
 
-    let mut set = tokio::task::JoinSet::new();
+    let mut probes = FuturesUnordered::new();
     for (idx, mirror) in endpoints.mirrors.iter().enumerate() {
         let base = mirror.trim_end_matches('/').to_string();
-        let probe_url = format!("{base}/versionStudio");
-        if validate_endpoint_url(&probe_url, endpoints.allow_insecure_test_http).is_err() {
-            continue;
-        }
-        let http = client.clone();
-        let delay = if idx == 0 {
-            Duration::from_millis(0)
-        } else {
-            Duration::from_millis(300)
-        };
-        set.spawn(async move {
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+        probes.push(async move {
+            if idx != 0 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
             }
-            let resp = http
-                .get(&probe_url)
-                .timeout(Duration::from_secs(8))
-                .send()
-                .await
-                .map_err(BootstrapperError::request)?;
-            if !resp.status().is_success() {
-                return Err(BootstrapperError::http(resp.status()));
-            }
-            let body = resp.text().await.map_err(BootstrapperError::request)?;
-            if body.trim() != VERSION_STUDIO_SENTINEL {
-                return Err(BootstrapperError::new(
-                    ErrorKind::Unavailable,
-                    "Unexpected versionStudio sentinel",
-                ));
-            }
-            Ok::<String, BootstrapperError>(base)
+            fetch_package_manifest(
+                client,
+                &base,
+                version_guid,
+                endpoints.allow_insecure_test_http,
+            )
+            .await
+            .map(|manifest| (base, manifest))
+            .map_err(|error| error.context(format!("mirror {}", idx + 1)))
         });
     }
 
-    let mut errors = Vec::new();
-    while let Some(res) = set.join_next().await {
-        match res {
-            Ok(Ok(mirror)) => {
-                set.abort_all();
-                return Ok(mirror);
+    let mut failures = Vec::new();
+    while let Some(result) = probes.next().await {
+        match result {
+            Ok(resolved) => return Ok(resolved),
+            Err(error) => {
+                on_rejection(&error);
+                failures.push(error);
             }
-            Ok(Err(err)) => errors.push(err),
-            Err(join_err) => errors.push(BootstrapperError::from(join_err.to_string())),
         }
     }
 
-    Err(errors
-        .into_iter()
-        .max_by_key(|error| error.kind)
-        .unwrap_or_else(|| {
-            BootstrapperError::new(ErrorKind::Compatibility, "No valid CDN mirrors configured")
-        })
-        .context("No Roblox CDN mirrors responded"))
+    Err(manifest_failures(
+        &format!("No Roblox CDN mirror served a valid Player manifest for {version_guid}"),
+        &failures,
+    ))
 }
 
 /// Builds primary and fallback HTTPS URLs for `rbxPkgManifest.txt` or a version package.
@@ -238,36 +221,113 @@ pub fn deployment_resource_urls(
     Ok(candidates.into_iter().collect())
 }
 
-/// Fetches the `v0` `rbxPkgManifest.txt` for `version_guid` from the best available mirror.
-pub async fn fetch_package_manifest_raw(
+async fn fetch_package_manifest(
     client: &Client,
     mirror: &str,
     version_guid: &str,
     allow_test_http: bool,
-) -> Result<String, BootstrapperError> {
+) -> Result<Vec<PackageEntry>, BootstrapperError> {
+    let origin = url::Url::parse(mirror)
+        .ok()
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|| "invalid URL".into());
     let urls =
-        deployment_resource_urls(mirror, version_guid, "rbxPkgManifest.txt", allow_test_http)?;
-    let mut errors = Vec::new();
-    for url in urls {
-        match client
-            .get(&url)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => match resp.text().await {
-                Ok(manifest) => return Ok(manifest),
-                Err(error) => errors.push(BootstrapperError::request(error)),
-            },
-            Ok(resp) => errors.push(BootstrapperError::http(resp.status())),
-            Err(err) => errors.push(BootstrapperError::request(err)),
+        deployment_resource_urls(mirror, version_guid, "rbxPkgManifest.txt", allow_test_http)
+            .map_err(|_| {
+                BootstrapperError::new(
+                    ErrorKind::Compatibility,
+                    format!("{origin} has an invalid manifest endpoint"),
+                )
+            })?;
+    let mut failures = Vec::new();
+    for (url, location) in urls.iter().zip(["/channel/common", "mirror root"]) {
+        match read_package_manifest(client, url, &origin).await {
+            Ok(packages) => return Ok(packages),
+            Err(error) => failures.push(error.context(location)),
         }
     }
-    Err(errors
-        .into_iter()
-        .max_by_key(|error| error.kind)
-        .expect("both manifest URLs failed")
-        .context(format!(
-            "Unable to download package manifest for {version_guid}"
-        )))
+    Err(manifest_failures(&format!("GET {origin}"), &failures))
+}
+
+async fn read_package_manifest(
+    client: &Client,
+    url: &str,
+    expected_origin: &str,
+) -> Result<Vec<PackageEntry>, BootstrapperError> {
+    let mut response = client
+        .get(url)
+        .timeout(MANIFEST_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|error| {
+            let phase = if error.is_redirect() {
+                "redirect failed"
+            } else if error.is_timeout() {
+                "timed out waiting for manifest response (15s budget)"
+            } else if error.is_connect() {
+                "connect failed"
+            } else {
+                "request failed"
+            };
+            BootstrapperError::request(error).context(phase)
+        })?;
+    let status = response.status();
+    let redirected = response.url().as_str() != url;
+    if response.url().origin().ascii_serialization() != expected_origin {
+        return Err(BootstrapperError::new(
+            ErrorKind::Compatibility,
+            "Manifest redirected outside the configured mirror origin",
+        ));
+    }
+    if status != reqwest::StatusCode::OK {
+        let error = BootstrapperError::http(status);
+        return Err(if redirected {
+            error.context("after redirect")
+        } else {
+            error
+        });
+    }
+    let invalid = |reason: &str| {
+        BootstrapperError::new(
+            ErrorKind::Integrity,
+            format!("HTTP {status} (redirected={redirected}): {reason}"),
+        )
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_MANIFEST_BYTES as u64)
+    {
+        return Err(invalid("declared manifest size exceeds 64 KiB"));
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        BootstrapperError::request(error).context(format!(
+            "HTTP {status} (redirected={redirected}): reading manifest after {} bytes",
+            bytes.len()
+        ))
+    })? {
+        if chunk.len() > MAX_MANIFEST_BYTES - bytes.len() {
+            return Err(invalid("manifest body exceeds 64 KiB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let body = std::str::from_utf8(&bytes).map_err(|_| invalid("manifest is not UTF-8"))?;
+    parse_manifest(body).map_err(|_| {
+        // Parser errors can quote response text. Keep it out of install diagnostics.
+        invalid(&format!(
+            "invalid v0 Player manifest ({} bytes)",
+            bytes.len()
+        ))
+    })
+}
+
+fn manifest_failures(context: &str, failures: &[BootstrapperError]) -> BootstrapperError {
+    let kind = failures.iter().map(|error| error.kind).max().unwrap();
+    let reasons = failures
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    BootstrapperError::new(kind, reasons).context(context)
 }

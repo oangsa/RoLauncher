@@ -2,7 +2,7 @@
 
 use super::deployment::{check_disk_space_against, deploy_version};
 use super::distribution::{
-    DistributionEndpoints, VERSION_STUDIO_SENTINEL, fetch_client_version, normalize_channel,
+    DistributionEndpoints, fetch_client_version, normalize_channel, resolve_package_manifest,
     validate_endpoint_url,
 };
 use super::download::{DownloadProgressSink, cache_stats, clear_cache};
@@ -193,6 +193,59 @@ fn manifest_parser_validates_headers_hashes_and_layout() {
     assert!(parse_manifest("v0\nRobloxApp.zip\nnot-md5\n10\n10").is_err());
 }
 
+#[tokio::test]
+async fn manifest_probe_falls_back_to_a_valid_player_manifest_and_sanitizes_rejections() {
+    const RESOURCE: &str = "version-test1234-rbxPkgManifest.txt";
+    const MANIFEST: &str = "v0\nRobloxApp.zip\n044ef1d9fbf27f83f715f9e5cca0d21e\n100\n200\n";
+    let app = Router::new()
+        .route(
+            "/invalid/versionStudio",
+            get(|| async { "version-012732894899482c" }),
+        )
+        .route(
+            &format!("/invalid/channel/common/{RESOURCE}"),
+            get(|| async { "<html>private-response-text</html>" }),
+        )
+        .route(
+            &format!("/invalid/{RESOURCE}"),
+            get(|| async { "x".repeat(65_537) }),
+        )
+        .route(&format!("/healthy/{RESOURCE}"), get(|| async { MANIFEST }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut endpoints = DistributionEndpoints {
+        mirrors: vec![format!("{base}/invalid"), format!("{base}/missing")],
+        allow_insecure_test_http: true,
+        ..DistributionEndpoints::default()
+    };
+
+    let mut rejected = Vec::new();
+    let error = resolve_package_manifest(&client, &endpoints, "version-test1234", |error| {
+        rejected.push(error.to_string());
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, super::error::ErrorKind::Integrity);
+    let message = error.to_string();
+    assert!(message.contains("invalid v0 Player manifest"));
+    assert!(message.contains("exceeds 64 KiB"));
+    assert!(message.contains("HTTP 404"));
+    assert!(!message.contains("private-response-text"));
+    assert_eq!(rejected.len(), 2);
+
+    let healthy = format!("{base}/healthy");
+    endpoints.mirrors.push(healthy.clone());
+    let (selected, packages) =
+        resolve_package_manifest(&client, &endpoints, "version-test1234", |_| {})
+            .await
+            .unwrap();
+    assert_eq!(selected, healthy);
+    assert_eq!(packages, parse_manifest(MANIFEST).unwrap());
+    server.abort();
+}
+
 #[test]
 fn zip_extractor_rejects_traversal_symlinks_and_corrupt_crc() {
     assert!(validate_archive_rel_path("../evil.dll").is_err());
@@ -331,7 +384,6 @@ fn deploy_retries_download_verifies_authenticode_repairs_and_cleans_obsolete() {
                 }))
             }),
         )
-        .route("/versionStudio", get(|| async { VERSION_STUDIO_SENTINEL }))
         .route(
             "/channel/common/{resource}",
             get(
@@ -627,7 +679,6 @@ fn failure_injection_promotion_state_save_rollback_and_restart_recovery() {
         archives: Arc::new(Mutex::new(v1_archives.into_iter().collect())),
     };
     let router = Router::new()
-        .route("/versionStudio", get(|| async { VERSION_STUDIO_SENTINEL }))
         .route(
             "/channel/common/{resource}",
             get(
@@ -1037,7 +1088,6 @@ fn official_migration_verifies_manifest_and_falls_back_to_cdn_on_tampering_or_mi
         zip_downloads: zip_downloads.clone(),
     };
     let router = Router::new()
-        .route("/versionStudio", get(|| async { VERSION_STUDIO_SENTINEL }))
         .route(
             "/channel/common/{resource}",
             get(

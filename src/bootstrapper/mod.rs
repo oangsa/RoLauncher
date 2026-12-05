@@ -150,6 +150,8 @@ pub struct BootstrapperProgress {
     pub current_package: Option<String>,
     pub cancellable: bool,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirror_rejections: Vec<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -165,6 +167,7 @@ impl Default for BootstrapperProgress {
             current_package: None,
             cancellable: false,
             error: None,
+            mirror_rejections: Vec::new(),
             updated_at: Utc::now(),
         }
     }

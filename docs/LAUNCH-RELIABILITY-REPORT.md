@@ -160,3 +160,47 @@ The retry reused the already verified Managed deployment and checked the Player 
 With only the backed-up cursor substituted, Managed reached D3D11 at 4.91 seconds (`FB943_last.log`). The close helper accepted the request, but the Player still had a main window after eight seconds and required fallback. The replay proves cursor-only startup can succeed and leaves the historical miss unclassified.
 
 After byte-for-byte cursor restoration, Managed reached D3D11 at 12.36 seconds and the test PID exited without fallback (`02B0B_last.log`). The isolation guard waited for another Player to exit before starting Official. The final Official start reached D3D11 in 4.77 seconds and its test PID required fallback after the close wait (`63025_last.log`). The mixed outcomes identify a parent-only observation gap and close timeouts in both modes. Supervisor ownership and Stop require separate evidence.
+
+## December 5 root cause recovery
+
+The work started from verified PR #84 head `72c647595084e4016e40ab4f09ed013bb0325580` against `dev` at `568934f5688cb5e7a4d1348681b3b6e06b2944ae`. The tested WindowsPlayer remained `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). [Pinned upstream comparison](BOOTSTRAPPER-REFERENCE-RESEARCH.md#8-managed-startup-comparison)
+
+### CDN probe and installation
+
+**Confirmed production defect.** RoLauncher gated every install, repair, and verified migration on a fixed `GET /versionStudio` response. That request could rule out a mirror that served the required WindowsPlayer manifest. The old error reported only one failure from the entire race.
+
+| Experiment | Evidence and changed variable | Distinguishing result | Actual result and conclusion |
+| --- | --- | --- | --- |
+| Sentinel versus Player resource | PowerShell previously saw HTTP 200 between two app failures. Used the production reqwest builder and the same eight-second deadline for both GET resources. | If the Studio probe is a false negative, a mirror will miss the sentinel deadline while serving the selected Player manifest. | All five sentinels timed out. Setup, Akamai, and AWS each returned HTTP 200 and the 1,636-byte `v0` manifest on both paths in 7.61–7.73 seconds, without redirects. RoLauncher rejected mirrors that could serve the deployment. |
+| Response-body control | Checked the same sentinel with PowerShell. Kept method and validation constant and recorded response length and exact equality. | If a changed sentinel body causes rejection, HTTP 200 will contain different bytes. | The same three mirrors returned the exact 24 expected bytes in the initial PowerShell check. CacheFly and S3 timed out. The paired Rust failures occurred before receiving a response. |
+| Proxy control | PowerShell selected its Windows proxy configuration. Reqwest used rustls/webpki, had no environment overrides, and was built without the Windows system-proxy feature. Compared PowerShell default proxy behavior with explicit direct requests. | A proxy-only failure should change outcome with proxy routing for the same resource. | In the paired run both PowerShell routes obtained the 1,636-byte root Player manifest at about 7.86 seconds and both Studio requests timed out. A proxy or TLS validation failure alone does not explain the resource-dependent result. |
+| Corrected production installer | Switched the gate to the selected Player's parsed manifest and started with no Managed or stock download cache. | The stage will reach verified extraction and promotion if an official mirror can serve the deployment. | Native Managed deployment reached `Healthy` with package digest and Windows publisher checks. The production download path passed. |
+
+The resolver uses GET with the existing 15-second manifest budget and the existing 15-second client connect budget. It races the configured HTTPS mirrors, checks both `/channel/common` and root paths, and requires HTTP 200, a body no larger than 64 KiB, valid UTF-8, and a strict `v0` Player manifest. Cross-origin redirect responses are rejected. [Manifest resolver](../src/bootstrapper/distribution.rs#L157)
+
+Each rejected mirror contributes a sanitized progress diagnostic. It identifies the mirror, attempted endpoint layouts, HTTP/transport failure, redirect rejection, or invalid body shape and size. The accepted manifest flows directly into the existing size, archive, signature, and staged-promotion checks. Package downloads still use the selected mirror's two resource layouts. [Deployment](../src/bootstrapper/deployment.rs#L175)
+
+### TaskScheduler
+
+| Experiment | Evidence and changed variable | Distinguishing result | Actual result and conclusion |
+| --- | --- | --- | --- |
+| Reference-aligned filesystem placement | References normally install a separate version image under the user profile. Previous disposable Managed runs used a temporary directory. Created a fresh isolated Managed root under LocalAppData and ran one same-version Official control with the same `--app` argument and executable-relative working directory. | Failure limited to the old temporary location would disappear under LocalAppData. | Official `DD0AC_last.log` reached D3D11 at 12.56 seconds from spawn. Fresh Managed `C1D41_last.log` exited `0x80000003` before D3D11 with the same fatal error. The temporary location alone cannot explain the failure. |
+| Startup milestone and install comparison | Compared fixed markers in the two new logs, verified both images, and hashed their shared inventory. Compared native network startup, flag fetch completion, and renderer initialization. | A changed required file, earlier startup phase, or reproducible file-access denial would give a specific correction to test. | Both reached the network and flag-fetch modules near the start of logging. Official logged successful flag loading at 7.84 seconds after its first log entry. Managed reported the fatal at 7.79 seconds after its first entry with no success marker. |
+
+Shared package files matched, including Player EXE and DLL. The parsed XML fields matched and neither image contained `ClientSettings/ClientAppSettings.json`. Local storage and log directories existed, and Windows Event Viewer yielded no matching new application-error or WER event for the pair.
+
+Neither log exposed a file-access failure or the flag fetch's result in enough detail to identify the mechanism. Process Monitor was unavailable from the current non-administrator Windows session, and no installed reference binary was found in the usual locations. The isolated run left no live Player or disposable installation.
+
+A filtered file/registry trace covering the two executable paths through flags-loaded or fatal, coupled with Player log timestamps, can test for a configuration-path or access-denial difference. Use unauthenticated stock launches for that trace and retain only path categories, access results, and phase timings.
+
+**Acceptance boundary.** The reproduced fatal stopped the focused native run before repair, reset, or authenticated cases. The cursor-only miss remains an unclassified historical observation. The startup harness reports renderer observation and slow rendering separately from a fatal, and records verified test closes, external test cleanup, and interference independently of Supervisor Stop. [Acceptance results](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#december-5-root-cause-recovery)
+
+### Architecture decision
+
+| Option | Code and migration | Risk and decision |
+| --- | --- | --- |
+| A. Correct the current deployment | Keep the native download, verification, migration, promotion, and launch lease. Correct the specific runtime boundary that a discriminating trace identifies. Keep the current state and version-root format. | Smallest change and preserves existing installs. Preferred when a specific configuration, file access, or process-environment difference reproduces. The CDN correction fits this option. |
+| B. Narrow the Managed pipeline | Limit installation to official WindowsPlayer packages, a fixed version layout, stock XML, and only demonstrated Windows runtime setup before promotion. Reuse signature validation and leases. Move verified migration and optional configuration out of the first-start reference path, while preserving their opt-in behavior and existing backups. | More implementation and migration work. Compare with a same-version trusted reference control first. A successful reference start alone is insufficient to choose which differences the launcher should adopt. |
+| C. Isolate Managed behind its opt-in boundary | With owner authorization, disable new Managed activation and prevent automatic selection at the mode boundary while keeping ExistingOfficial launch, customization, FastFlags, and P1-05 restoration available. Preserve Managed roots, backups, and active account state so the feature can be restored later. | Limits exposure if the stable capabilities must move ahead independently. Requires a product decision and transition coverage for users already in Managed mode. |
+
+**Decision.** Keep the evidenced CDN correction on PR #84. Development merge, Managed by default, and Premium synchronization remain **NO-GO**. Pursue a single discriminating startup trace with the isolated reference control when available, then choose A, B, or C using its result.

@@ -1,8 +1,6 @@
 //! Atomic staged deployment, official installation migration, and version promotion.
 
-use super::distribution::{
-    DistributionEndpoints, fetch_client_version, fetch_package_manifest_raw, probe_best_mirror,
-};
+use super::distribution::{DistributionEndpoints, fetch_client_version, resolve_package_manifest};
 use super::download::{DownloadProgressSink, download_packages};
 use super::error::{BootstrapperError, ErrorKind};
 use super::installation::{
@@ -13,7 +11,7 @@ use super::installation::{
 use super::integrity::{
     AuthenticodePolicy, free_disk_space_bytes, md5_file, verify_installation_files,
 };
-use super::manifest::{PackageEntry, package_target_subdir, parse_manifest};
+use super::manifest::{PackageEntry, package_target_subdir};
 use super::packages::{crc32_file, extract_zip_package, inspect_zip_package_entries};
 use super::recovery::recover_interrupted_installs_with_policy;
 use super::version::{ClientVersionInfo, reject_downgrade};
@@ -179,16 +177,16 @@ pub async fn deploy_version_with_pins(
         format!("Resolving package manifest for {}…", target_info.version),
         true,
     );
-    let mirror = probe_best_mirror(http, endpoints).await?;
-    let manifest_raw = fetch_package_manifest_raw(
-        http,
-        &mirror,
-        &target_guid,
-        endpoints.allow_insecure_test_http,
-    )
+    if let Ok(mut snapshot) = progress.lock() {
+        snapshot.mirror_rejections.clear();
+    }
+    let (mirror, all_packages) = resolve_package_manifest(http, endpoints, &target_guid, |error| {
+        if let Ok(mut snapshot) = progress.lock() {
+            snapshot.mirror_rejections.push(error.to_string());
+            snapshot.updated_at = Utc::now();
+        }
+    })
     .await?;
-    let all_packages = parse_manifest(&manifest_raw)
-        .map_err(|error| BootstrapperError::new(ErrorKind::Integrity, error))?;
     let packages: Vec<PackageEntry> = all_packages
         .into_iter()
         .filter(|p| !p.is_webview2_installer())
