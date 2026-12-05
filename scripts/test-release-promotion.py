@@ -68,8 +68,6 @@ class GitHubFixture:
                               conditions={"ref_name": {"include": ["refs/tags/v*", "refs/tags/beta-v*"], "exclude": []}},
                               rules=[{"type": "update"}, {"type": "deletion"}, {"type": "creation"}])
         self.linux_run = dict(self.run, id=13, path=".github/workflows/linux.yml")
-        self.linux_jobs = [{"name": "Linux checks (" + n + ")", "conclusion": "success", "head_sha": SHA}
-                           for n in ("Ubuntu", "Arch")]
         self.release = None
         self.tag = None
         self.assets = {}
@@ -160,8 +158,6 @@ class GitHubFixture:
         if path == "/rulesets/1": return self.tag_rules
         if path == "/rulesets/2": return self.branch_ruleset
         if path == "/actions/runs/12/attempts/1/jobs?per_page=100": return {"jobs": self.jobs, "total_count": len(self.jobs)}
-        if path == "/actions/runs/13/attempts/1/jobs?per_page=100": return {"jobs": self.linux_jobs, "total_count": len(self.linux_jobs)}
-        if path.startswith("/actions/workflows/linux.yml/runs?"): return {"workflow_runs": [self.linux_run], "total_count": 1}
         if path.startswith("/actions/workflows/ci-release.yml/runs?"): return {"workflow_runs": [self.run], "total_count": 1}
         if path == "/actions/runs/12": return self.run
         if path == "/actions/runs/13": return self.linux_run
@@ -310,16 +306,20 @@ class PromotionTests(unittest.TestCase):
                     with self.assertRaises(ValueError): promote(api, github.run)
                     self.assertEqual(github.writes, [])
 
-    def test_either_completed_workflow_can_reconcile_exact_source_once(self):
-        for wakeup in ("ci", "linux"):
-            with self.subTest(wakeup=wakeup):
-                github = GitHubFixture().with_intent()
-                run = github.run if wakeup == "ci" else github.linux_run
-                event = dict(repository={"default_branch": "main"}, workflow_run=copy.deepcopy(run))
-                self.assertEqual(promote_event(github, event), "published")
-                github.writes.clear()
-                self.assertEqual(promote_event(github, event), "consumed")
-                self.assertEqual(github.writes, [])
+    def test_completed_windows_ci_reconciles_exact_source_once(self):
+        github = GitHubFixture().with_intent()
+        event = dict(repository={"default_branch": "main"}, workflow_run=copy.deepcopy(github.run))
+        self.assertEqual(promote_event(github, event), "published")
+        github.writes.clear()
+        self.assertEqual(promote_event(github, event), "consumed")
+        self.assertEqual(github.writes, [])
+
+    def test_retired_workflow_cannot_authorize_publication(self):
+        github = GitHubFixture().with_intent()
+        event = dict(repository={"default_branch": "main"}, workflow_run=copy.deepcopy(github.linux_run))
+        with self.assertRaises(ValueError):
+            promote_event(github, event)
+        self.assertEqual(github.writes, [])
 
     def test_cli_disabled_or_wrong_event_never_contacts_github(self):
         script = str(Path(__file__).with_name("release_promotion.py"))
@@ -495,7 +495,7 @@ class PromotionTests(unittest.TestCase):
                 self.assertEqual(github.writes, [])
                 self.assertEqual(github.release, before)
 
-    def test_failed_linux_or_incomplete_api_evidence_denies(self):
+    def test_incomplete_api_evidence_denies(self):
         for fault in ("missing-digest", "intent-version", "pagination"):
             with self.subTest(fault=fault):
                 github = GitHubFixture().with_intent()

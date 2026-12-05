@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// Top-level navigation destinations mirroring WinUI grouped sections.
+/// Top-level navigation destinations grouped by section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavTab {
     Accounts,

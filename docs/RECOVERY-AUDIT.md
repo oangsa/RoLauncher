@@ -53,6 +53,6 @@ One combined replay covers redirect, handoff, kick, unavailable verification, gr
 - Initial discovery remains asynchronous and shared, so a slow query does not block monitoring other accounts.
 - Stop/Restart retain their current explicit intent; independent attention states remain paused.
 - A normal long-running exit waits at least five seconds for a fresh absence check; early launch exits can wait until the original 90-second deadline.
-- Real Roblox handoff/273 recovery and native Linux behavior still need live validation; isolated replay proves the corrected decisions.
+- The historical replay checked recovery decisions. Live Windows Roblox handoff and error 273 recovery still need validation.
 
 [Diagnostic logs](DIAGNOSTICS.md) · [Validation](VALIDATION.md)

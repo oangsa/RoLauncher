@@ -125,7 +125,7 @@ Device testing still required:
 - Native desktop onboarding, input/audio, ownership, recovery, and socket conflicts remained unverified. Hosted Windows/Ubuntu checks gate publication.
 - Published artifacts stayed unchanged; stable-only 1.0.0/1.1.0 updaters could discover 1.2.0.
 
-[Integrated isolation](LINUX.md#experimental-concurrent-launch-isolation)
+[Integrated isolation](https://github.com/oangsa/RoLauncher/blob/v1.2.0/docs/LINUX.md#experimental-concurrent-launch-isolation)
 
 ## 1.1.0 Linux/Sober beta — local checks, 2026-10-06
 
@@ -164,7 +164,6 @@ This does not establish multi-account or complete recovery compatibility.
 - Two-account launch/process/status attribution; disconnects, teleports, private targets, fallback.
 - Session repair, rate limits, network loss/recovery, and real Discord delivery.
 - Total app usage with 0/10/50 clients; updates between two real public versions.
-- [Native Linux acceptance matrix](LINUX.md#required-acceptance-matrix).
 
 Ambiguous clients must remain Unknown, Needs attention, or Unsupported.
 Read-only memory inspection is permitted; modifying Roblox memory/client files is prohibited.

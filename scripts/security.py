@@ -74,19 +74,6 @@ def audit(args):
             command += ["--url", args.database_url]
         completed = run(command, cwd=args.root)
         return evaluate("rust", json.loads(completed.stdout), completed.returncode)
-    if args.kind == "nuget":
-        project = (args.root / args.project).resolve(strict=True)
-        lock = json.loads(project.with_name("packages.lock.json").read_text())
-        dependencies = lock.get("dependencies")
-        if (lock.get("version") != 1 or not isinstance(dependencies, dict) or not dependencies
-                or not all(isinstance(packages, dict) for packages in dependencies.values())):
-            raise ValueError("Incomplete NuGet graph")
-        if all(not packages for packages in dependencies.values()):
-            raise ValueError("Unreviewed empty NuGet graph")
-        command = [args.tool or "dotnet", "list", project, "package", "--vulnerable",
-                   "--include-transitive", "--format", "json", "--output-version", "1"]
-        completed = run(command, cwd=project.parent)
-        return evaluate("nuget", json.loads(completed.stdout), completed.returncode)
     command = [args.tool or "cargo-deny", "--format", "json", "--locked", "--offline",
                "--manifest-path", args.root / "Cargo.toml", "--workspace", "--config", ROOT / "scripts/security-deny.toml",
                "check", "licenses", "sources"]
@@ -206,12 +193,11 @@ def main():
     secret.add_argument("--head")
     secret.add_argument("--directory", type=Path, help="Explicit generated package input/output tree, including archives")
     auditing = commands.add_parser("audit")
-    auditing.add_argument("--kind", choices=["rust", "nuget", "licenses"], required=True)
+    auditing.add_argument("--kind", choices=["rust", "licenses"], required=True)
     auditing.add_argument("--root", type=Path, default=ROOT)
     auditing.add_argument("--tool")
     auditing.add_argument("--database", type=Path)
     auditing.add_argument("--database-url")
-    auditing.add_argument("--project")
     args = parser.parse_args()
     try:
         if args.command == "secrets":

@@ -1,5 +1,6 @@
-# Stable hotfix release flow
+# Stable hotfix release flow — October 2026 design record
 
+This snapshot records the original release design and validation. Follow [release governance](RELEASE-GOVERNANCE.md) and [owner evidence](OWNER-EVIDENCE.md) for current publication requirements.
 Status snapshot: 2026-10-19. PR #32 merged governance checks; PR #29 merged the v1.7.1 hotfix to `main` at `9cafa02f36dd32d1e44944fc4e6ac469a27d1852`. Latest published stable remains `v1.7.0`. No `v1.7.1` intent, tag or Release exists. Schema-3 recovery support is being prepared locally and still needs review and merge.
 
 The publisher remains hard-disabled by the literal `false` in `.github/workflows/release-promotion.yml`. PR #29 lacks its schema-2 intent, so it cannot authorize publication under the current contract. A proposed schema-3 path binds a new intent-only PR to PR #29's exact owner-merged patch. Do not create a tag or Release manually; recovery support, activation and owner-signed controls remain required.

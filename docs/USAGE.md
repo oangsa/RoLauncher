@@ -1,6 +1,6 @@
 # User guide
 
-[README](../README.md) · [API](API.md) · [Linux setup](LINUX.md)
+[README](../README.md) · [API](API.md)
 
 ## Install and start
 
@@ -75,7 +75,7 @@ History identifies accounts by alias and username.
 - Process metrics remain read-only and never alter client memory or account lifecycle states.
 
 **Stop** closes the managed client. **Settings → General → Window** chooses tray minimization or full exit.
-Full exit leaves Roblox open and ends supervision; Linux uses taskbar minimization without a tray host.
+Full exit leaves Roblox open and ends supervision.
 The icon beside the version opens the latest two changelog entries.
 
 ## Server selection and joining together

@@ -20,7 +20,7 @@ A disk failure does not stop launching or recovery; later events retry logging a
 - Older files: `recovery.1.jsonl` through `recovery.4.jsonl`; `.1` is the most recent archive.
 - Retention: five files of at most 2 MiB each; the oldest events are removed as files rotate.
 - Windows normally uses `%LOCALAPPDATA%\RoLauncher`; existing installations may use `%LOCALAPPDATA%\RbxTools`.
-- A custom `--data-dir` keeps logs beside that installation's account database; Linux uses its application data folder.
+- A custom `--data-dir` keeps logs beside that installation's account database.
 - Logs survive restarts; `run_id` and `sequence` distinguish launcher runs and preserve ordering when wall clocks change.
 
 ## Reading the timeline

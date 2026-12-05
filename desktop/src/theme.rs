@@ -74,7 +74,7 @@ impl AppTheme {
         }
     }
 
-    /// Dark WinUI surface colors on a neutral workspace.
+    /// Dark surface colors on a neutral workspace.
     pub fn dark() -> Self {
         Self {
             bg_app: rgb(0x1b1e28).into(),
@@ -117,7 +117,7 @@ impl AppTheme {
         }
     }
 
-    /// Light WinUI surface colors on a neutral workspace.
+    /// Light surface colors on a neutral workspace.
     pub fn light() -> Self {
         Self {
             bg_app: rgb(0xf0f1f4).into(),
