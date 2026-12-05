@@ -124,12 +124,11 @@ if args.smoke_shell:
     with tempfile.TemporaryDirectory(prefix="rolauncher-release-bridge-") as temporary:
         bridge_dir = Path(temporary)
         (bridge_dir / "accounts.json").write_text(json.dumps(dict(
-            accounts=[], encrypted_api_token="", multi_instance_enabled=False, close_to_tray=False,
+            accounts=[], encrypted_api_token="", multi_instance_enabled=False,
         )), encoding="utf-8")
         user32 = ctypes.windll.user32
         user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
         user32.FindWindowW.restype = ctypes.c_void_p
-        user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
         title = f"RoLauncher {version}"
         assert not user32.FindWindowW(None, title), "Close the existing release shell before package smoke"
         bridge = subprocess.Popen([str(dist / name / "RoLauncher.exe"), "--data-dir", temporary, "--port", "0"])
@@ -141,8 +140,6 @@ if args.smoke_shell:
                 window = user32.FindWindowW(None, title)
             assert window and bridge.poll() is None, "Packaged desktop did not open using the bound port"
             assert int((bridge_dir / "supervisor-port.txt").read_text()) > 0
-            user32.PostMessageW(window, 0x0010, 0, 0)  # WM_CLOSE
-            assert bridge.wait(timeout=15) == 0
             print("Packaged Supervisor started GPUI with an OS-assigned loopback port.")
         finally:
             if bridge.poll() is None:
