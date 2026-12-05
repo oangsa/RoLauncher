@@ -215,6 +215,8 @@ The Windows host selected official Player `0.749.0.7491426` (`version-a6be0dc9d0
 | Preserved P1-05 and P1-07 | **PASS.** Transactional class backup/restoration and verified Official migration with CDN fallback passed focused regression checks. |
 | Procmon comparison | **BLOCKED.** All three Players exited with `0xC0000424` before Player logging in an invalid test environment. |
 | Stock comparison after restart | **PASS for startup.** Official, Froststrap, and Managed reached D3D11 with Procmon closed. The intermittent Managed failure and repeated acceptance remain open. [Diagnostic environment recovery](LAUNCH-RELIABILITY-REPORT.md#december-5-diagnostic-environment-recovery) |
+| Rotated stock reliability campaign | **30/30 starts.** Each installation passed 10/10 with zero TaskScheduler fatals and zero other startup failures. Clean window closes were Official 7/10, Froststrap 5/10, and Managed 8/10. [Summary and all 30 trials](LAUNCH-RELIABILITY-REPORT.md#december-5-bounded-native-reliability-validation) |
+| Focused authenticated Managed launch and Stop | **2/2 joins and escalated Stops** on prebuilt Supervisor `2.1.0-dev.353a6c4b350d`. Both accounts joined sequentially and reached `stopped` after verified force escalation. Current-build acceptance and supported overlap remain open. [Authenticated evidence](LAUNCH-RELIABILITY-REPORT.md#authenticated-managed-launch-and-supervisor-stop) |
 
 For a production Stop, record graceful exit or verified bounded escalation separately. Require exit of the account's owned Player and verified descendants, no action on unrelated processes, reconciliation to `stopped`, no pending recovery or Auto Rejoin dispatch, and no external cleanup. The direct stock harness records test-only teardown and unrelated process interference separately from account Stop.
 
@@ -224,6 +226,6 @@ Thirty targeted Rust tests, formatting, and strict Clippy on the Rust library an
 
 - **Live Official update and registration recovery.** Provide an isolated Windows profile or VM with a naturally outdated, supported and signed Official installation still selected by Roblox. The stock updater must offer a newer version. The inactive older directory on this host is insufficient.
 - **Browser handoff.** In the isolated Windows profile, select RoLauncher as the effective `roblox-player` handler through Windows Default apps and sign the intended browser profile into the designated test account. Use a place that account can enter.
-- **Authenticated Managed and overlap.** After a startup correction, make two authorized test accounts available through the existing secure account flow and provide a test place both can enter. Native overlap requires a supported configuration where Roblox permits concurrent Players.
+- **Current-build authenticated Managed and overlap.** The prebuilt Supervisor passed focused sequential launch and Stop for both test accounts. Native overlap requires an environment where Roblox supports concurrent Players.
 
 **Recommendations.** Development merge **NO-GO** pending a causal Managed startup correction and focused native evidence. Managed default **NO-GO**, with ExistingOfficial as the default. Premium synchronization **NO-GO** pending startup and supported concurrent-account acceptance.

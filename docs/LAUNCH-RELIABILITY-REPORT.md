@@ -220,3 +220,73 @@ After restoring Froststrap's deployed FastFlags, both its `ClientSettings` direc
 | C. Isolate Managed behind its opt-in boundary | With owner authorization, disable new Managed activation and prevent automatic selection at the mode boundary while keeping ExistingOfficial launch, customization, FastFlags, and P1-05 restoration available. Preserve Managed roots, backups, and active account state so the feature can be restored later. | Limits exposure if the stable capabilities must move ahead independently. Requires a product decision and transition coverage for users already in Managed mode. |
 
 **Decision.** Keep the evidenced CDN correction on PR #84. Development merge, Managed by default, and Premium synchronization remain **NO-GO**. The stock comparison gives no basis for a production architecture change. Keep Managed available in its current opt-in mode pending an owner decision or new evidence.
+
+## December 5 bounded native reliability validation
+
+Windows build 26300 ran ten stock `--app` starts per installation on one profile. All 30 reused Roblox Player `0.749.0.7491426` (`version-a6be0dc9d0dd480e`), with all four required signed binaries and the allowlisted cosmetic assets matching. Froststrap's deployed FastFlags copy was set aside during the campaign and restored afterward.
+
+The ten rounds rotated startup order. Timings use the UTC instant immediately before process creation and the timestamp of each Player log milestone. A start passed when Player loaded flags and initialized D3D11 within 35 seconds while still running.
+
+### Stock startup summary
+
+| Installation | Starts | TaskScheduler fatals | Other failures | Min D3D11 (s) | Median D3D11 (s) | Max D3D11 (s) | Clean shutdowns |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Official | 10/10 | 0 | 0 | 4.305 | 12.262 | 13.241 | 7/10 |
+| Froststrap | 10/10 | 0 | 0 | 4.028 | 5.457 | 13.302 | 5/10 |
+| Managed | 10/10 | 0 | 0 | 4.095 | 12.167 | 15.235 | 8/10 |
+
+All 30 Player and crash-handler exits were confirmed before the next trial. Clean shutdown required window close and exit code zero within five seconds. The remaining ten trials required force cleanup of the test-owned root after successful startup.
+
+The TaskScheduler failure did not reproduce during the campaign. The result leaves the intermittent failure unresolved. Direct window close provides Player teardown evidence. Supervisor Stop has its own acceptance gate.
+
+### Stock trial records
+
+All rows use the deployment above. All passed the flag-loading and renderer checks, with no observed fatal. Log references identify the source for the sanitized milestones.
+
+| Order | Installation | Fetch (s) | Flags loaded (s) | D3D11 (s) | Exit code | Shutdown | Player log suffix |
+| ---: | --- | ---: | ---: | ---: | --- | --- | --- |
+| 1 | Official | 2.260 | 2.640 | 4.644 | `0x00000000` | Window close | `2B5C4_last.log` |
+| 2 | Froststrap | 3.108 | 3.441 | 5.546 | `0xFFFFFFFF` | Forced test root | `DFDBB_last.log` |
+| 3 | Managed | 3.010 | 3.364 | 6.261 | `0x00000000` | Window close | `6FE83_last.log` |
+| 4 | Froststrap | 2.121 | 2.425 | 4.514 | `0x00000000` | Window close | `4C01D_last.log` |
+| 5 | Official | 2.089 | 2.441 | 5.068 | `0x00000000` | Window close | `D56A7_last.log` |
+| 6 | Managed | 2.475 | 2.596 | 4.968 | `0x00000000` | Window close | `01F44_last.log` |
+| 7 | Official | 2.782 | 10.537 | 13.241 | `0x00000000` | Window close | `93890_last.log` |
+| 8 | Managed | 2.662 | 10.420 | 12.944 | `0x00000000` | Window close | `06334_last.log` |
+| 9 | Froststrap | 2.732 | 10.535 | 13.243 | `0x00000000` | Window close | `B5843_last.log` |
+| 10 | Managed | 2.607 | 10.523 | 12.702 | `0xFFFFFFFF` | Forced test root | `F0B57_last.log` |
+| 11 | Froststrap | 2.188 | 10.090 | 12.820 | `0xFFFFFFFF` | Forced test root | `8A710_last.log` |
+| 12 | Official | 2.174 | 10.090 | 12.795 | `0xFFFFFFFF` | Forced test root | `A6D8E_last.log` |
+| 13 | Froststrap | 2.168 | 9.945 | 12.232 | `0xFFFFFFFF` | Forced test root | `44F2C_last.log` |
+| 14 | Managed | 2.818 | 10.580 | 13.007 | `0x00000000` | Window close | `E2DBD_last.log` |
+| 15 | Official | 3.270 | 11.022 | 12.480 | `0xC0000005` | Forced test root | `28465_last.log` |
+| 16 | Managed | 2.184 | 9.987 | 11.632 | `0xFFFFFFFF` | Forced test root | `CE236_last.log` |
+| 17 | Official | 2.443 | 10.409 | 12.077 | `0x00000000` | Window close | `7091B_last.log` |
+| 18 | Froststrap | 2.265 | 2.604 | 4.028 | `0x00000000` | Window close | `371E4_last.log` |
+| 19 | Official | 2.703 | 3.079 | 4.732 | `0x00000000` | Window close | `E63BC_last.log` |
+| 20 | Froststrap | 2.295 | 2.705 | 4.283 | `0x00000000` | Window close | `B5AC9_last.log` |
+| 21 | Managed | 2.133 | 2.507 | 4.121 | `0x00000000` | Window close | `D4C07_last.log` |
+| 22 | Froststrap | 2.741 | 3.121 | 4.726 | `0xFFFFFFFF` | Forced test root | `365DF_last.log` |
+| 23 | Official | 2.348 | 2.724 | 4.305 | `0x00000000` | Window close | `9340C_last.log` |
+| 24 | Managed | 2.139 | 2.502 | 4.095 | `0x00000000` | Window close | `B850C_last.log` |
+| 25 | Official | 2.260 | 11.008 | 12.448 | `0x00000000` | Window close | `DFFEE_last.log` |
+| 26 | Managed | 2.617 | 12.875 | 15.235 | `0x00000000` | Window close | `BEF0F_last.log` |
+| 27 | Froststrap | 2.399 | 2.566 | 5.369 | `0x00000000` | Window close | `64475_last.log` |
+| 28 | Managed | 2.822 | 10.602 | 12.929 | `0x00000000` | Window close | `66620_last.log` |
+| 29 | Froststrap | 2.538 | 10.530 | 13.302 | `0xFFFFFFFF` | Forced test root | `575EF_last.log` |
+| 30 | Official | 2.496 | 10.513 | 13.030 | `0xFFFFFFFF` | Forced test root | `31C97_last.log` |
+
+### Authenticated Managed launch and Supervisor Stop
+
+An isolated Supervisor from prebuilt Windows package `2.1.0-dev.353a6c4b350d` launched two authorized test accounts sequentially. Both reached the configured place using the verified Managed Player. Supervisor ownership and connection events matched the Player processes and logs. This evidence applies to the prebuilt Supervisor.
+
+| Test account | Connection from dispatch | Stop to completion | Graceful submissions | Verified force submissions | Player log suffix |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Account 1 | 32.89 s | 8.24 s | 5 | 1 | `428F1_last.log` |
+| Account 2 | 33.91 s | 7.45 s | 5 | 1 | `45FE4_last.log` |
+
+Both Stops confirmed the owned Player exit and reconciled to `stopped` with no outstanding launches or test-harness Player cleanup. Auto Rejoin was off for the focused run. The isolated store returned to its original empty-account state.
+
+Both accounts passed sequential native validation. Same-host Player overlap remains open under the supported-environment requirement. [Roblox platform support statement](https://devforum.roblox.com/t/an-update-on-automated-action-against-modified-clients/3640609/381)
+
+**Readiness.** Keep Managed opt-in. Development merge, Managed default, and Premium synchronization remain **NO-GO**. The campaign reused existing images, and live Official updating, browser handoff, and current-build follow-up acceptance remain open.
