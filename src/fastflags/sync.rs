@@ -22,8 +22,9 @@ const MAX_CLIENT_SETTINGS_BYTES: u64 = 256 * 1024;
 const MAX_BACKUPS: usize = 20;
 
 #[cfg(test)]
-static FAIL_NEXT_SYNC_WRITE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static FAIL_NEXT_SYNC_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Per-physical-installation FastFlag ownership and hash tracking.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,7 +285,7 @@ fn verified_client_settings_paths(
 
 fn replace_file_atomic(temp: &Path, dest: &Path) -> Result<(), String> {
     #[cfg(test)]
-    if FAIL_NEXT_SYNC_WRITE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    if FAIL_NEXT_SYNC_WRITE.replace(false) {
         return Err("Injected ClientAppSettings.json replacement failure".into());
     }
     crate::platform::replace_file(temp, dest)
@@ -292,7 +293,7 @@ fn replace_file_atomic(temp: &Path, dest: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 pub fn inject_next_sync_write_failure() {
-    FAIL_NEXT_SYNC_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+    FAIL_NEXT_SYNC_WRITE.set(true);
 }
 
 fn write_atomic_json_file(settings_dir: &Path, dest: &Path, bytes: &[u8]) -> Result<(), SyncError> {

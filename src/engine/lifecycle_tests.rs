@@ -392,6 +392,7 @@ struct Preparation {
     tickets: Arc<AtomicUsize>,
     entered: Arc<Notify>,
     release: Arc<Notify>,
+    release_tickets_immediately: bool,
 }
 async fn selection(HttpState(s): HttpState<Preparation>) -> StatusCode {
     let active = s.active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -407,7 +408,9 @@ async fn ticket(
 ) -> (StatusCode, [(&'static str, &'static str); 1]) {
     s.tickets.fetch_add(1, Ordering::SeqCst);
     s.entered.notify_one();
-    s.release.notified().await;
+    if !s.release_tickets_immediately {
+        s.release.notified().await;
+    }
     (
         StatusCode::OK,
         [("rbx-authentication-ticket", "DISPOSABLE_FIXTURE_TICKET")],
@@ -1217,21 +1220,23 @@ async fn slow_first_process_delays_second_dispatch_until_verified_then_connects_
 #[tokio::test]
 async fn five_concurrent_starts_and_ten_queued_accounts_schedule_fairly_without_starvation() {
     for count in [5usize, 10usize] {
-        let state = Preparation::default();
+        let state = Preparation {
+            release_tickets_immediately: count == 10,
+            ..Preparation::default()
+        };
         let (url, server) = http_fixture(state.clone()).await;
         let (mut engine, path) = engine_fixture(count, &url, true);
-        let dispatched_order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (dispatch, mut dispatched) = tokio::sync::mpsc::unbounded_channel();
         {
-            let order = dispatched_order.clone();
             let inner = Arc::get_mut(&mut engine.0).unwrap();
             inner.launch_spacing = Duration::from_millis(10);
             inner.launch_readiness_timeout = Duration::from_millis(20);
             inner.launch_hook = Some(Arc::new(move |_uri, account_id| {
-                order.lock().unwrap().push(account_id.to_owned());
+                dispatch.send(account_id.to_owned()).unwrap();
                 Ok(())
             }));
         }
-        if count == 5 {
+        let order = if count == 5 {
             let mut tasks = Vec::new();
             for account in engine.snapshot().accounts {
                 let running = engine.clone();
@@ -1247,30 +1252,27 @@ async fn five_concurrent_starts_and_ten_queued_accounts_schedule_fairly_without_
                     .unwrap()
                     .unwrap();
             }
+            std::iter::from_fn(|| dispatched.try_recv().ok()).collect::<Vec<_>>()
         } else {
             let running = engine.clone();
             let worker = tokio::spawn(async move { running.launch_loop().await });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while engine
-                .snapshot()
-                .accounts
-                .iter()
-                .any(|a| a.tracker.is_none())
-            {
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for {count} queued accounts to dispatch"
+            let mut order = Vec::with_capacity(count);
+            for _ in 0..count {
+                order.push(
+                    tokio::time::timeout(Duration::from_secs(10), dispatched.recv())
+                        .await
+                        .unwrap_or_else(|_| panic!("queue stopped dispatching after {:?}", order))
+                        .expect("launch hook closed before the queue drained"),
                 );
-                state.release.notify_waiters();
-                tokio::time::sleep(Duration::from_millis(15)).await;
             }
             engine.shutdown();
             tokio::time::timeout(Duration::from_secs(2), worker)
                 .await
                 .unwrap()
                 .unwrap();
-        }
-        let order = dispatched_order.lock().unwrap().clone();
+            order.extend(std::iter::from_fn(|| dispatched.try_recv().ok()));
+            order
+        };
         assert_eq!(
             order.len(),
             count,
