@@ -4536,6 +4536,13 @@ impl Engine {
                     op.state = "failed".into();
                     op.error = error;
                 }
+                #[cfg(windows)]
+                if confirmed
+                    && signal == Signal::ClientUpdateRequired
+                    && let Some(version) = platform::owned_player_version_dir(identity)
+                {
+                    state.database.bootstrapper.required_update_versions.insert(version);
+                }
                 Ok(connected)
             })
             .unwrap_or(false);

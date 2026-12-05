@@ -14,6 +14,8 @@ use crate::bootstrapper::installation::ManagedLayout;
 use crate::bootstrapper::integrity::{AuthenticodePolicy, verify_installation_files};
 use crate::bootstrapper::lifecycle::launch_player_executable;
 #[cfg(windows)]
+use crate::bootstrapper::official_updater::{self, OfficialUpdater};
+#[cfg(windows)]
 use crate::bootstrapper::protocol::WindowsHkcuRegistry;
 use crate::bootstrapper::protocol::{
     PROTOCOL_HANDLING_ENV, PROTOCOL_KEYS, ProtocolRegistryStore, apply_protocol_registration_with,
@@ -280,7 +282,20 @@ impl Engine {
                     UpdateFailureDecision::Continue => {
                         let lease = candidate.ok_or(error)?;
                         self.revalidate_prepared_launch_target(&lease.target).map_err(|reason| {
-                            BootstrapperError::new(ErrorKind::Integrity, format!("The approved installation changed before launch ({reason})."))
+                            match reason {
+                                "official_update_in_progress" => BootstrapperError::new(
+                                    ErrorKind::Contention,
+                                    "Wait for the Official Roblox updater to finish, then retry.",
+                                ),
+                                "roblox_update_required" => BootstrapperError::new(
+                                    ErrorKind::Compatibility,
+                                    "Roblox requires an update for the approved installation.",
+                                ),
+                                _ => BootstrapperError::new(
+                                    ErrorKind::Integrity,
+                                    format!("The approved installation changed before launch ({reason})."),
+                                ),
+                            }
                         })?;
                         return Ok(lease);
                     }
@@ -296,6 +311,7 @@ impl Engine {
         let cfg = self.0.state.lock().unwrap().database.bootstrapper.clone();
         let (root, install, recorded) = match cfg.install_mode {
             InstallMode::ExistingOfficial => {
+                self.ensure_official_update_idle().ok()?;
                 let (root, install) = self.discover_official_installations();
                 (root?, install, None)
             }
@@ -334,6 +350,9 @@ impl Engine {
             return None;
         }
         let guid = install.active_version.as_deref()?;
+        if cfg.required_update_versions.contains(guid) {
+            return None;
+        }
         let pinned = (cfg.install_mode == InstallMode::Managed).then(|| guid.to_string());
         let (pin_id, target_generation) = if let Some(guid) = pinned.as_deref() {
             let (pin_id, generation) = self.pin_managed_version(guid);
@@ -376,6 +395,41 @@ impl Engine {
     }
 
     #[cfg(windows)]
+    fn ensure_official_update_idle(&self) -> Result<(), BootstrapperError> {
+        #[cfg(test)]
+        if self.0.product_version_hook.is_some() {
+            return official_updater::ensure_idle(&self.test_official_update_job_name());
+        }
+        official_updater::ensure_idle(official_updater::JOB_NAME)?;
+        let scan = crate::platform::observe_all_players().map_err(|_| {
+            BootstrapperError::new(
+                ErrorKind::Contention,
+                "Could not confirm the Official Roblox updater is idle.",
+            )
+        })?;
+        if scan.bootstrapper_active {
+            return Err(BootstrapperError::new(
+                ErrorKind::Contention,
+                "Wait for the Official Roblox installer to finish before launching.",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(all(windows, test))]
+    fn test_official_update_job_name(&self) -> String {
+        format!(
+            r"Local\RoLauncher.LaunchTest.{}",
+            self.0
+                .store
+                .directory
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+        )
+    }
+
+    #[cfg(windows)]
     async fn prepare_official_launch_version(
         &self,
         root: Option<&std::path::Path>,
@@ -384,6 +438,7 @@ impl Engine {
     ) -> Result<(PathBuf, String, String), BootstrapperError> {
         use crate::bootstrapper::integrity::verify_authenticode_publisher;
 
+        self.ensure_official_update_idle()?;
         let (Some(root), Some(guid), Some(directory), Some(exe)) = (
             root,
             install.active_version.as_deref(),
@@ -424,6 +479,12 @@ impl Engine {
             .launch_version_metadata_locked(&http, &endpoints, &channel, Some(&installed))
             .await?;
         if guid == latest.client_version_upload && installed == latest.version {
+            if cfg.required_update_versions.contains(guid) {
+                return Err(BootstrapperError::new(
+                    ErrorKind::Compatibility,
+                    "Roblox requires an update for this installation, but no newer release is available.",
+                ));
+            }
             return Ok((root.into(), guid.into(), installed));
         }
         if guid == latest.client_version_upload {
@@ -432,20 +493,27 @@ impl Engine {
                 "Official executable product version disagrees with its deployment identifier.",
             ));
         }
+        if cfg.protocol_registration_enabled
+            || install.protocol_handler_kind == ProtocolHandlerKind::RoLauncher
+        {
+            return Err(BootstrapperError::new(
+                ErrorKind::Unavailable,
+                "The stock Roblox updater may replace RoLauncher's browser registration. Use the Roblox installer to update the selected installation.",
+            ));
+        }
         let installer = directory.join("RobloxPlayerInstaller.exe");
         let expected_root = official_install_paths().0;
         let safely_updatable = expected_root.as_deref() == Some(root)
             && crate::bootstrapper::distribution::is_default_channel(&channel)
             && cfg.auto_update
-            && !cfg.protocol_registration_enabled
             && install.protocol_handler_kind == ProtocolHandlerKind::OfficialPlayer
             && installer.is_file()
             && !is_reparse_or_symlink(&installer);
         if !safely_updatable {
             return Err(BootstrapperError::new(
-                ErrorKind::Compatibility,
+                ErrorKind::Unavailable,
                 format!(
-                    "Official Roblox {installed} needs an update to {}. Update the selected installation using Roblox, then try again.",
+                    "A newer Official Roblox version ({}) is available. RoLauncher cannot run the stock updater in this configuration. To update, use the Roblox installer.",
                     latest.version
                 ),
             ));
@@ -487,56 +555,33 @@ impl Engine {
             ));
         }
         // The verified stock installer receives no launch URI or authentication material.
-        let mut updater = std::process::Command::new(installer)
-            .args(["-install", "-silent"])
-            .current_dir(directory)
-            .spawn()
-            .map_err(|error| {
-                BootstrapperError::new(
-                    ErrorKind::Unavailable,
-                    format!("Could not start the Official Roblox updater: {error}"),
-                )
-            })?;
-        let status = tokio::time::timeout(Duration::from_secs(90), async {
-            loop {
-                if let Some(status) = updater.try_wait()? {
-                    return Ok::<_, std::io::Error>(status);
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        })
-        .await
-        .map_err(|_| {
-            BootstrapperError::new(
-                ErrorKind::Timeout,
-                "The Official Roblox updater did not complete in time.",
-            )
-        })?
-        .map_err(|error| {
-            BootstrapperError::new(
-                ErrorKind::Unavailable,
-                format!("Could not wait for the Official Roblox updater: {error}"),
-            )
-        })?;
-        if !status.success() {
+        let updater = OfficialUpdater::start(&installer)?;
+        updater.wait(Duration::from_secs(90)).await?;
+        drop(updater);
+        self.ensure_official_update_idle()?;
+        let (updated_root, updated) = self.discover_official_installations();
+        if updated_root.as_deref() != Some(root) || updated.target_mismatch {
             return Err(BootstrapperError::new(
-                ErrorKind::Unavailable,
-                format!("The Official Roblox updater exited with {status}."),
+                ErrorKind::Integrity,
+                "The selected Official installation changed during the update.",
             ));
         }
-        let (updated_root, updated) = self.discover_official_installations();
-        if updated_root.as_deref() != Some(root)
-            || updated.active_version.as_deref() != Some(latest.client_version_upload.as_str())
-            || updated
-                .active_executable_path
-                .as_deref()
-                .map(std::path::Path::new)
-                .and_then(|path| self.launch_product_version(path))
-                .as_deref()
-                != Some(latest.version.as_str())
+        if updated.active_version.as_deref() != Some(latest.client_version_upload.as_str()) {
+            return Err(BootstrapperError::new(
+                ErrorKind::Unavailable,
+                "The Official updater did not activate the expected release.",
+            ));
+        }
+        if updated
+            .active_executable_path
+            .as_deref()
+            .map(std::path::Path::new)
+            .and_then(|path| self.launch_product_version(path))
+            .as_deref()
+            != Some(latest.version.as_str())
         {
             return Err(BootstrapperError::new(
-                ErrorKind::Compatibility,
+                ErrorKind::Integrity,
                 "The Official updater did not activate the verified release in the selected installation.",
             ));
         }
@@ -851,6 +896,8 @@ impl Engine {
         let Some(pending) = cfg.pending_protocol_operation else {
             return Ok(());
         };
+        #[cfg(windows)]
+        self.ensure_official_update_idle()?;
         let store = self.protocol_registry_store()?;
         let outcome = if let Some(ref backup) = cfg.previous_protocol_backup {
             let allow_partial = pending == PendingProtocolOperation::Registering;
@@ -903,6 +950,16 @@ impl Engine {
             Some(ref raw) => Some(normalize_channel(raw)?),
             None => None,
         };
+        #[cfg(windows)]
+        let _protocol_operation = req
+            .protocol_registration_enabled
+            .map(|_| {
+                self.0
+                    .bootstrapper_op_lock
+                    .try_lock()
+                    .map_err(|_| "Wait for Roblox installation preparation to finish.")
+            })
+            .transpose()?;
 
         if self
             .0
@@ -948,6 +1005,8 @@ impl Engine {
             return Ok(self.bootstrapper_view());
         };
 
+        #[cfg(windows)]
+        self.ensure_official_update_idle()?;
         let store = self.protocol_registry_store()?;
         if enable_proto {
             let exe = std::env::current_exe().map_err(|_| {
@@ -1545,6 +1604,13 @@ impl Engine {
                 .active_version_guid
                 .ok_or_else(|| "Managed Roblox installation has no active version.".to_string())?;
             let ver_dir = layout.version_dir(&active_guid);
+            #[cfg(windows)]
+            if cfg.required_update_versions.contains(&active_guid) {
+                return Err(BootstrapperError::new(
+                    ErrorKind::Compatibility,
+                    "Roblox requires an update for the installed Managed version.",
+                ));
+            }
             let report = verify_installation_files(&ver_dir, auth_policy);
             if !report.healthy {
                 return Err(BootstrapperError::new(
@@ -1632,6 +1698,15 @@ impl Engine {
         if self.current_launch_target_generation() != prepared.target_generation {
             return Err("launch_target_updated");
         }
+        #[cfg(windows)]
+        if prepared
+            .installation
+            .active_version
+            .as_ref()
+            .is_some_and(|guid| cfg.required_update_versions.contains(guid))
+        {
+            return Err("roblox_update_required");
+        }
         if prepared.install_mode == InstallMode::Managed {
             let layout = ManagedLayout::from_data_dir(&self.0.store.directory);
             let Ok(st) = layout.load_state() else {
@@ -1646,6 +1721,13 @@ impl Engine {
             {
                 return Err("launch_target_updated");
             }
+        }
+        #[cfg(windows)]
+        if prepared.install_mode == InstallMode::ExistingOfficial
+            && prepared.verified_product_version.is_some()
+        {
+            self.ensure_official_update_idle()
+                .map_err(|_| "official_update_in_progress")?;
         }
         if prepared.dispatch_direct_executable {
             let Some(ref exe) = prepared.executable_path else {
@@ -1894,22 +1976,79 @@ pub(super) mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn official_update_reservation_blocks_launch_and_invalidates_continuation() {
+        let (mut engine, path) = super::super::tests::fixture(0);
+        let root = path.join("official");
+        let guid = "version-old";
+        populate_complete_player_dir(&root.join(guid), b"fixture");
+        engine.set_fastflag_test_override(root, Some(guid.into()));
+        engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            test_auth_ok,
+        )));
+        Arc::get_mut(&mut engine.0).unwrap().product_version_hook =
+            Some(Arc::new(|_| Some("0.749.0.7491426".into())));
+        let approved = engine.verified_continuation_candidate().await.unwrap();
+        let job = official_updater::reserve_job(&engine.test_official_update_job_name()).unwrap();
+
+        let error = engine.prepare_launch_target(true).await.err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Contention);
+        assert!(engine.verified_continuation_candidate().await.is_none());
+        assert_eq!(
+            engine.revalidate_prepared_launch_target(&approved.target),
+            Err("official_update_in_progress")
+        );
+        drop(job);
+        assert!(
+            engine
+                .revalidate_prepared_launch_target(&approved.target)
+                .is_ok()
+        );
+        drop(approved);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn official_browser_version_and_update_decisions_control_dispatch() {
         use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
         use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-        for (choice, remote_newer, corrupt, dispatch, requested) in [
-            (UpdateFailureDecision::Cancel, false, false, 0, 2),
-            (UpdateFailureDecision::Continue, false, false, 1, 2),
-            (UpdateFailureDecision::Retry, false, false, 1, 3),
-            (UpdateFailureDecision::Continue, true, false, 0, 1),
-            (UpdateFailureDecision::Continue, false, true, 0, 2),
+        let browser_uri = concat!(
+            "roblox-player:1+launchmode:play+gameinfo:TEST",
+            "+placelauncherurl:https%3A%2F%2Fwww.roblox.com%2FGame%2FPlaceLauncher.ashx%3FplaceId%3D321",
+        );
+        for (choice, remote_newer, corrupt, required, dispatch, requested, prompted) in [
+            (UpdateFailureDecision::Cancel, false, false, false, 0, 2, 1),
+            (
+                UpdateFailureDecision::Continue,
+                false,
+                false,
+                false,
+                1,
+                2,
+                1,
+            ),
+            (UpdateFailureDecision::Retry, false, false, false, 1, 3, 1),
+            (UpdateFailureDecision::Continue, true, false, false, 1, 1, 1),
+            (UpdateFailureDecision::Cancel, true, false, false, 0, 1, 1),
+            (UpdateFailureDecision::Continue, true, false, true, 0, 1, 1),
+            (UpdateFailureDecision::Continue, false, true, false, 0, 2, 1),
+            (UpdateFailureDecision::Continue, false, false, true, 0, 2, 1),
         ] {
             let (mut engine, path) = super::super::tests::fixture(0);
             let root = path.join("official");
             let guid = "version-old";
             populate_complete_player_dir(&root.join(guid), b"fixture");
             engine.set_fastflag_test_override(root, Some(guid.into()));
+            {
+                let mut state = engine.0.state.lock().unwrap();
+                let cfg = &mut state.database.bootstrapper;
+                cfg.protocol_registration_enabled = remote_newer;
+                if required {
+                    cfg.required_update_versions.insert(guid.into());
+                }
+            }
             engine.set_bootstrapper_auth_policy_override_for_test(Some(
                 AuthenticodePolicy::MockFn(test_auth_ok),
             ));
@@ -1932,8 +2071,14 @@ pub(super) mod tests {
                 let dialogs = dialogs.clone();
                 move |message, eligible| {
                     dialogs.fetch_add(1, Ordering::SeqCst);
-                    assert!(message.contains("0.749.0.7491426"));
-                    assert!(eligible);
+                    if eligible {
+                        assert!(message.contains("0.749.0.7491426"));
+                    }
+                    if remote_newer {
+                        assert!(message.contains("may replace RoLauncher's browser registration"));
+                        assert!(message.contains("0.750.0.7500000"));
+                    }
+                    assert_eq!(eligible, !required);
                     if corrupt {
                         intact.store(false, Ordering::SeqCst);
                     }
@@ -1942,7 +2087,8 @@ pub(super) mod tests {
                 }
             }));
             let dispatch_count = dispatches.clone();
-            engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |_, _| {
+            engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |_, uri| {
+                assert_eq!(uri, browser_uri);
                 dispatch_count.fetch_add(1, Ordering::SeqCst);
                 Ok(42)
             })));
@@ -1979,15 +2125,12 @@ pub(super) mod tests {
                 allow_insecure_test_http: true,
             }));
             let result = engine
-                .prepare_and_launch_protocol_uri_inner(
-                    "roblox-player:1+launchmode:play+gameinfo:TEST",
-                    false,
-                )
+                .prepare_and_launch_protocol_uri_inner(browser_uri, false)
                 .await;
             assert_eq!(result.is_ok(), dispatch == 1, "{result:?}");
             assert_eq!(dispatches.load(Ordering::SeqCst), dispatch);
             assert_eq!(requests.load(Ordering::SeqCst), requested);
-            assert_eq!(dialogs.load(Ordering::SeqCst), usize::from(!remote_newer));
+            assert_eq!(dialogs.load(Ordering::SeqCst), prompted);
             server.abort();
             drop(engine);
             std::fs::remove_dir_all(path).unwrap();

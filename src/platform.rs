@@ -801,6 +801,16 @@ mod imp {
         let parent = path.parent()?.file_name()?.to_str()?;
         crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
     }
+
+    pub(crate) fn owned_player_version_dir(identity: &ProcessIdentity) -> Option<String> {
+        let handle = process_handle(identity.pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        if process_time(handle.0).ok()? != identity.creation_time || !valid_player_image(handle.0) {
+            return None;
+        }
+        let path = image_path(handle.0)?;
+        let parent = path.parent()?.file_name()?.to_str()?;
+        crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
+    }
     #[cfg(test)]
     pub fn is_valid_player_pid(pid: u32) -> bool {
         let Ok(handle) = process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {

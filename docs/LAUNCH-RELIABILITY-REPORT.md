@@ -102,3 +102,27 @@ Reference FastFlags may be researched and retained by import quarantine. Roblox 
 - **Development merge** — NO-GO pending reliable native Managed `--app` startup after repair and reset. Authenticated account launch and recovery passed.
 - **Managed default** — NO-GO. ExistingOfficial remains the default. Simultaneous accounts and session-conflict recovery need evidence from a supported environment.
 - **Premium synchronization** — NO-GO pending the native gate and independent review.
+
+## Final focused stabilization
+
+- With RoLauncher browser registration active, an ExistingOfficial configuration offers Retry Update, Continue with Installed Version, and Cancel Launch for an ordinary version mismatch. The signed stock installer can replace browser registration, so RoLauncher leaves that update to the official installer. ExistingOfficial stays selected.
+- Before dispatch, RoLauncher rechecks the selected executable, product version, installation integrity, and updater state. A confirmed Roblox update-required signal (280) blocks that owned Player's deployment when RoLauncher can verify its GUID.
+- A separate worker retains the session-local Windows update job while the signed installer and its child processes run. Timeout, cancellation, and Supervisor exit release the caller without stopping the installer. Launch, retry, and protocol changes remain blocked while the updater is active.
+
+| Acceptance case | Evidence |
+| --- | --- |
+| Fresh Managed startup | Native. Player `0.749.0.7491426` reproduced `Can't initialize the TaskScheduler before flags have been loaded` before D3D11. The same-version Official control initialized D3D11. |
+| Managed startup after repair and reset | Native customization and repair launches initialized D3D11. Reset restored the original cursor and removed generated FastFlags. The isolation guard reported an overlapping Roblox process during reset startup, so the startup result is unverified. |
+| Browser Play with RoLauncher open and closed | Fixtures cover the authenticated Supervisor API and shared cold-launch entry point. Live Browser Play remains unverified. |
+| Browser account and destination | Synthetic ticket and place arguments reached the launch hook unchanged. Live Roblox account and destination resolution remain unverified. |
+| Two authorized account launches | The simulated multi-instance fixture covers concurrent account isolation. The isolated native fixture had no authorized test accounts. |
+| Initial launch and Auto Rejoin | Fixtures verify startup readiness, expired handoffs, duplicate suppression, and one dispatch per recovery. Prior authorized native Auto Rejoin evidence remains in this report. |
+| Temporary update-network failure | Loopback HTTP failure fixtures cover Retry, Continue, and Cancel, including recovery after Retry and refusal of a changed or mandatory-update target. |
+| Default protocol restoration | Registry fixtures cover exact value and type restoration, interrupted transactions, and preservation of external changes. Live Windows default-handler restoration remains unverified. |
+| Official updater lifecycle | Windows process fixtures cover timeout, an abandoned wait, Supervisor handle loss, retry, overlapping launch, and continuation revalidation. A live update from an older stock-handler installation remains unverified. |
+
+Formatting, strict workspace Clippy on Rust 1.99.0, and isolated installer verification passed. Secret, license, and dependency source scans were clean. RustSec reported advisories in the unchanged lockfile.
+
+The final updater and browser regressions passed in the parallel Windows run. Two existing FastFlags tests collided on a shared failure-injection flag during that run.
+
+**Final assessment.** Development merge is **NO-GO** because fresh Managed startup reproduced the crash. Managed as default and Premium synchronization are also **NO-GO**. ExistingOfficial remains the default.

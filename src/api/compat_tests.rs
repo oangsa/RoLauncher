@@ -1287,14 +1287,19 @@ async fn protocol_launch_api_requires_auth_rejects_origins_and_redacts_uri() {
         .unwrap();
     let seen_exe = Arc::new(Mutex::new(None::<std::path::PathBuf>));
     let seen_clone = seen_exe.clone();
-    engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |exe, _uri| {
+    let browser_uri = concat!(
+        "roblox-player:1+launchmode:play+gameinfo:SECRET_API_TICKET",
+        "+placelauncherurl:https%3A%2F%2Fwww.roblox.com%2FGame%2FPlaceLauncher.ashx%3FplaceId%3D123",
+    );
+    engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |exe, uri| {
+        assert_eq!(uri, browser_uri);
         *seen_clone.lock().unwrap() = Some(exe.to_path_buf());
         Ok(42)
     })));
 
     let app = api::router(engine.clone());
     let payload = serde_json::json!({
-        "uri": "roblox-player:1+launchmode:play+gameinfo:SECRET_API_TICKET"
+        "uri": browser_uri
     })
     .to_string();
 

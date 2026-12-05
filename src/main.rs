@@ -2,6 +2,19 @@
 
 #[cfg(any(windows, target_os = "linux"))]
 fn main() {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--official-updater-worker")) {
+            let code = match (args.next(), args.next()) {
+                (Some(installer), None) => rolauncher::bootstrapper::run_official_updater_worker(
+                    std::path::Path::new(&installer),
+                ),
+                _ => 1,
+            };
+            std::process::exit(code);
+        }
+    }
     if let Err(error) = run() {
         rolauncher::ui::message(&error);
         std::process::exit(1);

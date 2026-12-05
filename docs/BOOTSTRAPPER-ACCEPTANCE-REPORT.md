@@ -71,3 +71,12 @@ The follow-up Windows workspace suite passed 415 Supervisor, 49 device identity,
 ## Focused re-review acceptance
 
 Both stock Managed argument variants initialized D3D11. A separate stock Windows run passed fresh, repaired, and reset Managed startup, including exact cursor restoration. The earlier fresh and repaired startup failures remain unexplained, so the Managed default and merge gates remain closed. [Inventory, fixture results, and open native checks](LAUNCH-RELIABILITY-REPORT.md#focused-re-review)
+
+## Final focused acceptance
+
+- Fresh Managed failed before D3D11 with the previously observed TaskScheduler crash on Roblox Player `0.749.0.7491426`. The same-version Official control initialized D3D11.
+- Cursor-customized and repaired Managed started with D3D11. Reset restored the original cursor and removed generated FastFlags. The isolation guard ended the reset startup check after reporting an overlapping Roblox process.
+- Windows fixtures verified update decisions with RoLauncher browser registration enabled, mandatory updates blocking continuation, and timeout, cancellation, retry, and launch contention while a stock updater remains active.
+- Browser handoff, account and destination argument preservation, concurrent accounts, Auto Rejoin, and protocol restoration have fixture coverage. The isolated native environment had no authorized Roblox test accounts or older supported Official installation for a live stock update.
+
+Development merge, Managed as default, and Premium synchronization are each **NO-GO**. ExistingOfficial remains the default. [Final launch acceptance matrix](LAUNCH-RELIABILITY-REPORT.md#final-focused-stabilization)

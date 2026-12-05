@@ -8,6 +8,11 @@ pub mod installation;
 pub mod integrity;
 pub mod lifecycle;
 pub mod manifest;
+#[cfg(windows)]
+pub(crate) mod official_updater;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use official_updater::run_official_updater_worker;
 pub mod packages;
 pub mod protocol;
 pub mod recovery;
@@ -62,6 +67,8 @@ pub struct SavedBootstrapperConfig {
     pub previous_protocol_backup: Option<ProtocolBackup>,
     #[serde(default)]
     pub pending_protocol_operation: Option<PendingProtocolOperation>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub(crate) required_update_versions: std::collections::BTreeSet<String>,
 }
 
 fn default_channel() -> String {
@@ -86,6 +93,7 @@ impl Default for SavedBootstrapperConfig {
             protocol_registration_enabled: false,
             previous_protocol_backup: None,
             pending_protocol_operation: None,
+            required_update_versions: Default::default(),
         }
     }
 }
