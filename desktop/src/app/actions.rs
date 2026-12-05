@@ -2852,6 +2852,39 @@ impl RoLauncherApp {
         .detach();
     }
 
+    pub fn choose_external_roblox_player(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select an installed RobloxPlayerBeta.exe".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                let Some(path) = path.to_str() else {
+                    app.show_error("The selected path cannot be read.", cx);
+                    return;
+                };
+                app.update_bootstrapper(
+                    crate::domain::bootstrapper::UpdateBootstrapperRequest {
+                        install_mode: Some("external".into()),
+                        external_player_path: Some(path.into()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
     pub fn update_bootstrapper(
         &mut self,
         req: crate::domain::bootstrapper::UpdateBootstrapperRequest,

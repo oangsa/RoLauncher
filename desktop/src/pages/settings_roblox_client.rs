@@ -35,6 +35,7 @@ pub fn render(
     let progress = &view.progress;
     let in_progress = progress.is_active();
     let is_managed = view.install_mode == "managed";
+    let is_external = view.install_mode == "external";
 
     let (health_label, h_fg, h_bg, h_border) = match view.health.as_str() {
         "healthy" => (
@@ -95,6 +96,7 @@ pub fn render(
         &[
             ("existing_official", "Existing official Roblox"),
             ("managed", "Managed by RoLauncher"),
+            ("external", "External installation"),
         ],
         &view.install_mode,
         !loaded || busy || in_progress,
@@ -103,6 +105,17 @@ pub fn render(
         cx,
         |this, key, _w, cx| {
             this.open_menu = None;
+            if key == "external"
+                && this
+                    .bootstrapper
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.external_player_path.as_ref())
+                    .is_none()
+            {
+                this.choose_external_roblox_player(cx);
+                return;
+            }
             this.update_bootstrapper(
                 UpdateBootstrapperRequest {
                     install_mode: Some(key),
@@ -143,13 +156,13 @@ pub fn render(
                         .items_center()
                         .gap(px(6.0))
                         .child(badge(
-                            if is_managed { "Managed" } else { "Official" },
+                            if is_external { "External" } else if is_managed { "Managed" } else { "Official" },
                             theme.text_secondary,
                             theme.bg_surface_elevated,
                             theme.border_strong,
                             &density,
                         ))
-                        .child(badge(health_label, h_fg, h_bg, h_border, &density)),
+                        .when(!is_external, |row| row.child(badge(health_label, h_fg, h_bg, h_border, &density))),
                 ),
         )
         .child(
@@ -171,11 +184,11 @@ pub fn render(
                                 .text_size(px(density.font_body))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_primary)
-                                .child("Installation mode"),
+                            .child("Launch client"),
                         )
                         .child(info_tip(
                             ("client-mode-tip", 0),
-                            "Managed installs Roblox inside RoLauncher's folder using official packages, allowing automatic updates, repair, and direct launch without modifying stock Roblox. Existing official uses your standard Roblox installation.",
+                            "Choose stock Roblox, the copy managed by RoLauncher, or an installed Player from another launcher. Browser defaults stay separate.",
                             app.open_menu,
                             &theme,
                             &density,
@@ -184,6 +197,34 @@ pub fn render(
                 )
                 .child(mode_dropdown),
         )
+        .when(is_external, |card| {
+            card.child(info_row(
+                "Player executable",
+                view.external_player_path.as_deref().unwrap_or("Select an installed Roblox Player"),
+                &theme, &density,
+            ))
+            .child(button(
+                "client-choose-external", "Choose executable", ButtonVariant::Secondary,
+                !loaded || busy || in_progress, false, &theme, &density,
+                on_action(cx, |this, _w, cx| this.choose_external_roblox_player(cx)),
+            ))
+            .child(checkbox(
+                "client-external-configuration", view.apply_external_configuration,
+                Some("Apply RoLauncher configuration".into()),
+                !loaded || busy || in_progress || view.active_installation.active_version.is_none(),
+                &theme, &density,
+                on_action(cx, |this, _w, cx| {
+                    let enabled = this.bootstrapper.view.as_ref().is_some_and(|view| view.apply_external_configuration);
+                    this.update_bootstrapper(UpdateBootstrapperRequest {
+                        apply_external_configuration: Some(!enabled),
+                        ..Default::default()
+                    }, cx);
+                }),
+            ))
+            .child(div().text_size(px(density.font_caption)).text_color(theme.text_secondary)
+                .child("Update this client through its launcher. Restore earlier overrides from backups before turning off configuration changes."))
+        })
+        .when(!is_external, |card| card
         .child(info_row("Managed version", &installed_ver_text, &theme, &density))
         .child(info_row("Latest official", &latest_ver_text, &theme, &density))
         .child(info_row(
@@ -303,7 +344,7 @@ pub fn render(
                         }),
                     ))
                 }),
-        );
+        ));
 
     let mut root = div()
         .flex()
@@ -311,7 +352,7 @@ pub fn render(
         .gap(px(density.section_gap))
         .child(install_card);
 
-    if progress.phase != "idle" {
+    if !is_external && progress.phase != "idle" {
         let pct = (progress.fraction() * 100.0).round() as u32;
         let detail = if progress.total_bytes > 0 {
             format!(
@@ -416,7 +457,7 @@ pub fn render(
 
     let options_card = card(&theme, &density)
         .child(section_title("Updates, Cache & Protocol", None, &theme, &density))
-        .child(
+        .when(!is_external, |card| card.child(
             div()
                 .flex()
                 .flex_row()
@@ -452,7 +493,7 @@ pub fn render(
                     &density,
                     cx,
                 )),
-        )
+        ))
         .child(
             div()
                 .flex()

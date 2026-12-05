@@ -82,6 +82,10 @@ pub struct BootstrapperView {
     #[serde(default)]
     pub install_mode: String,
     #[serde(default)]
+    pub external_player_path: Option<String>,
+    #[serde(default)]
+    pub apply_external_configuration: bool,
+    #[serde(default)]
     pub channel: String,
     #[serde(default)]
     pub auto_update: bool,
@@ -124,6 +128,10 @@ pub struct BootstrapperView {
 pub struct UpdateBootstrapperRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub install_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_player_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apply_external_configuration: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

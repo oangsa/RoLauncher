@@ -33,13 +33,14 @@ pub use installation::{BootstrapperInstallState, ManagedLayout};
 pub use integrity::{AuthenticodePolicy, IntegrityReport};
 pub use protocol::ProtocolBackup;
 
-/// Controls whether RoLauncher launches its own managed Roblox installation or the existing official one.
+/// Selects the Roblox Player installation used for launches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallMode {
     #[default]
     ExistingOfficial,
     Managed,
+    External,
 }
 
 /// Tracks an in-flight HKCU protocol registration or restoration across crashes.
@@ -56,6 +57,10 @@ pub enum PendingProtocolOperation {
 pub struct SavedBootstrapperConfig {
     #[serde(default)]
     pub install_mode: InstallMode,
+    #[serde(default)]
+    pub external_player_path: Option<String>,
+    #[serde(default)]
+    pub apply_external_configuration: bool,
     #[serde(default = "default_channel")]
     pub channel: String,
     #[serde(default = "default_true")]
@@ -92,6 +97,8 @@ impl Default for SavedBootstrapperConfig {
     fn default() -> Self {
         Self {
             install_mode: InstallMode::ExistingOfficial,
+            external_player_path: None,
+            apply_external_configuration: false,
             channel: default_channel(),
             auto_update: true,
             max_download_concurrency: default_concurrency(),
@@ -190,6 +197,8 @@ pub enum InstallHealth {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BootstrapperView {
     pub install_mode: InstallMode,
+    pub external_player_path: Option<String>,
+    pub apply_external_configuration: bool,
     pub channel: String,
     pub auto_update: bool,
     pub max_download_concurrency: usize,

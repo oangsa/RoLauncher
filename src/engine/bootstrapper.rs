@@ -31,7 +31,7 @@ use crate::bootstrapper::{
 };
 use crate::roblox_install::{
     InstallRootKind, ProtocolHandlerKind, RobloxInstallationReport, discover_default_installations,
-    discover_managed_installation_with_instance, is_reparse_or_symlink,
+    discover_external_player, discover_managed_installation_with_instance, is_reparse_or_symlink,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -80,6 +80,8 @@ pub(super) type UpdateFailureDecisionHook =
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct UpdateBootstrapperRequest {
     pub install_mode: Option<InstallMode>,
+    pub external_player_path: Option<String>,
+    pub apply_external_configuration: Option<bool>,
     pub channel: Option<String>,
     pub auto_update: Option<bool>,
     pub max_download_concurrency: Option<usize>,
@@ -341,6 +343,7 @@ impl Engine {
                     Some(state.active_client_version?),
                 )
             }
+            InstallMode::External => return None,
         };
         if install.target_mismatch || install.active_installation_id.is_none() {
             return None;
@@ -469,7 +472,10 @@ impl Engine {
                 "No selected Official Roblox installation is available.",
             ));
         };
-        if install.install_root_kind != InstallRootKind::Official || install.blocks_direct_launch()
+        if !matches!(
+            install.install_root_kind,
+            InstallRootKind::Official | InstallRootKind::External
+        ) || install.blocks_direct_launch()
         {
             return Err(BootstrapperError::new(
                 ErrorKind::Integrity,
@@ -508,6 +514,15 @@ impl Engine {
             return Err(BootstrapperError::new(
                 ErrorKind::Integrity,
                 "Official executable product version disagrees with its deployment identifier.",
+            ));
+        }
+        if install.install_root_kind == InstallRootKind::External {
+            return Err(BootstrapperError::new(
+                ErrorKind::ManualUpdate,
+                format!(
+                    "Update the selected Roblox Player through its own launcher, then choose the updated executable. Installed: {installed}. Current: {}.",
+                    latest.version
+                ),
             ));
         }
         let installer = directory.join("RobloxPlayerInstaller.exe");
@@ -943,6 +958,8 @@ impl Engine {
 
         BootstrapperView {
             install_mode: cfg.install_mode,
+            external_player_path: cfg.external_player_path,
+            apply_external_configuration: cfg.apply_external_configuration,
             channel: cfg.channel,
             auto_update: cfg.auto_update,
             max_download_concurrency: cfg.max_download_concurrency,
@@ -1165,6 +1182,12 @@ impl Engine {
         &self,
         req: UpdateBootstrapperRequest,
     ) -> Result<BootstrapperView, String> {
+        if req.external_player_path.is_some()
+            || req.apply_external_configuration.is_some()
+            || req.install_mode == Some(InstallMode::External)
+        {
+            return self.update_external_client_selection(req);
+        }
         let next_channel = match req.channel {
             Some(ref raw) => Some(normalize_channel(raw)?),
             None => None,
@@ -1371,6 +1394,81 @@ impl Engine {
             self.bump_launch_target_generation();
         }
 
+        Ok(self.bootstrapper_view())
+    }
+
+    fn update_external_client_selection(
+        &self,
+        req: UpdateBootstrapperRequest,
+    ) -> Result<BootstrapperView, String> {
+        if req
+            .install_mode
+            .is_some_and(|mode| mode != InstallMode::External)
+            || req.protocol_registration_enabled.is_some()
+            || req.restore_protocol_registration
+            || req.channel.is_some()
+            || req.auto_update.is_some()
+            || req.max_download_concurrency.is_some()
+        {
+            return Err("Change the external client separately from other Roblox settings.".into());
+        }
+        let _operation = self
+            .0
+            .bootstrapper_op_lock
+            .try_lock()
+            .map_err(|_| "Wait for Roblox launch preparation to finish.")?;
+        let _customization = self.0.customization_sync_lock.lock().unwrap();
+        let _fastflags = self.0.fastflag_sync_lock.lock().unwrap();
+        let _dispatch = self.0.dispatch_lock.lock().unwrap();
+        let prior = self.0.state.lock().unwrap().database.bootstrapper.clone();
+        if req.install_mode.is_none()
+            && prior.install_mode != InstallMode::External
+            && req.external_player_path.is_none()
+        {
+            return Err("Select an external Roblox client first.".into());
+        }
+        let selected = req
+            .external_player_path
+            .as_ref()
+            .or(prior.external_player_path.as_ref());
+        let (root, install) = discover_external_player(selected.map(std::path::Path::new));
+        let root = root.ok_or("Choose an installed RobloxPlayerBeta.exe.")?;
+        let normal = crate::roblox_install::canonical_root_path_string(&root);
+        let managed = ManagedLayout::from_data_dir(&self.0.store.directory).versions_dir;
+        if normal == crate::roblox_install::canonical_root_path_string(&managed)
+            || official_install_paths()
+                .0
+                .as_deref()
+                .is_some_and(|official| {
+                    normal == crate::roblox_install::canonical_root_path_string(official)
+                })
+        {
+            return Err(
+                "Select Official Roblox or Managed by RoLauncher for that installation.".into(),
+            );
+        }
+        let directory = install
+            .active_version_dir
+            .as_deref()
+            .ok_or("Choose an installed RobloxPlayerBeta.exe.")?;
+        if !verify_installation_files(directory, self.bootstrapper_auth_policy()).healthy {
+            return Err("The selected installation is incomplete or its Roblox publisher signature could not be verified.".into());
+        }
+        let path = install.active_executable_path;
+        let same_client = path == prior.external_player_path;
+        self.transaction(|state| {
+            let cfg = &mut state.database.bootstrapper;
+            cfg.install_mode = InstallMode::External;
+            cfg.external_player_path = path;
+            cfg.apply_external_configuration = req
+                .apply_external_configuration
+                .unwrap_or(same_client && prior.apply_external_configuration);
+            Ok(())
+        })?;
+        self.bump_launch_target_generation();
+        drop(_dispatch);
+        drop(_fastflags);
+        drop(_customization);
         Ok(self.bootstrapper_view())
     }
 
@@ -1608,6 +1706,39 @@ impl Engine {
         {
             let _op_guard = self.0.bootstrapper_op_lock.lock().await;
             let cfg = self.0.state.lock().unwrap().database.bootstrapper.clone();
+            if cfg.install_mode == InstallMode::External {
+                let (root, install) = discover_external_player(
+                    cfg.external_player_path
+                        .as_deref()
+                        .map(std::path::Path::new),
+                );
+                let root = root.ok_or_else(|| BootstrapperError::new(
+                    ErrorKind::Compatibility,
+                    "The selected external Player is unavailable. Choose the installed RobloxPlayerBeta.exe again.",
+                ))?;
+                #[cfg(windows)]
+                let verified_product_version = Some(
+                    self.prepare_official_launch_version(Some(&root), &install, &cfg)
+                        .await?
+                        .2,
+                );
+                let executable_path = install.active_executable_path.as_ref().map(PathBuf::from);
+                return Ok(PreparedLaunchLease {
+                    target: PreparedLaunchTarget {
+                        install_mode: InstallMode::External,
+                        target_generation: self.current_launch_target_generation(),
+                        versions_root: cfg.apply_external_configuration.then_some(root),
+                        installation: install,
+                        executable_path,
+                        dispatch_direct_executable: true,
+                        pinned_managed_version: None,
+                        #[cfg(windows)]
+                        verified_product_version,
+                    },
+                    engine: self.clone(),
+                    pin_id: None,
+                });
+            }
             if cfg.install_mode == InstallMode::ExistingOfficial {
                 #[allow(unused_mut)]
                 let (mut root_opt, mut install) = self.discover_official_installations();
@@ -1981,9 +2112,23 @@ impl Engine {
                 return Err("launch_target_updated");
             }
         }
+        if prepared.install_mode == InstallMode::External {
+            let (root, current) = discover_external_player(
+                cfg.external_player_path
+                    .as_deref()
+                    .map(std::path::Path::new),
+            );
+            if current.active_installation_id.is_none()
+                || current.active_installation_id != prepared.installation.active_installation_id
+                || current.active_executable_path != prepared.installation.active_executable_path
+                || root.filter(|_| cfg.apply_external_configuration) != prepared.versions_root
+            {
+                return Err("launch_target_updated");
+            }
+        }
         #[cfg(windows)]
         if prepared.verified_product_version.is_some() {
-            let idle = if prepared.install_mode == InstallMode::ExistingOfficial {
+            let idle = if prepared.install_mode != InstallMode::Managed {
                 self.ensure_official_update_idle()
             } else {
                 self.ensure_official_update_job_idle()
@@ -2234,6 +2379,102 @@ pub(super) mod tests {
     use crate::fastflags::{ConflictPolicy, SelectionReason};
     use crate::store::Store;
     use std::collections::BTreeMap;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn selected_external_player_uses_configuration_only_after_opt_in() {
+        let (mut engine, path) = super::super::tests::fixture(0);
+        let root = path.join("external-versions");
+        let guid = "version-external";
+        let directory = root.join(guid);
+        populate_complete_player_dir(&directory, b"fixture");
+        populate_complete_player_dir(&root.join("version-other"), b"sibling");
+        let exe = directory.join("RobloxPlayerBeta.exe");
+        let settings = directory.join("ClientSettings/ClientAppSettings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let original = br#"{"ExternalFlag":true}"#;
+        std::fs::write(&settings, original).unwrap();
+        engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            test_auth_ok,
+        )));
+        let version = "0.749.0.7491426";
+        Arc::get_mut(&mut engine.0).unwrap().product_version_hook =
+            Some(Arc::new(move |_| Some(version.into())));
+        *engine.0.launch_version_metadata.lock().unwrap() = Some(LaunchVersionMetadata {
+            channel: normalize_channel(
+                &crate::roblox_install::read_registry_player_channel()
+                    .unwrap_or_else(|| "production".into()),
+            )
+            .unwrap(),
+            fetched_at: engine.now(),
+            version: ClientVersionInfo {
+                version: version.into(),
+                client_version_upload: guid.into(),
+                bootstrapper_version: String::new(),
+            },
+        });
+        engine
+            .transaction(|state| {
+                let flags = &mut state.database.fastflags;
+                flags.sync_enabled = true;
+                flags.flags =
+                    BTreeMap::from([("DFIntTaskSchedulerTargetFps".into(), "120".into())]);
+                Ok(())
+            })
+            .unwrap();
+
+        let selected = engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                external_player_path: Some(exe.to_string_lossy().into_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(selected.install_mode, InstallMode::External);
+        assert!(!selected.apply_external_configuration);
+        let lease = engine.prepare_launch_target(false).await.unwrap();
+        assert_eq!(lease.target.executable_path.as_deref(), Some(exe.as_path()));
+        assert!(lease.target.versions_root.is_none());
+        engine
+            .sync_fastflags_for_target_locked(None, &lease.target.installation)
+            .unwrap();
+        assert_eq!(std::fs::read(&settings).unwrap(), original);
+
+        let opted_in = engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                apply_external_configuration: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(opted_in.apply_external_configuration);
+        assert!(
+            engine
+                .revalidate_prepared_launch_target(&lease.target)
+                .is_err()
+        );
+        let lease = engine.prepare_launch_target(false).await.unwrap();
+        assert!(
+            engine
+                .revalidate_prepared_launch_target(&lease.target)
+                .is_ok()
+        );
+        engine
+            .sync_fastflags_for_target_locked(
+                lease.target.versions_root.as_deref(),
+                &lease.target.installation,
+            )
+            .unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(settings["ExternalFlag"], true);
+        assert_eq!(settings["DFIntTaskSchedulerTargetFps"], "120");
+        assert!(!root.join("version-other/ClientSettings").exists());
+
+        std::fs::remove_file(exe).unwrap();
+        assert!(engine.prepare_launch_target(false).await.is_err());
+        drop(lease);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[cfg(windows)]
     #[tokio::test]

@@ -429,3 +429,44 @@ Native confirmation used developer build `2.1.0-dev.4c782cec8030` from `e28d8284
 |---|---|
 | `RoLauncher.exe` | `63759215dc84171d397346523a7887e6f84335024c1d7a1373b56fcc159d688f` |
 | `RoLauncher.Desktop.exe` | `62f25efcd4d44989ed3d4e9cc08a13d142ac71cb1f451172d38c5a651b3fab54` |
+
+### ExistingOfficial with Froststrap selected
+
+The Supervisor directly parented the signed Player at `%LOCALAPPDATA%\Roblox\Versions\version-a6be0dc9d0dd480e\RobloxPlayerBeta.exe`. Its SHA256 matched the independently installed Froststrap Player above. Each trial recorded one dispatch, verified ownership, the expected account and place, flag fetch, successful flag loading, and D3D11 initialization.
+
+| Account | Cycle | Stock Player PID | Verified child PID | Stop |
+|---|---:|---:|---:|---|
+| A | 1 | 13428 | 14444 | Escalated |
+| A | 2 | 5776 | 14636 | Escalated |
+| A | 3 | 3752 | 7680 | Escalated |
+| A | 4 | 14048 | 17964 | Graceful |
+| A | 5 | 29104 | 24228 | Escalated |
+| B | 1 | 7384 | 28868 | Escalated |
+| B | 2 | 6120 | 30620 | Escalated |
+| B | 3 | 30760 | 22680 | Escalated |
+| B | 4 | 27520 | 29628 | Escalated |
+| B | 5 | 29820 | 23708 | Escalated |
+
+All ten connected and stopped with zero owned Players remaining. There were no duplicate dispatches or exact TaskScheduler marker matches. Nine Stops required bounded escalation and one completed gracefully.
+
+Official Auto Rejoin scheduled one recovery after confirmed exit and connected one replacement 12.11 seconds after scheduling. Stop during backoff cancelled that generation with zero replacement dispatches. Manual Restart during backoff connected one replacement after 2.77 seconds. All three scenarios stopped with zero remaining Players, and none logged the historical fatal.
+
+### Compatibility matrix
+
+| Case | Evidence |
+|---|---|
+| C01 Stable with Froststrap | Delegated to the Froststrap Player and authenticated. Stable ownership timed out, and the test Player needed separate cleanup after Stop. |
+| C02–C03 Managed with Froststrap installed and selected | Managed dispatch and ownership confirmed independently. The corrected port-build matrix retained the TaskScheduler failure and its reconciled Stop. |
+| C04–C05 ExistingOfficial with Froststrap installed and selected | Ten authenticated direct launches passed after correction. The pre-fix build rejected the same verified stock deployment before dispatch. |
+| C06 Browser Play with Froststrap selected | The effective registration fingerprint stayed unchanged. Stable URI dispatch entered Froststrap. A browser-originated authenticated Play was unverified. |
+| C07–C08 Choose and restore RoLauncher browser integration | Transactional registration and restoration have fixture coverage. Native switching and restoration were unverified in the owner's profile. |
+| C09 Missing installation | The selected-mode preparation requires a physical installation and returns an actionable error. Verified Official fallback after a Managed error requires an explicit mode change in the fixture. |
+| C10 Corrupt installation | Windows regression removed a required DLL and observed an integrity error before dispatch. |
+| C11 Outdated Official | The external-handler fixture required manual update. A native outdated stock installation was unavailable. |
+| C12 Handler changes during preparation | The direct lease rechecks the physical target and generation. Existing fixtures cover changed deployments. A live handler change during preparation was unverified. |
+| C13 Manual Restart | One Official replacement connected under verified ownership when Restart superseded recovery. |
+| C14 Auto Rejoin | Official and Managed passed controlled owned-exit recovery. A real TaskScheduler recovery remains unverified. |
+| C15 Stop | All ten Official Stops reconciled, as did the tested Managed Stops including the historical fatal. |
+| C16 Resident external process | The pre-existing Froststrap PID and creation time remained the same across the Official matrix and recovery. The registration fingerprint also matched. |
+
+The configuration regression fixtures cover scoped deployment and restoration, external changes, and same-GUID mode switches. Native compatibility trials left the owner's external configuration untouched. The Managed TaskScheduler recurrence keeps the development merge and production release gates closed.

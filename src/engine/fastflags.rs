@@ -250,15 +250,20 @@ impl Engine {
     pub(super) fn discover_fastflag_installations(
         &self,
     ) -> (Option<PathBuf>, RobloxInstallationReport) {
-        let install_mode = self
-            .0
-            .state
-            .lock()
-            .unwrap()
-            .database
-            .bootstrapper
-            .install_mode;
-        if install_mode == crate::bootstrapper::InstallMode::Managed {
+        let cfg = self.0.state.lock().unwrap().database.bootstrapper.clone();
+        if cfg.install_mode == crate::bootstrapper::InstallMode::External {
+            let (root, mut report) = crate::roblox_install::discover_external_player(
+                cfg.external_player_path
+                    .as_deref()
+                    .map(std::path::Path::new),
+            );
+            if !cfg.apply_external_configuration {
+                report.target_mismatch = true;
+                report.mismatch_reason = Some("Enable Apply RoLauncher configuration in Roblox Client settings to make changes to this installation.".into());
+            }
+            return (root.filter(|_| cfg.apply_external_configuration), report);
+        }
+        if cfg.install_mode == crate::bootstrapper::InstallMode::Managed {
             let layout = crate::bootstrapper::ManagedLayout::from_data_dir(&self.0.store.directory);
             let st = layout.load_state().ok();
             let report = crate::roblox_install::discover_managed_installation_with_instance(
@@ -740,8 +745,21 @@ impl Engine {
         let observed_root_norm = crate::roblox_install::canonical_root_path_string(versions_root);
         let managed_root = platform::registered_managed_versions_root()
             .map(|p| crate::roblox_install::canonical_root_path_string(&p));
+        let cfg = self.0.state.lock().unwrap().database.bootstrapper.clone();
+        let is_external = cfg.install_mode == crate::bootstrapper::InstallMode::External
+            && cfg
+                .external_player_path
+                .as_deref()
+                .map(std::path::Path::new)
+                .and_then(|path| path.parent())
+                .is_some_and(|directory| {
+                    crate::roblox_install::canonical_root_path_string(directory)
+                        == crate::roblox_install::canonical_root_path_string(ver_dir)
+                });
         let observed_kind = if managed_root.as_deref() == Some(observed_root_norm.as_str()) {
             InstallRootKind::Managed
+        } else if is_external {
+            InstallRootKind::External
         } else {
             InstallRootKind::Official
         };
@@ -749,7 +767,10 @@ impl Engine {
             crate::roblox_install::installation_key(observed_kind, versions_root, observed_ver);
 
         let saved = self.0.state.lock().unwrap().database.fastflags.clone();
-        let mismatch = if saved.sync_enabled && !saved.flags.is_empty() {
+        let mismatch = if saved.sync_enabled
+            && !saved.flags.is_empty()
+            && (!is_external || cfg.apply_external_configuration)
+        {
             let matches_target =
                 if let Some(last_id) = saved.last_applied_installation_id.as_deref() {
                     last_id == observed_install_id
@@ -802,6 +823,9 @@ impl Engine {
         root: Option<&std::path::Path>,
         install: &RobloxInstallationReport,
     ) -> Result<(), &'static str> {
+        if install.install_root_kind == InstallRootKind::External && root.is_none() {
+            return Ok(());
+        }
         let current = self.0.state.lock().unwrap().database.fastflags.clone();
         if !current.sync_enabled || current.flags.is_empty() {
             let mut rt = self.0.fastflag_runtime.lock().unwrap();

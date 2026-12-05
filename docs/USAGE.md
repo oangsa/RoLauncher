@@ -96,6 +96,16 @@ Under **Settings → General → Game joining**:
 - Hidden friend presence can use the managed peer's own session; the place must match.
 - Missing presence or full servers trigger retry/attention. Roblox enforces access and capacity; slots are not reserved.
 
+## Choose a Roblox client
+
+1. Open **Settings → Roblox → Client** and choose a **Launch client**.
+2. For Froststrap, Bloxstrap, or another existing installation, choose **External installation** and select its installed `RobloxPlayerBeta.exe` from the deployment folder.
+3. Enable **Apply RoLauncher configuration** only if that installation should receive your enabled FastFlags and cosmetics.
+
+RoLauncher verifies the external Player and its deployment before launching it. Update external installations through their own launcher, then select the new executable if the installation path changes. Windows browser defaults are separate.
+
+Turning off **Apply RoLauncher configuration** stops future writes. To undo earlier overrides, restore the matching backups in **Advanced FastFlags** or **Customization** before turning it off.
+
 ## Roblox FastFlags and graphics
 
 Under **Settings → Roblox**:

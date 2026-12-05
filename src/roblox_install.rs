@@ -11,6 +11,7 @@ pub enum InstallRootKind {
     #[default]
     Official,
     Managed,
+    External,
 }
 
 impl InstallRootKind {
@@ -18,6 +19,7 @@ impl InstallRootKind {
         match self {
             Self::Official => "official",
             Self::Managed => "managed",
+            Self::External => "external",
         }
     }
 }
@@ -139,23 +141,20 @@ pub fn installation_key(kind: InstallRootKind, versions_root: &Path, version_gui
 /// Parses either a scoped installation key (`<kind>_<16hex>_<version-guid>`) or a legacy bare
 /// `version-*` identifier.
 pub fn parse_installation_key(key: &str) -> Option<(Option<InstallRootKind>, Option<&str>, &str)> {
-    if let Some(rest) = key.strip_prefix("official_") {
+    for (prefix, kind) in [
+        ("official_", InstallRootKind::Official),
+        ("managed_", InstallRootKind::Managed),
+        ("external_", InstallRootKind::External),
+    ] {
+        let Some(rest) = key.strip_prefix(prefix) else {
+            continue;
+        };
         let (hash, ver) = rest.split_once('_')?;
         if hash.len() == 16
             && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             && valid_version_dir_name(ver)
         {
-            return Some((Some(InstallRootKind::Official), Some(hash), ver));
-        }
-        return None;
-    }
-    if let Some(rest) = key.strip_prefix("managed_") {
-        let (hash, ver) = rest.split_once('_')?;
-        if hash.len() == 16
-            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            && valid_version_dir_name(ver)
-        {
-            return Some((Some(InstallRootKind::Managed), Some(hash), ver));
+            return Some((Some(kind), Some(hash), ver));
         }
         return None;
     }
@@ -179,6 +178,7 @@ pub fn installation_key_version(key: &str) -> &str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectionReason {
+    ExternalSelection,
     ManagedBootstrapper,
     ProtocolHandler,
     Registry,
@@ -739,6 +739,54 @@ pub fn discover_installations_with_protocol(
         active_installation_id,
         active_instance_id: None,
     }
+}
+
+/// Resolves only the Player executable the user selected.
+pub(crate) fn discover_external_player(
+    executable: Option<&Path>,
+) -> (Option<PathBuf>, RobloxInstallationReport) {
+    let selected = executable.and_then(|exe| {
+        use std::path::Component;
+        let directory = exe.parent()?;
+        let root = directory.parent()?;
+        let guid = directory.file_name()?.to_str()?;
+        let name = exe.file_name()?.to_str()?;
+        if !exe.is_absolute()
+            || exe
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+            || !name.eq_ignore_ascii_case("RobloxPlayerBeta.exe")
+            || !valid_version_dir_name(guid)
+            || !exe.is_file()
+            || exe.ancestors().any(is_reparse_or_symlink)
+        {
+            return None;
+        }
+        #[cfg(windows)]
+        if !matches!(
+            exe.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+        ) {
+            return None;
+        }
+        let protocol = read_protocol_handler_info();
+        let mut report = discover_installations_with_protocol(root, Some(guid), None);
+        if report.active_version.as_deref() != Some(guid) {
+            return None;
+        }
+        report.selection_reason = SelectionReason::ExternalSelection;
+        report.install_root_kind = InstallRootKind::External;
+        report.active_installation_id =
+            Some(installation_key(InstallRootKind::External, root, guid));
+        report.protocol_handler_kind = protocol.kind;
+        Some((Some(root.into()), report))
+    });
+    selected.unwrap_or_else(|| {
+        let mut report = empty_report(None);
+        report.install_root_kind = InstallRootKind::External;
+        report.mismatch_reason = Some("Choose an installed RobloxPlayerBeta.exe.".into());
+        (None, report)
+    })
 }
 
 fn empty_report(protocol: Option<&ProtocolHandlerInfo>) -> RobloxInstallationReport {

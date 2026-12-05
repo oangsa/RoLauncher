@@ -271,3 +271,9 @@ The F02 equivalence uses generic Supervisor startup-exit classification. The nat
 | Managed by default | **NO-GO.** Historical fatal and broader acceptance gates remain open. |
 | Production release | **NO-GO.** Focused and 60-minute stability gates remain incomplete. |
 | Premium synchronization | **NO-GO.** Supported concurrent-account and release acceptance remain open. |
+
+## December 6 compatibility follow-up
+
+ExistingOfficial passed ten authenticated Start/Stop cycles and the three controlled recovery scenarios while Froststrap remained registered. The rejection on the prior build was a launch eligibility defect. The fix preserves the verified direct target, external browser registration, and updater restrictions. [Stable comparison, native matrix, and executable hashes](LAUNCH-RELIABILITY-REPORT.md#december-6-external-bootstrapper-compatibility-audit)
+
+Managed startup remains **NO-GO** for broader readiness after the real recurrence. The 60-minute stability gate remains blocked. Supported concurrent Roblox Players, temporary process-scoped network loss, and native browser registration recovery remain unverified.
