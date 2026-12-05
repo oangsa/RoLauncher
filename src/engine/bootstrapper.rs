@@ -469,7 +469,8 @@ impl Engine {
                 "No selected Official Roblox installation is available.",
             ));
         };
-        if install.install_root_kind != InstallRootKind::Official || install.target_mismatch {
+        if install.install_root_kind != InstallRootKind::Official || install.blocks_direct_launch()
+        {
             return Err(BootstrapperError::new(
                 ErrorKind::Integrity,
                 "The Official Roblox launch target could not be verified.",
@@ -1651,7 +1652,7 @@ impl Engine {
                             "Official launch mode cannot fall back to a Managed installation.",
                         ));
                     }
-                    if install.target_mismatch {
+                    if install.blocks_direct_launch() {
                         return Err(install
                             .mismatch_reason
                             .unwrap_or_else(|| {
@@ -2005,7 +2006,7 @@ impl Engine {
                             != prepared.installation.active_installation_id
                         || current.active_executable_path
                             != prepared.installation.active_executable_path
-                        || current.target_mismatch
+                        || current.blocks_direct_launch()
                     {
                         return Err("launch_target_updated");
                     }
@@ -2233,6 +2234,94 @@ pub(super) mod tests {
     use crate::fastflags::{ConflictPolicy, SelectionReason};
     use crate::store::Store;
     use std::collections::BTreeMap;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn current_official_player_is_verified_independently_of_external_browser_handler() {
+        use crate::roblox_install::{ProtocolHandlerInfo, discover_installations_with_protocol};
+
+        let (mut engine, path) = super::super::tests::fixture(0);
+        let root = path.join("official");
+        let guid = "version-current";
+        let installed = "0.749.0.7491426";
+        let directory = root.join(guid);
+        populate_complete_player_dir(&directory, b"fixture");
+        engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            test_auth_ok,
+        )));
+        Arc::get_mut(&mut engine.0).unwrap().product_version_hook =
+            Some(Arc::new(move |_| Some(installed.into())));
+        let channel = normalize_channel(
+            &crate::roblox_install::read_registry_player_channel()
+                .unwrap_or_else(|| "production".into()),
+        )
+        .unwrap();
+        *engine.0.launch_version_metadata.lock().unwrap() = Some(LaunchVersionMetadata {
+            channel,
+            fetched_at: engine.now(),
+            version: ClientVersionInfo {
+                version: installed.into(),
+                client_version_upload: guid.into(),
+                bootstrapper_version: String::new(),
+            },
+        });
+        let cfg = crate::bootstrapper::SavedBootstrapperConfig::default();
+        let external = ProtocolHandlerInfo {
+            kind: ProtocolHandlerKind::ExternalBootstrapper,
+            exe_path: Some("Froststrap.exe".into()),
+            ..Default::default()
+        };
+        for handler in [&external, &ProtocolHandlerInfo::default()] {
+            let report = discover_installations_with_protocol(&root, Some(guid), Some(handler));
+            assert_eq!(
+                engine
+                    .prepare_official_launch_version(Some(&root), &report, &cfg)
+                    .await
+                    .unwrap(),
+                (root.clone(), guid.into(), installed.into())
+            );
+        }
+        let mismatch = ProtocolHandlerInfo {
+            kind: ProtocolHandlerKind::OfficialPlayer,
+            target_version: Some("version-stale".into()),
+            ..Default::default()
+        };
+        let report = discover_installations_with_protocol(&root, Some(guid), Some(&mismatch));
+        assert_eq!(
+            engine
+                .prepare_official_launch_version(Some(&root), &report, &cfg)
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::Integrity
+        );
+        let report = discover_installations_with_protocol(&root, Some(guid), Some(&external));
+        {
+            let mut metadata = engine.0.launch_version_metadata.lock().unwrap();
+            let version = &mut metadata.as_mut().unwrap().version;
+            version.version = "0.750.0.7500000".into();
+            version.client_version_upload = "version-new".into();
+        }
+        assert_eq!(
+            engine
+                .prepare_official_launch_version(Some(&root), &report, &cfg)
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::ManualUpdate
+        );
+        std::fs::remove_file(directory.join("RobloxPlayerBeta.dll")).unwrap();
+        assert_eq!(
+            engine
+                .prepare_official_launch_version(Some(&root), &report, &cfg)
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::Integrity
+        );
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[cfg(windows)]
     #[tokio::test]

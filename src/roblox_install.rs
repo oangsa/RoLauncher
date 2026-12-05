@@ -240,6 +240,12 @@ pub struct RobloxInstallationReport {
 }
 
 impl RobloxInstallationReport {
+    pub(crate) fn blocks_direct_launch(&self) -> bool {
+        // A recognized external handler owns browser links, independently of the stock Player.
+        self.target_mismatch
+            && self.protocol_handler_kind != ProtocolHandlerKind::ExternalBootstrapper
+    }
+
     pub fn installation_id_for_version(&self, version: &str) -> Option<String> {
         let root = self.versions_root_path.as_deref()?;
         if root.is_empty() || !valid_version_dir_name(version) {
