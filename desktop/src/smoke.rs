@@ -28,6 +28,7 @@ pub fn maybe_start(window: &mut Window, cx: &mut Context<RoLauncherApp>) {
     let fastflags_only = std::env::var("ROLAUNCHER_UI_FASTFLAGS_SMOKE").as_deref() == Ok("1");
     let customization_only =
         std::env::var("ROLAUNCHER_UI_CUSTOMIZATION_SMOKE").as_deref() == Ok("1");
+    let bootstrapper_only = std::env::var("ROLAUNCHER_UI_BOOTSTRAPPER_SMOKE").as_deref() == Ok("1");
     let win_handle = window.window_handle();
 
     cx.spawn(async move |this, cx| {
@@ -37,6 +38,8 @@ pub fn maybe_start(window: &mut Window, cx: &mut Context<RoLauncherApp>) {
             run_fastflags_engine_smoke(&this, win_handle, cx).await
         } else if customization_only {
             run_customization_engine_smoke(&this, win_handle, cx).await
+        } else if bootstrapper_only {
+            run_bootstrapper_engine_smoke(&this, win_handle, cx).await
         } else {
             run_full_smoke(&this, win_handle, cx).await
         };
@@ -270,6 +273,116 @@ async fn run_fastflags_engine_smoke(
     check(reset_ok, "FastFlags reset must clear draft flags.")?;
 
     Ok("GPUI FastFlags smoke passed: real Rust API, isolated install discovery, presets, JSON quarantine, save, backup/restore, reset, and clean desktop exit.".to_string())
+}
+
+async fn run_bootstrapper_engine_smoke(
+    this: &WeakEntity<RoLauncherApp>,
+    win_handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    wait_until(cx, Duration::from_secs(10), |cx| {
+        this.read_with(cx, |app, _| {
+            app.snapshot.is_some() && !app.refresh_in_flight && app.bootstrapper.loaded
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+
+    win_handle
+        .update(cx, |_, window, _cx| {
+            window.resize(size(px(1240.0), px(900.0)));
+            window.refresh();
+        })
+        .map_err(|e| e.to_string())?;
+
+    this.update(cx, |app, cx| {
+        app.switch_tab(NavTab::Roblox, cx);
+        app.customization.section = RobloxSection::Client;
+        cx.notify();
+    })
+    .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(200))
+        .await;
+
+    // Toggle InstallMode::Managed and verify unified installation target updates.
+    this.update(cx, |app, cx| {
+        app.update_bootstrapper(
+            crate::domain::bootstrapper::UpdateBootstrapperRequest {
+                install_mode: Some("managed".to_string()),
+                auto_update: Some(false),
+                ..Default::default()
+            },
+            cx,
+        );
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    let managed_ok = this
+        .read_with(cx, |app, _| {
+            app.bootstrapper.view.as_ref().is_some_and(|v| {
+                v.install_mode == "managed"
+                    && !v.auto_update
+                    && v.active_installation.active_version.as_deref()
+                        == Some("version-fixturebs01")
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        managed_ok,
+        "Bootstrapper UI must reflect Managed mode and managed active_version.",
+    )?;
+
+    if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
+        let cap_dir = PathBuf::from(cap_dir);
+        let _ = std::fs::create_dir_all(&cap_dir);
+        let _ = win_handle.update(cx, |_, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                app.set_appearance(AppearancePreference::Dark, window, cx);
+            });
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-client-dark.png"));
+        });
+
+        let _ = win_handle.update(cx, |_, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                app.set_appearance(AppearancePreference::Light, window, cx);
+            });
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-client-light.png"));
+        });
+    }
+
+    // Clear cache and restore ExistingOfficial mode cleanly.
+    this.update(cx, |app, cx| {
+        app.clear_bootstrapper_cache_confirmed(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.update_bootstrapper(
+            crate::domain::bootstrapper::UpdateBootstrapperRequest {
+                install_mode: Some("existing_official".to_string()),
+                auto_update: Some(true),
+                ..Default::default()
+            },
+            cx,
+        );
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    Ok("GPUI Bootstrapper smoke passed: Settings -> Roblox -> Client, Managed mode switch, unified target, cache clear, and clean desktop exit.".to_string())
 }
 
 async fn run_customization_engine_smoke(

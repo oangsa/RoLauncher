@@ -253,4 +253,71 @@ mod tests {
         std::fs::remove_dir_all(versions_path).unwrap();
         std::fs::remove_dir_all(fixture_dir).unwrap();
     }
+
+    #[test]
+    #[ignore = "Requires the compiled ui-smoke desktop shell; run after scripts/build-desktop.ps1 -Smoke"]
+    fn desktop_bootstrapper_smoke_connects_to_real_rust_api_and_isolated_install() {
+        let shell =
+            std::env::var_os("ROLAUNCHER_DESKTOP_TEST_EXE").expect("Set the smoke shell path");
+        let path = std::env::temp_dir().join(format!("rbx-desktop-bs-{}", uuid::Uuid::new_v4()));
+        let layout = crate::bootstrapper::ManagedLayout::from_data_dir(&path);
+        layout.ensure_dirs().unwrap();
+        let ver_dir = layout.version_dir("version-fixturebs01");
+        std::fs::create_dir_all(ver_dir.join("content")).unwrap();
+        std::fs::create_dir_all(ver_dir.join("shaders")).unwrap();
+        std::fs::create_dir_all(ver_dir.join("ssl")).unwrap();
+        std::fs::write(ver_dir.join("RobloxPlayerBeta.exe"), b"MZ-fixture").unwrap();
+        std::fs::write(ver_dir.join("RobloxPlayerBeta.dll"), b"MZ-fixture").unwrap();
+        std::fs::write(ver_dir.join("RobloxCrashHandler.exe"), b"MZ-fixture").unwrap();
+        std::fs::write(ver_dir.join("WebView2Loader.dll"), b"MZ-fixture").unwrap();
+        std::fs::write(
+            ver_dir.join("AppSettings.xml"),
+            crate::bootstrapper::installation::APP_SETTINGS_XML,
+        )
+        .unwrap();
+        std::fs::write(layout.downloads_dir.join("fixturepkg"), b"cached-zip").unwrap();
+        layout
+            .save_state(&crate::bootstrapper::BootstrapperInstallState {
+                active_version_guid: Some("version-fixturebs01".into()),
+                active_client_version: Some("0.749.0.7491426".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let engine = Engine::open(
+            crate::store::Store::new(path.clone()).unwrap(),
+            "UI Bootstrapper smoke test".into(),
+        )
+        .unwrap();
+
+        unsafe {
+            std::env::set_var("ROLAUNCHER_UI_BOOTSTRAPPER_SMOKE", "1");
+        }
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind((
+                std::net::Ipv4Addr::LOCALHOST,
+                0,
+            )))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_engine = engine.clone();
+        let server = runtime.spawn(crate::api::serve_on(server_engine, listener));
+        assert!(run_shell(engine.clone(), port, &std::path::PathBuf::from(shell)).is_ok());
+        engine.shutdown();
+        runtime.block_on(server).unwrap().unwrap();
+        drop(engine);
+        drop(runtime);
+        let result = std::fs::read_to_string(
+            std::path::PathBuf::from(std::env::var_os("ROLAUNCHER_UI_SMOKE_DIR").unwrap())
+                .join("result.txt"),
+        )
+        .unwrap();
+        assert!(
+            result.starts_with("GPUI Bootstrapper smoke passed"),
+            "{result}"
+        );
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }

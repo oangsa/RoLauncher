@@ -92,6 +92,30 @@ pub fn launch_for(uri: &str, _account_id: &str) -> Result<(), String> {
     launch(uri)
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn launch_managed_player(exe_path: &std::path::Path, uri: &str) -> Result<(), String> {
+    crate::bootstrapper::lifecycle::launch_player_executable(exe_path, uri)
+}
+
+#[cfg(target_os = "linux")]
+pub fn launch_managed_player(_exe_path: &std::path::Path, _uri: &str) -> Result<(), String> {
+    Err("Managed Windows bootstrapper executable launch is only supported on Windows.".into())
+}
+
+static MANAGED_VERSIONS_ROOT: std::sync::RwLock<Option<std::path::PathBuf>> =
+    std::sync::RwLock::new(None);
+
+/// Registers the RoLauncher-managed Roblox `Versions` directory for read-only process verification.
+pub fn register_managed_versions_root(root: Option<std::path::PathBuf>) {
+    if let Ok(mut guard) = MANAGED_VERSIONS_ROOT.write() {
+        *guard = root;
+    }
+}
+
+pub(crate) fn registered_managed_versions_root() -> Option<std::path::PathBuf> {
+    MANAGED_VERSIONS_ROOT.read().ok().and_then(|g| g.clone())
+}
+
 pub fn tracker_from_command_line(cmd: &str) -> Option<String> {
     let args = command_arguments(cmd)?;
     let mut trackers = Vec::new();
@@ -773,6 +797,13 @@ mod imp {
         let path = image_path(handle.0)?;
         let parent = path.parent()?.file_name()?.to_str()?;
         crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
+    }
+    #[cfg(test)]
+    pub fn is_valid_player_pid(pid: u32) -> bool {
+        let Ok(handle) = process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+            return false;
+        };
+        valid_player_image(handle.0)
     }
     pub fn launch(uri: &str) -> Result<(), String> {
         let result = unsafe {

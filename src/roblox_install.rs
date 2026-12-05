@@ -8,6 +8,7 @@ use std::time::SystemTime;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectionReason {
+    ManagedBootstrapper,
     ProtocolHandler,
     Registry,
     NewestExecutable,
@@ -254,6 +255,93 @@ pub fn discover_installations_in(
     registry_version_hint: Option<&str>,
 ) -> RobloxInstallationReport {
     discover_installations_with_protocol(versions_root, registry_version_hint, None)
+}
+
+/// Discovers a RoLauncher-managed Roblox Player installation inside `managed_versions_root`.
+pub fn discover_managed_installation(
+    managed_versions_root: &Path,
+    active_version_guid: Option<&str>,
+) -> RobloxInstallationReport {
+    if !managed_versions_root.is_dir() || is_reparse_or_symlink(managed_versions_root) {
+        return RobloxInstallationReport {
+            installed_versions: Vec::new(),
+            active_version: None,
+            selection_reason: SelectionReason::None,
+            active_version_dir: None,
+            client_settings_relative_path: None,
+            client_settings_exists: false,
+            protocol_handler_kind: ProtocolHandlerKind::Missing,
+            protocol_handler_exe: None,
+            protocol_target_version: None,
+            target_mismatch: false,
+            mismatch_reason: Some("Managed Roblox installation is not installed yet.".to_string()),
+            active_executable_path: None,
+        };
+    }
+
+    let mut installed_versions = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(managed_versions_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_reparse_or_symlink(&path) || !path.is_dir() {
+                continue;
+            }
+            if let Ok(name) = entry.file_name().into_string()
+                && valid_version_dir_name(&name)
+                && path.join("RobloxPlayerBeta.exe").is_file()
+            {
+                installed_versions.push(name);
+            }
+        }
+    }
+    installed_versions.sort();
+
+    let active_version = active_version_guid
+        .filter(|g| valid_version_dir_name(g))
+        .filter(|g| {
+            let dir = managed_versions_root.join(g);
+            dir.is_dir()
+                && !is_reparse_or_symlink(&dir)
+                && dir.join("RobloxPlayerBeta.exe").is_file()
+        })
+        .map(str::to_string)
+        .or_else(|| installed_versions.last().cloned());
+
+    let active_version_dir = active_version
+        .as_ref()
+        .map(|ver| managed_versions_root.join(ver));
+    let client_settings_relative_path = active_version
+        .as_ref()
+        .map(|ver| format!("Versions\\{ver}\\ClientSettings\\ClientAppSettings.json"));
+    let client_settings_exists = active_version_dir.as_ref().is_some_and(|dir| {
+        dir.join("ClientSettings")
+            .join("ClientAppSettings.json")
+            .is_file()
+    });
+    let active_executable_path = active_version_dir.as_ref().map(|dir| {
+        dir.join("RobloxPlayerBeta.exe")
+            .to_string_lossy()
+            .into_owned()
+    });
+
+    RobloxInstallationReport {
+        installed_versions,
+        active_version,
+        selection_reason: if active_version_dir.is_some() {
+            SelectionReason::ManagedBootstrapper
+        } else {
+            SelectionReason::None
+        },
+        active_version_dir,
+        client_settings_relative_path,
+        client_settings_exists,
+        protocol_handler_kind: ProtocolHandlerKind::Missing,
+        protocol_handler_exe: None,
+        protocol_target_version: None,
+        target_mismatch: false,
+        mismatch_reason: None,
+        active_executable_path,
+    }
 }
 
 /// Discovers installed Roblox Player versions inside `versions_root`, validating agreement with `protocol`.

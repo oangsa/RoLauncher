@@ -1143,3 +1143,101 @@ async fn customization_api_rejects_cross_slot_substitution_inconsistent_metadata
     std::fs::remove_dir_all(versions_path).unwrap();
     std::fs::remove_dir_all(fixture_dir).unwrap();
 }
+
+#[tokio::test]
+async fn bootstrapper_settings_api_requires_authentication_and_persists_mode() {
+    let data_path = std::env::temp_dir().join(format!("bs-api-data-{}", uuid::Uuid::new_v4()));
+    let store = Store::new(data_path.clone()).unwrap();
+    let engine = Engine::open(store, "fixture".into()).unwrap();
+    let app = api::router(engine.clone());
+
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/settings/bootstrapper")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let get_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/settings/bootstrapper")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_res.status(), StatusCode::OK);
+
+    let patch_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri("/v1/settings/bootstrapper")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "install_mode": "managed",
+                        "auto_update": false,
+                        "max_download_concurrency": 6
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_res.status(), StatusCode::OK);
+    let patched: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(patch_res.into_body(), 131072)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(patched["install_mode"], "managed");
+    assert_eq!(patched["auto_update"], false);
+    assert_eq!(patched["max_download_concurrency"], 6);
+
+    let prog_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/settings/bootstrapper/progress")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prog_res.status(), StatusCode::OK);
+
+    let clear_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/settings/bootstrapper/cache/clear")
+                .header("authorization", format!("Bearer {}", engine.token()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clear_res.status(), StatusCode::OK);
+
+    drop(app);
+    drop(engine);
+    std::fs::remove_dir_all(data_path).unwrap();
+}

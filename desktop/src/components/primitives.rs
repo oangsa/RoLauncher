@@ -332,6 +332,7 @@ pub fn banner(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(density.font_body))
                 .text_color(fg)
                 .child(message.into()),

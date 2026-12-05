@@ -186,6 +186,23 @@ impl Engine {
             let report = crate::fastflags::discover_installations_in(&root, hint.as_deref());
             return (Some(root), report);
         }
+        let install_mode = self
+            .0
+            .state
+            .lock()
+            .unwrap()
+            .database
+            .bootstrapper
+            .install_mode;
+        if install_mode == crate::bootstrapper::InstallMode::Managed {
+            let layout = crate::bootstrapper::ManagedLayout::from_data_dir(&self.0.store.directory);
+            let active_guid = layout.load_state().ok().and_then(|s| s.active_version_guid);
+            let report = crate::roblox_install::discover_managed_installation(
+                &layout.versions_dir,
+                active_guid.as_deref(),
+            );
+            return (Some(layout.versions_dir), report);
+        }
         let protocol = read_protocol_handler_info();
         let (root_opt, hint) = self.fastflag_versions_root_and_hint();
         let root_resolved = match (&protocol.versions_root, root_opt) {

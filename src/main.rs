@@ -22,6 +22,7 @@ fn run() -> Result<(), String> {
     let mut directory = platform::data_directory()?;
     let mut diagnostic = false;
     let mut restore_backup = None;
+    let mut protocol_uri: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
@@ -40,12 +41,45 @@ fn run() -> Result<(), String> {
                         .ok_or("--restore-backup requires a backup filename")?,
                 )
             }
+            "--protocol-launch" => {
+                protocol_uri = Some(
+                    args.next()
+                        .ok_or("--protocol-launch requires a Roblox launch URI")?,
+                )
+            }
             _ => {
                 return Err(
-                    "Arguments: --headless --data-dir FOLDER --port NUMBER --diagnose --restore-backup NAME".into(),
+                    "Arguments: --headless --data-dir FOLDER --port NUMBER --diagnose --restore-backup NAME --protocol-launch URI".into(),
                 );
             }
         }
+    }
+    if let Some(raw_uri) = protocol_uri {
+        let uri = rolauncher::bootstrapper::protocol::validate_protocol_uri(&raw_uri)?;
+        let layout = rolauncher::bootstrapper::ManagedLayout::from_data_dir(&directory);
+        let state = layout.load_state().unwrap_or_default();
+        let managed = rolauncher::roblox_install::discover_managed_installation(
+            &layout.versions_dir,
+            state.active_version_guid.as_deref(),
+        );
+        let exe_path = managed
+            .active_executable_path
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let official_root = std::env::var_os("LOCALAPPDATA")
+                    .map(|l| std::path::PathBuf::from(l).join("Roblox").join("Versions"))?;
+                let official = rolauncher::roblox_install::discover_installations_in(
+                    &official_root,
+                    rolauncher::roblox_install::read_registry_player_version().as_deref(),
+                );
+                official
+                    .active_executable_path
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_file())
+            })
+            .ok_or("No verified Roblox Player installation is available to launch.")?;
+        return rolauncher::bootstrapper::lifecycle::launch_player_executable(&exe_path, &uri);
     }
     #[cfg(target_os = "linux")]
     platform::initialize(&directory)?;

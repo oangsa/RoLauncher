@@ -373,6 +373,8 @@ pub struct Database {
     pub fastflags: crate::fastflags::SavedFastFlags,
     #[serde(default)]
     pub customization: crate::customization::SavedCustomization,
+    #[serde(default)]
+    pub bootstrapper: crate::bootstrapper::SavedBootstrapperConfig,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RetiredLaunch {

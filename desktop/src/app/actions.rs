@@ -98,6 +98,7 @@ impl RoLauncherApp {
         self.refresh_activity(cx);
         self.refresh_fastflags(false, cx);
         self.refresh_customization(false, cx);
+        self.refresh_bootstrapper(cx);
     }
 
     pub(crate) fn refresh_snapshot_tick(
@@ -1337,6 +1338,12 @@ impl RoLauncherApp {
             }
             ConfirmAction::RestoreCustomizationBackup(name) => {
                 self.restore_customization_backup_confirmed(name, cx);
+            }
+            ConfirmAction::ReinstallRoblox => {
+                self.reinstall_roblox_confirmed(cx);
+            }
+            ConfirmAction::ClearBootstrapperCache => {
+                self.clear_bootstrapper_cache_confirmed(cx);
             }
         }
     }
@@ -2817,6 +2824,278 @@ impl RoLauncherApp {
                 self.show_error(err, cx);
             }
         }
+    }
+
+    // ---- Bootstrapper / Client Management Actions ----
+
+    pub fn refresh_bootstrapper(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.bootstrapper().await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(view) => {
+                    let active = view.progress.is_active();
+                    app.bootstrapper.view = Some(view);
+                    app.bootstrapper.loaded = true;
+                    if active && !app.bootstrapper.polling {
+                        app.start_bootstrapper_progress_poll(cx);
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    if app.active_tab == NavTab::Roblox {
+                        app.show_error(err, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn update_bootstrapper(
+        &mut self,
+        req: crate::domain::bootstrapper::UpdateBootstrapperRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.update_bootstrapper(&req).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.bootstrapper.view = Some(view);
+                        app.bootstrapper.loaded = true;
+                        app.refresh_fastflags(false, cx);
+                        app.refresh_customization(false, cx);
+                        app.show_info("Updated Roblox client settings.", Some(3), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_bootstrapper_updates(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.bootstrapper.checking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.check_bootstrapper_updates().await;
+            let _ = this.update(cx, |app, cx| {
+                app.bootstrapper.checking = false;
+                match res {
+                    Ok(view) => {
+                        let up_avail = view.health == "update_available";
+                        app.bootstrapper.view = Some(view);
+                        app.bootstrapper.loaded = true;
+                        let msg = if up_avail {
+                            "A newer Roblox Player version is available."
+                        } else {
+                            "Roblox installation check complete."
+                        };
+                        app.show_info(msg, Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_bootstrapper_install(
+        &mut self,
+        prefer_official_migration: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.install_bootstrapper(prefer_official_migration).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(progress) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = progress;
+                            view.health = "in_progress".to_string();
+                        }
+                        app.start_bootstrapper_progress_poll(cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_bootstrapper_repair(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.repair_bootstrapper().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(progress) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = progress;
+                            view.health = "in_progress".to_string();
+                        }
+                        app.start_bootstrapper_progress_poll(cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_reinstall_roblox(&mut self, cx: &mut Context<Self>) {
+        self.modal = ActiveModal::Confirm(crate::state::ConfirmModal {
+            title: "Reinstall managed Roblox".to_string(),
+            body: "This replaces the managed Roblox Player files cleanly from official packages while keeping your accounts, FastFlags, and Customization intact.".to_string(),
+            confirm_label: "Reinstall".to_string(),
+            dangerous: true,
+            action: ConfirmAction::ReinstallRoblox,
+        });
+        cx.notify();
+    }
+
+    pub fn reinstall_roblox_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.modal = ActiveModal::None;
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.reinstall_bootstrapper().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(progress) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = progress;
+                            view.health = "in_progress".to_string();
+                        }
+                        app.start_bootstrapper_progress_poll(cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn cancel_bootstrapper_operation(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.cancel_bootstrapper().await;
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(progress) = res
+                    && let Some(view) = app.bootstrapper.view.as_mut()
+                {
+                    view.progress = progress;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_clear_bootstrapper_cache(&mut self, cx: &mut Context<Self>) {
+        self.modal = ActiveModal::Confirm(crate::state::ConfirmModal {
+            title: "Clear download cache".to_string(),
+            body: "Remove cached Roblox installer packages from disk? Your installed Roblox client is not affected.".to_string(),
+            confirm_label: "Clear cache".to_string(),
+            dangerous: true,
+            action: ConfirmAction::ClearBootstrapperCache,
+        });
+        cx.notify();
+    }
+
+    pub fn clear_bootstrapper_cache_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.modal = ActiveModal::None;
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.clear_bootstrapper_cache().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.bootstrapper.view = Some(view);
+                        app.show_info("Cleared Roblox download cache.", Some(3), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_bootstrapper_progress_poll(&mut self, cx: &mut Context<Self>) {
+        if self.bootstrapper.polling {
+            return;
+        }
+        self.bootstrapper.polling = true;
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(350))
+                    .await;
+                let res = api.bootstrapper_progress().await;
+                let should_continue = this
+                    .update(cx, |app, cx| match res {
+                        Ok(progress) => {
+                            let active = progress.is_active();
+                            let phase = progress.phase.clone();
+                            let err = progress.error.clone();
+                            if let Some(view) = app.bootstrapper.view.as_mut() {
+                                view.progress = progress;
+                            }
+                            if !active {
+                                app.bootstrapper.polling = false;
+                                app.refresh_bootstrapper(cx);
+                                app.refresh_fastflags(false, cx);
+                                app.refresh_customization(false, cx);
+                                if phase == "ready" {
+                                    app.show_info(
+                                        "Managed Roblox installation is ready.",
+                                        Some(4),
+                                        cx,
+                                    );
+                                } else if let Some(msg) = err {
+                                    app.show_error(msg, cx);
+                                }
+                            }
+                            cx.notify();
+                            active
+                        }
+                        Err(_) => {
+                            app.bootstrapper.polling = false;
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !should_continue {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 }
 

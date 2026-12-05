@@ -9,7 +9,8 @@
 - Added **Settings → Roblox → Customization** with opt-in cosmetic overrides for cursors, Shift Lock cursor, game fonts, emoji font, and character/death sounds.
 - Added untrusted asset validation, visual cursor/font/emoji previews, Windows MP3 playback, `.rocustom.json` packages, overlay `.zip` export, and per-version original backups.
 - Added searchable, sortable, paginated saved-game lookup in Account Editor with draft-only selection and inline **Edit account** action.
-- Simplified Settings and Resources layouts with trailing contextual help buttons, three-section Roblox settings, and safer pre-launch FastFlag sync.
+- Simplified Settings and Resources layouts with trailing contextual help buttons, four-section Roblox settings, and safer pre-launch FastFlag sync.
+- Added native Roblox bootstrapper and client manager (**Settings → Roblox → Client**) with managed/official install modes, Authenticode/MD5 verification, automatic updates, repair, cache management, and opt-in protocol handling.
 
 ## [2.0.4] — 2026-11-23
 

@@ -17,6 +17,7 @@ use std::{
 use tokio::sync::{Notify, broadcast};
 use uuid::Uuid;
 
+pub mod bootstrapper;
 mod close_safety;
 mod connectivity;
 pub mod customization;
@@ -188,6 +189,9 @@ struct Inner {
     fastflag_sync_lock: Mutex<()>,
     fastflag_runtime: Mutex<FastFlagRuntimeDiagnostics>,
     customization_sync_lock: Mutex<()>,
+    bootstrapper_op_lock: Arc<tokio::sync::Mutex<()>>,
+    bootstrapper_progress: Arc<Mutex<crate::bootstrapper::BootstrapperProgress>>,
+    bootstrapper_cancel: Arc<AtomicBool>,
     launch_slot: tokio::sync::Mutex<()>,
     dispatch_lock: Mutex<()>,
     launch_coordinator: Mutex<LaunchCoordinator>,
@@ -860,6 +864,9 @@ impl Engine {
             discord.bot_status("starting", "Connecting to Discord…");
         }
         let initial_launch_allowed = launch_allowed.load(Ordering::Acquire);
+        let managed_versions_dir = store.directory.join("roblox").join("Versions");
+        platform::register_managed_versions_root(Some(managed_versions_dir));
+        let _ = crate::bootstrapper::recovery::recover_interrupted_installs(&store.directory);
         let engine = Self(Arc::new(Inner {
             launch_slot: tokio::sync::Mutex::new(()),
             dispatch_lock: Mutex::new(()),
@@ -921,6 +928,11 @@ impl Engine {
             fastflag_sync_lock: Mutex::new(()),
             fastflag_runtime: Mutex::new(FastFlagRuntimeDiagnostics::default()),
             customization_sync_lock: Mutex::new(()),
+            bootstrapper_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            bootstrapper_progress: Arc::new(Mutex::new(
+                crate::bootstrapper::BootstrapperProgress::default(),
+            )),
+            bootstrapper_cancel: Arc::new(AtomicBool::new(false)),
         }));
         engine.recover_pending_customization_on_startup();
         Ok(engine)
@@ -2466,6 +2478,17 @@ impl Engine {
                 return;
             }
         };
+        let managed_exe = match self.prepare_managed_launch().await {
+            Ok(exe) => exe,
+            Err(err) => {
+                self.failure(
+                    &account.id,
+                    account.generation,
+                    Failure::new(FailureKind::Unsupported, &err),
+                );
+                return;
+            }
+        };
         let uri = match self.0.roblox.launch_uri(&cookie, &target, &tracker).await {
             Ok(uri) => uri,
             Err(e) => {
@@ -2689,7 +2712,11 @@ impl Engine {
                 if let Some(result) = &self.0.launch_result {
                     return result.clone();
                 }
-                platform::launch_for(&uri, &account.id)
+                if let Some(ref exe) = managed_exe {
+                    platform::launch_managed_player(exe, &uri)
+                } else {
+                    platform::launch_for(&uri, &account.id)
+                }
             });
         if launched.is_ok() {
             let dispatched_at = self.now();

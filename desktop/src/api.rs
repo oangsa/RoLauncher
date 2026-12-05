@@ -1,5 +1,8 @@
 //! Authenticated loopback HTTP client and SSE resource stream for the RoLauncher supervisor.
 
+use crate::domain::bootstrapper::{
+    BootstrapperProgressView, BootstrapperView, UpdateBootstrapperRequest,
+};
 use crate::domain::customization::{
     CustomizationView, ImportAssetResponse, ImportPackageResponse, SaveCustomizationRequest,
 };
@@ -846,6 +849,123 @@ impl ApiClient {
             &["settings", "customization", "import-package"],
             &[],
             Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Reads the bootstrapper status, installation health, and cache (`GET /v1/settings/bootstrapper`).
+    pub async fn bootstrapper(&self) -> Result<BootstrapperView, String> {
+        self.send_json::<(), BootstrapperView>(
+            Method::GET,
+            &["settings", "bootstrapper"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Updates bootstrapper settings (`PATCH /v1/settings/bootstrapper`).
+    pub async fn update_bootstrapper(
+        &self,
+        req: &UpdateBootstrapperRequest,
+    ) -> Result<BootstrapperView, String> {
+        self.send_json(
+            Method::PATCH,
+            &["settings", "bootstrapper"],
+            &[],
+            Some(req),
+            None,
+        )
+        .await
+    }
+
+    /// Checks official Roblox endpoints for updates (`POST /v1/settings/bootstrapper/check`).
+    pub async fn check_bootstrapper_updates(&self) -> Result<BootstrapperView, String> {
+        self.send_json::<(), BootstrapperView>(
+            Method::POST,
+            &["settings", "bootstrapper", "check"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Starts an asynchronous install/update/migration (`POST /v1/settings/bootstrapper/install`).
+    pub async fn install_bootstrapper(
+        &self,
+        prefer_official_migration: bool,
+    ) -> Result<BootstrapperProgressView, String> {
+        let body = serde_json::json!({
+            "prefer_official_migration": prefer_official_migration,
+        });
+        self.send_json(
+            Method::POST,
+            &["settings", "bootstrapper", "install"],
+            &[],
+            Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Starts an asynchronous installation repair (`POST /v1/settings/bootstrapper/repair`).
+    pub async fn repair_bootstrapper(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::POST,
+            &["settings", "bootstrapper", "repair"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Starts a clean Roblox reinstall (`POST /v1/settings/bootstrapper/reinstall`).
+    pub async fn reinstall_bootstrapper(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::POST,
+            &["settings", "bootstrapper", "reinstall"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Requests cancellation of an active bootstrapper operation (`POST /v1/settings/bootstrapper/cancel`).
+    pub async fn cancel_bootstrapper(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::POST,
+            &["settings", "bootstrapper", "cancel"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Clears downloaded package archives (`POST /v1/settings/bootstrapper/cache/clear`).
+    pub async fn clear_bootstrapper_cache(&self) -> Result<BootstrapperView, String> {
+        self.send_json::<(), BootstrapperView>(
+            Method::POST,
+            &["settings", "bootstrapper", "cache", "clear"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Polls live bootstrapper operation progress (`GET /v1/settings/bootstrapper/progress`).
+    pub async fn bootstrapper_progress(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::GET,
+            &["settings", "bootstrapper", "progress"],
+            &[],
+            None,
             None,
         )
         .await

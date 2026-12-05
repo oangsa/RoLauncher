@@ -29,6 +29,7 @@ pub fn render(
     let section_bar = div().flex().flex_row().child(segmented_control(
         "roblox-section-seg",
         &[
+            ("client", "Client"),
             ("graphics", "Graphics"),
             ("fastflags", "Advanced FastFlags"),
             ("customization", "Customization"),
@@ -42,6 +43,16 @@ pub fn render(
             switch_section(this, next, cx);
         }),
     ));
+
+    if section == RobloxSection::Client {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(density.section_gap))
+            .child(section_bar)
+            .child(super::settings_roblox_client::render(app, window, cx))
+            .into_any_element();
+    }
 
     if section == RobloxSection::Customization {
         return div()

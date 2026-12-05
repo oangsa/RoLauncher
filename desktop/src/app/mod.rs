@@ -21,7 +21,8 @@ use crate::platform::tray::NativeTray;
 use crate::platform::window::{apply_window_icon, hide_to_tray, hwnd_from_window, post_close};
 use crate::state::{
     ActiveModal, CustomizationCategory, FeedbackMessage, GameMetadataCache, NavTab, OpenMenu,
-    RobloxCustomizationState, RobloxFastFlagsState, RobloxSection, UiPreferences,
+    RobloxBootstrapperState, RobloxCustomizationState, RobloxFastFlagsState, RobloxSection,
+    UiPreferences,
 };
 use crate::theme::{AppTheme, DensityTokens};
 use crate::updater::downloader::{CachedInstaller, update_cache_dir};
@@ -131,6 +132,7 @@ pub struct RoLauncherApp {
     pub discord_users_input: Entity<TextInput>,
     pub fastflags: RobloxFastFlagsState,
     pub customization: RobloxCustomizationState,
+    pub bootstrapper: RobloxBootstrapperState,
     pub tray: Option<NativeTray>,
     pub data_dir: PathBuf,
     pub update_cache_dir: PathBuf,
@@ -428,6 +430,7 @@ impl RoLauncherApp {
             discord_users_input,
             fastflags,
             customization,
+            bootstrapper: RobloxBootstrapperState::default(),
             tray,
             data_dir,
             update_cache_dir: cache_dir,
@@ -558,6 +561,7 @@ impl RoLauncherApp {
         } else if tab == NavTab::Roblox {
             self.refresh_fastflags(false, cx);
             self.refresh_customization(false, cx);
+            self.refresh_bootstrapper(cx);
         }
 
         if animations_enabled() {

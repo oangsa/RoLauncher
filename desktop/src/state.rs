@@ -2,6 +2,7 @@
 
 use crate::components::primitives::BannerTone;
 use crate::components::text_input::TextInput;
+use crate::domain::bootstrapper::BootstrapperView;
 use crate::domain::customization::{CustomizationView, FontMappingConfig, ManagedAssetRecord};
 use crate::domain::fastflags::{FastFlagsView, ValidationIssueView};
 use crate::domain::models::{GameLookupResponse, LaunchProfile, Target};
@@ -143,6 +144,7 @@ pub enum OpenMenu {
     RobloxAddCatalogFlag,
     RobloxBackup,
     RobloxCustomizationBackup,
+    RobloxInstallMode,
 }
 
 /// Currently active modal dialog overlay.
@@ -250,6 +252,8 @@ pub enum ConfirmAction {
     ResetCustomization,
     OverwriteExternalCustomization,
     RestoreCustomizationBackup(String),
+    ReinstallRoblox,
+    ClearBootstrapperCache,
 }
 
 /// Interactive draft & view state for Settings → Roblox (Graphics Settings + FastFlag Editor).
@@ -287,6 +291,7 @@ impl RobloxFastFlagsState {
 /// Top-level sub-section inside Settings → Roblox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RobloxSection {
+    Client,
     Graphics,
     FastFlagEditor,
     Customization,
@@ -295,6 +300,7 @@ pub enum RobloxSection {
 impl RobloxSection {
     pub fn key(self) -> &'static str {
         match self {
+            Self::Client => "client",
             Self::Graphics => "graphics",
             Self::FastFlagEditor => "fastflags",
             Self::Customization => "customization",
@@ -303,11 +309,21 @@ impl RobloxSection {
 
     pub fn from_key(key: &str) -> Self {
         match key {
+            "client" => Self::Client,
             "fastflags" => Self::FastFlagEditor,
             "customization" => Self::Customization,
             _ => Self::Graphics,
         }
     }
+}
+
+/// Interactive view and live progress state for Settings → Roblox → Client.
+#[derive(Default)]
+pub struct RobloxBootstrapperState {
+    pub view: Option<BootstrapperView>,
+    pub loaded: bool,
+    pub checking: bool,
+    pub polling: bool,
 }
 
 /// Category selector inside Settings → Roblox → Customization.
