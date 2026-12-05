@@ -86,6 +86,17 @@ The [reference research](BOOTSTRAPPER-REFERENCE-RESEARCH.md#6-launch-coordinatio
 
 Reference FastFlags may be researched and retained by import quarantine. Roblox Player ignores local keys outside its supported allowlist. [Roblox's FastFlag announcement](https://devforum.roblox.com/t/allowlist-for-local-client-configuration-via-fast-flags/3966569)
 
+## Focused re-review
+
+- **Managed startup.** A full recursive comparison at `0.749.0.7491426` counted 3,123 Official entries and 3,060 Managed entries. Every shared file matched by MD5 except AppSettings XML, whose content folder and base URL fields matched. Official-only entries were the installer, empty runtime/settings directories, and non-package images and their directories.
+- **Controlled native starts.** Fresh Managed reached D3D11 both with `--app` and with no arguments on the same installation and working directory. Both starts used stock configuration and passed PID-image verification. These two successful starts leave the intermittent flag-initialization crash unresolved.
+- **Stock Windows lifecycle.** Fresh, cursor-customized, repaired, and reset Managed Player each initialized D3D11. The repair restored launcher-generated AppSettings and reapplied the cursor. Reset restored the original cursor bytes. Player product versions matched Roblox's metadata in both installations.
+- **Version check.** ExistingOfficial checks official WindowsPlayer metadata alongside Managed and verifies the selected executable's product version. The stock updater runs only for a supported idle default-root installation. Other Official installations that require an update report the action needed and remain selected.
+- **Update decision.** Eligible interactive failures display Retry, Continue, and Cancel. Continue applies to the verified installation in the current launch. Installation changes reject the decision before dispatch. Automatic recovery retains backoff and pauses after repeated update-network failures.
+- **Browser readiness.** Browser and Desktop use the same launch slot and process readiness checks. The Browser reservation tracks the spawned PID without assigning a saved account. Duplicate and expired requests do not dispatch a second time.
+- **Regression checks.** The Supervisor (417), desktop (41), and device identity (49) suites passed. Formatting, workspace Clippy, and the isolated installer check passed. The device identity suite required the normal Windows user token.
+- **Open native checks.** The isolated test fixture had no authorized Roblox accounts. Browser Play with RoLauncher open and closed, authenticated identity and destinations, simultaneous accounts, and temporary network recovery still need native acceptance. The update decision and handler restoration have fixture evidence. A live stock updater and live default-handler disable and uninstall restoration remain unverified.
+
 ## Readiness
 
 - **Development merge** — NO-GO pending reliable native Managed `--app` startup after repair and reset. Authenticated account launch and recovery passed.

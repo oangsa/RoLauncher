@@ -67,3 +67,7 @@ The follow-up official endpoint returned `0.749.0.7491426` and `version-a6be0dc9
 After the active session closed, the initial, repaired, and reset Managed launches passed in one isolated run. Subsequent same-host comparisons reproduced the crash on fresh and repaired Managed startup. All four Official starts initialized their renderer. See the [launch reliability report](LAUNCH-RELIABILITY-REPORT.md).
 
 The follow-up Windows workspace suite passed 415 Supervisor, 49 device identity, and 41 desktop tests. Formatting, workspace Clippy, all four GPUI bridge checks, and isolated installer verification passed. Fixture evidence covers recovery, cache retention, and protocol dispatch. Live browser identity, destinations, and uninstall restoration remain open.
+
+## Focused re-review acceptance
+
+Both stock Managed argument variants initialized D3D11. A separate stock Windows run passed fresh, repaired, and reset Managed startup, including exact cursor restoration. The earlier fresh and repaired startup failures remain unexplained, so the Managed default and merge gates remain closed. [Inventory, fixture results, and open native checks](LAUNCH-RELIABILITY-REPORT.md#focused-re-review)

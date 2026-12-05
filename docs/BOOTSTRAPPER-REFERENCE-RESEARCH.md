@@ -72,3 +72,9 @@ Live queries against `clientsettings.roblox.com/v2/client-version/WindowsPlayer`
 The official WindowsPlayer metadata observed December 5, 2026 reported `0.749.0.7491426` and `version-a6be0dc9d0dd480e`. The GUID identifies a deployment. Numeric version ordering provides the downgrade guard. The metadata does not state a minimum supported build or a moderation policy.
 
 RoLauncher reuses its installation lock for reservation and update checks. Account generations, durable tracker reconciliation, and Auto Rejoin remain Supervisor responsibilities.
+
+## 8. Managed startup comparison
+
+The current heads matched the revisions in sections 6 and 7. Corestrap and Fishstrap use the selected Player version directory as the working directory. Froststrap uses its resolved Windows Player installation root. All three spawn Player directly and release their startup process handle after obtaining the PID. They use cancellation, log observation, or client-specific readiness checks to coordinate startup.
+
+Their Windows deployments map the official packages into the version folder, generate the same `ContentFolder` and `BaseUrl` fields, and handle WebView2 installation separately when missing. Froststrap explicitly requires `RobloxPlayerBeta.dll` and `WebView2Loader.dll`. The same-host comparison found identical shared file hashes except for the generated XML, whose fields agreed. [Corestrap](https://github.com/selvoxel/corestrap/blob/9b92a0193f536c41f03a43613c31fbe56012b186/Bloxstrap/Bootstrapper.cs) · [Froststrap](https://github.com/Froststrap/Froststrap/blob/d1115c2c52e5c3af619c55b5ab2a8711e65a89a5/Froststrap/Bootstrapping/DeploymentInstaller.cs) · [Fishstrap](https://github.com/fishstrap/fishstrap/blob/a14279a010751983456f2cf764a6d4c8c70445f1/Bloxstrap/Bootstrapper.cs)
