@@ -3,7 +3,7 @@
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::menu::{menu_item, popover, popover_box};
 use crate::components::primitives::{
-    ButtonVariant, button, card, checkbox, icon, icon_button, status_badge,
+    ButtonVariant, button, button_surface, card, checkbox, icon, icon_button, status_badge,
 };
 use crate::domain::filter::{REJOIN_FILTER_OPTIONS, STATUS_FILTER_OPTIONS, matches_account};
 use crate::domain::models::{
@@ -416,6 +416,7 @@ pub fn render(
             let aid_retry = acct.id.clone();
             let alias_del = acct.display_name().to_string();
             let retryable = can_retry(acct);
+            let aid_identity_edit = acct.id.clone();
 
             let row = div()
                 .id(("acct-row", idx))
@@ -480,7 +481,39 @@ pub fn render(
                                  .child(format!("@{}", acct.username)),
                         )
                         .child(div().text_size(px(density.font_caption)).text_color(theme.text_muted)
-                            .truncate().child(format_group(&acct.group).to_owned())),
+                            .truncate().child(format_group(&acct.group).to_owned()))
+                        .child(
+                            div()
+                                .id(("acct-identity-edit-wrap", idx))
+                                .flex()
+                                .items_center()
+                                .self_start()
+                                .pt(px(2.0))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    button_surface(
+                                        ("acct-identity-edit", idx),
+                                        ButtonVariant::Subtle,
+                                        busy,
+                                        true,
+                                        &theme,
+                                        &density,
+                                        on_action(cx, move |this, window, cx| {
+                                            crate::dialogs::account_editor::open_for_account(
+                                                this,
+                                                &aid_identity_edit,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .aria_label("Edit account")
+                                    .h(px(20.0))
+                                    .px(px(6.0))
+                                    .ml(px(-6.0))
+                                    .child("Edit account"),
+                                ),
+                        ),
                 )
                 .child(cell_text(pid_str, 45.0, theme.text_secondary, &density))
                 .child(

@@ -2987,12 +2987,14 @@ dependencies = [
 
 [[package]]
 name = "rolauncher"
-version = "2.1.0-dev.e7f854efc113"
+version = "2.1.0-dev.353a6c4b350d"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
+ "crc32fast",
+ "flate2",
  "futures-util",
  "keyring",
  "libc",

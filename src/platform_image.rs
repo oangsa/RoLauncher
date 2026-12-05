@@ -35,10 +35,15 @@ fn valid_player_image(handle: HANDLE) -> bool {
     let Some(path) = image_path(handle) else {
         return false;
     };
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-        return false;
-    };
-    image_under_root(&path, &PathBuf::from(local).join("Roblox").join("Versions"))
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && image_under_root(&path, &PathBuf::from(local).join("Roblox").join("Versions"))
+    {
+        return true;
+    }
+    if let Some(managed) = super::registered_managed_versions_root() {
+        return image_under_root(&path, &managed);
+    }
+    false
 }
 fn valid_bootstrapper_image(handle: HANDLE) -> bool {
     let Some(path) = image_path(handle) else {

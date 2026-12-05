@@ -2,6 +2,7 @@
 
 use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::chart::{cpu_chart_samples, dual_series_bar_chart, ram_chart_samples};
+use crate::components::menu::info_tip;
 use crate::components::primitives::{
     BannerTone, ButtonVariant, banner, button, card, segmented_control, stat_card, status_badge,
 };
@@ -67,15 +68,6 @@ pub fn render(
                 &theme,
                 &density,
             ));
-        } else {
-            col = col.child(
-                card(&theme, &density).child(
-                    div()
-                        .text_size(px(density.font_body))
-                        .text_color(theme.text_muted)
-                        .child("Waiting for the first resource sample."),
-                ),
-            );
         }
         return col.into_any_element();
     };
@@ -84,10 +76,7 @@ pub fn render(
         .timestamp
         .with_timezone(&chrono::Local)
         .format("%H:%M:%S");
-    let status_text = format!(
-        "Updated {sampled_local} · Sample age {} ms",
-        res.sample_age_ms
-    );
+    let status_text = format!("Updated {sampled_local}");
 
     top_bar = top_bar
         .child(
@@ -122,18 +111,35 @@ pub fn render(
                         .child(status_text),
                 ),
         )
-        .child(button(
-            "res-refresh-btn",
-            "Refresh",
-            ButtonVariant::Secondary,
-            false,
-            false,
-            &theme,
-            &density,
-            on_action(cx, |this, _w, cx| {
-                this.refresh_resources_once(cx);
-            }),
-        ));
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(button(
+                    "res-refresh-btn",
+                    "Refresh",
+                    ButtonVariant::Secondary,
+                    false,
+                    false,
+                    &theme,
+                    &density,
+                    on_action(cx, |this, _w, cx| {
+                        this.refresh_resources_once(cx);
+                    }),
+                ))
+                .child(info_tip(
+                    ("resources", 0),
+                    format!(
+                        "Sample age {} ms. Managed Roblox totals cover verified processes.",
+                        res.sample_age_ms
+                    ),
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        );
 
     // KPI row
     let gpu_sys_note = format!(
@@ -304,9 +310,9 @@ pub fn render(
         .child(button(
             "res-sort-dir",
             if sort_desc {
-                "Direction: High → Low"
+                "High to low"
             } else {
-                "Direction: Low → High"
+                "Low to high"
             },
             ButtonVariant::Secondary,
             false,

@@ -1,4 +1,4 @@
-# RoLauncher 2.1.0-dev.e7f854efc113
+# RoLauncher 2.1.0-dev.353a6c4b350d
 
 Manage Roblox accounts, save destinations, and rejoin disconnected sessions.
 RoLauncher is a native Rust desktop application built with Zed GPUI and an isolated Rust supervisor for Windows.
@@ -28,6 +28,7 @@ Keep cookies private; never include them in bug reports.
 - System/light/dark themes, tray controls, and **Download → Relaunch** updates.
 - Optional beta updates under **Settings → Updates**.
 - Allowlist-validated Roblox FastFlags, graphics presets, JSON import/export, and opt-in `ClientAppSettings.json` sync under **Settings → Roblox**.
+- Native Roblox bootstrapper and client manager under **Settings → Roblox → Client**, with official package verification, automatic updates, and repair. Managed mode is opt-in. [Bootstrapper architecture](docs/BOOTSTRAPPER-ARCHITECTURE.md)
 
 Release 1.7.6 restores 30-second reconnect grace so redirects can finish before recovery closes a client.
 Persistent confirmed disconnects recover after grace; replacements wait for verified exit and retry backoff.

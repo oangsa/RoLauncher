@@ -17,8 +17,10 @@ use std::{
 use tokio::sync::{Notify, broadcast};
 use uuid::Uuid;
 
+pub mod bootstrapper;
 mod close_safety;
 mod connectivity;
+pub mod customization;
 pub mod fastflags;
 #[cfg(test)]
 mod import_tests;
@@ -112,27 +114,38 @@ struct PendingLaunchReadiness {
     observed_pid: Option<u32>,
     deferred_logged: bool,
 }
+struct PendingBrowserStartup {
+    pid: u32,
+    dispatched_at: Instant,
+    managed_version: Option<String>,
+}
 struct LaunchCoordinator {
     next_allowed_at: Instant,
     last_dispatched: Option<PendingLaunchReadiness>,
+    browser_startup: Option<PendingBrowserStartup>,
     unverified_processes: usize,
     inaccessible_processes: usize,
     bootstrapper_active: bool,
     ambiguous_logged_for: Option<String>,
     ambiguous_first_seen: Option<Instant>,
     ambiguous_timeout_logged_for: Option<String>,
+    browser_dispatches: HashMap<u64, Instant>,
+    browser_in_flight: std::collections::HashSet<u64>,
 }
 impl Default for LaunchCoordinator {
     fn default() -> Self {
         Self {
             next_allowed_at: Instant::now(),
             last_dispatched: None,
+            browser_startup: None,
             unverified_processes: 0,
             inaccessible_processes: 0,
             bootstrapper_active: false,
             ambiguous_logged_for: None,
             ambiguous_first_seen: None,
             ambiguous_timeout_logged_for: None,
+            browser_dispatches: HashMap::new(),
+            browser_in_flight: std::collections::HashSet::new(),
         }
     }
 }
@@ -155,14 +168,27 @@ type OwnedLogsHook = Arc<
         + Send
         + Sync,
 >;
+#[cfg(test)]
+pub(crate) type ProtocolLaunchHook =
+    Arc<dyn Fn(&std::path::Path, &str) -> Result<u32, String> + Send + Sync>;
 
-/// Strict Partial Lock Hierarchy (Level 1 -> Level 2 -> Level 3 -> Level 4)
+/// Strict Partial Lock Hierarchy (Level 1 -> Level 7)
 /// Locks must ALWAYS be acquired in top-to-bottom order to guarantee provable ordering and zero AB-BA deadlocks:
 ///
-/// 1. `launch_slot`: Tokio Mutex (async, held only by `launch_one` to serialize launch attempts across accounts)
-/// 2. `dispatch_lock`: std Mutex (synchronous, serializes dispatch authorization, OS `effect()` submission, gate disable, shutdown completion boundary, and `execute_command`)
-/// 3. `state`: std Mutex (synchronous, held during state transactions, snapshot reads, and account updates)
-/// 4. `launch_coordinator`: std Mutex (synchronous leaf lock, held only for brief coordinator updates; NEVER acquires `state` or `dispatch_lock`)
+/// 1. `launch_slot`: Tokio Mutex (async, serializes account and browser launch dispatch)
+/// 2. `bootstrapper_op_lock`: Tokio Mutex (async, serializes managed install/update/repair operations and pin issuance)
+/// 3. `customization_sync_lock`: std Mutex (synchronous, serializes Client Customization disk+backup transactions)
+/// 4. `fastflag_sync_lock`: std Mutex (synchronous, serializes ClientAppSettings.json disk+backup transactions)
+/// 5. `dispatch_lock`: std Mutex (synchronous, serializes dispatch authorization, OS `effect()` submission, gate disable, shutdown completion boundary, and `execute_command`)
+/// 6. `state`: std Mutex (synchronous, held during state transactions, snapshot reads, and account updates)
+/// 7. Leaf locks (`launch_coordinator`, `launch_pins`, `fastflag_runtime`): std Mutexes; NEVER acquire any higher lock.
+#[derive(Default)]
+struct FastFlagRuntimeDiagnostics {
+    last_sync_error: Option<String>,
+    last_observed_launch_version: Option<String>,
+    launch_version_mismatch: Option<String>,
+}
+
 struct Inner {
     state: Mutex<State>,
     store: Store,
@@ -178,6 +204,13 @@ struct Inner {
     resources: crate::resources::ResourceMonitor,
     journal: crate::diagnostics::Journal,
     fastflag_sync_lock: Mutex<()>,
+    fastflag_runtime: Mutex<FastFlagRuntimeDiagnostics>,
+    customization_sync_lock: Mutex<()>,
+    bootstrapper_op_lock: Arc<tokio::sync::Mutex<()>>,
+    launch_version_metadata: Mutex<Option<bootstrapper::LaunchVersionMetadata>>,
+    bootstrapper_progress: Arc<Mutex<crate::bootstrapper::BootstrapperProgress>>,
+    bootstrapper_cancel: Arc<AtomicBool>,
+    launch_pins: Mutex<bootstrapper::ActiveLaunchState>,
     launch_slot: tokio::sync::Mutex<()>,
     dispatch_lock: Mutex<()>,
     launch_coordinator: Mutex<LaunchCoordinator>,
@@ -208,6 +241,31 @@ struct Inner {
     fastflag_test_override: Mutex<Option<(std::path::PathBuf, Option<String>)>>,
     #[cfg(test)]
     fail_next_fastflag_backup: Arc<AtomicBool>,
+    #[cfg(test)]
+    fail_next_fastflag_sync: Arc<AtomicBool>,
+    #[cfg(test)]
+    fail_next_customization_backup: Arc<AtomicBool>,
+    #[cfg(test)]
+    fail_next_original_capture: Arc<AtomicBool>,
+    #[cfg(test)]
+    abort_before_customization_db_commit: Arc<AtomicBool>,
+    #[cfg(test)]
+    protocol_registry_override:
+        Mutex<Option<Arc<dyn crate::bootstrapper::protocol::ProtocolRegistryStore>>>,
+    #[cfg(test)]
+    bootstrapper_endpoints_override:
+        Mutex<Option<crate::bootstrapper::distribution::DistributionEndpoints>>,
+    #[cfg(test)]
+    bootstrapper_auth_policy_override:
+        Mutex<Option<crate::bootstrapper::integrity::AuthenticodePolicy>>,
+    #[cfg(test)]
+    protocol_launch_hook: Mutex<Option<ProtocolLaunchHook>>,
+    #[cfg(all(windows, test))]
+    product_version_hook: Option<bootstrapper::ProductVersionHook>,
+    #[cfg(all(windows, test))]
+    official_updater_hook: Option<bootstrapper::OfficialUpdaterHook>,
+    #[cfg(all(windows, test))]
+    update_failure_decision_hook: Option<bootstrapper::UpdateFailureDecisionHook>,
 }
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
@@ -285,6 +343,16 @@ impl PendingExit {
 
 const OWNERSHIP_TIMEOUT_ERROR: &str = "Launch tracker has no verified instance. Recovery paused; use Stop, then Start after checking the client";
 const STARTUP_UNRESOLVED_ERROR: &str = "Roblox did not confirm client startup within the readiness window. Automatic launch is paused while watching for a late client; inspect Roblox or use Stop before retrying";
+const FASTFLAGS_BUSY_WAIT_ERROR: &str =
+    "Waiting for the FastFlag configuration operation to finish";
+const CONFIGURATION_BUSY_WAIT_ERROR: &str =
+    "Waiting for the Client Customization configuration operation to finish";
+const LAUNCH_TARGET_CHANGED_WAIT_ERROR: &str =
+    "Roblox installation mode changed during launch preparation; retrying with updated target";
+const LAUNCH_TARGET_UPDATED_WAIT_ERROR: &str =
+    "Roblox installation updated during launch preparation; retrying with updated target";
+const FASTFLAGS_LAUNCH_WARNING: &str =
+    "FastFlags could not be verified for this launch. Review Settings > Roblox.";
 const STARTUP_IN_PROGRESS_WAIT_ERROR: &str = "Roblox startup is still in progress; waiting for verified client ownership before starting the next account";
 const STARTUP_AMBIGUOUS_PROCESS_WAIT_ERROR: &str = "Waiting for an unverified Roblox process to finish startup inspection before launching the next account";
 const STARTUP_AMBIGUOUS_TIMEOUT_ERROR: &str = "Roblox startup verification timed out while an unverified process or bootstrapper remained present. Automatic launch is paused; inspect Roblox or use Stop before retrying";
@@ -840,7 +908,17 @@ impl Engine {
             discord.bot_status("starting", "Connecting to Discord…");
         }
         let initial_launch_allowed = launch_allowed.load(Ordering::Acquire);
-        Ok(Self(Arc::new(Inner {
+        let managed_versions_dir = store.directory.join("roblox").join("Versions");
+        platform::register_managed_versions_root(Some(managed_versions_dir));
+        if let Err(err) =
+            crate::bootstrapper::recovery::recover_interrupted_installs(&store.directory)
+        {
+            journal.record(
+                "bootstrapper_recovery_failed",
+                serde_json::json!({ "error": err }),
+            );
+        }
+        let engine = Self(Arc::new(Inner {
             launch_slot: tokio::sync::Mutex::new(()),
             dispatch_lock: Mutex::new(()),
             launch_coordinator: Mutex::new(LaunchCoordinator::default()),
@@ -871,6 +949,28 @@ impl Engine {
             fastflag_test_override: Mutex::new(None),
             #[cfg(test)]
             fail_next_fastflag_backup: Default::default(),
+            #[cfg(test)]
+            fail_next_fastflag_sync: Default::default(),
+            #[cfg(test)]
+            fail_next_customization_backup: Default::default(),
+            #[cfg(test)]
+            fail_next_original_capture: Default::default(),
+            #[cfg(test)]
+            abort_before_customization_db_commit: Default::default(),
+            #[cfg(test)]
+            protocol_registry_override: Mutex::new(None),
+            #[cfg(test)]
+            bootstrapper_endpoints_override: Mutex::new(None),
+            #[cfg(test)]
+            bootstrapper_auth_policy_override: Mutex::new(None),
+            #[cfg(test)]
+            protocol_launch_hook: Mutex::new(None),
+            #[cfg(all(windows, test))]
+            product_version_hook: None,
+            #[cfg(all(windows, test))]
+            official_updater_hook: None,
+            #[cfg(all(windows, test))]
+            update_failure_decision_hook: None,
             state: Mutex::new(State {
                 active_multi_instance,
                 launch_allowed: initial_launch_allowed,
@@ -893,7 +993,19 @@ impl Engine {
             resources: crate::resources::ResourceMonitor::new(),
             journal,
             fastflag_sync_lock: Mutex::new(()),
-        })))
+            fastflag_runtime: Mutex::new(FastFlagRuntimeDiagnostics::default()),
+            customization_sync_lock: Mutex::new(()),
+            bootstrapper_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            launch_version_metadata: Mutex::new(None),
+            bootstrapper_progress: Arc::new(Mutex::new(
+                crate::bootstrapper::BootstrapperProgress::default(),
+            )),
+            bootstrapper_cancel: Arc::new(AtomicBool::new(false)),
+            launch_pins: Mutex::new(bootstrapper::ActiveLaunchState::default()),
+        }));
+        engine.recover_pending_customization_on_startup();
+        engine.recover_pending_protocol_registration_on_startup();
+        Ok(engine)
     }
     pub fn token(&self) -> &str {
         &self.0.token
@@ -1763,8 +1875,10 @@ impl Engine {
             apply_failure(a, &error);
             let paused = a.status == Status::NeedsAttention;
             let opid = a.operation_id;
-            if paused && let Some(op) = opid.and_then(|id| s.operations.get_mut(&id)) {
-                op.state = "failed".into();
+            if (paused || error.kind == FailureKind::Cancelled)
+                && let Some(op) = opid.and_then(|id| s.operations.get_mut(&id))
+            {
+                op.state = if paused { "failed" } else { "cancelled" }.into();
                 op.error = Some(error.message);
             }
             Ok(())
@@ -2024,7 +2138,7 @@ impl Engine {
                     | Status::Backoff
             )
     }
-    pub(super) fn poll_launch_readiness(&self, waiting_account: &Account, now: Instant) -> bool {
+    fn reconcile_account_startup(&self, waiting_account: Option<&Account>, now: Instant) {
         let mut mark_unresolved = None;
         let mut notify_in_progress = None;
         let prev_candidate = {
@@ -2036,11 +2150,7 @@ impl Engine {
                 .clone()
         };
         let is_resolved = if let Some(prev) = &prev_candidate {
-            if prev.account_id == waiting_account.id {
-                true
-            } else {
-                self.previous_launch_resolved(prev)
-            }
+            self.previous_launch_resolved(prev)
         } else {
             false
         };
@@ -2051,16 +2161,18 @@ impl Engine {
                     && prev_candidate.as_ref().is_some_and(|c| {
                         c.account_id == prev.account_id && c.generation == prev.generation
                     }))
-                    || prev.account_id == waiting_account.id
+                    || waiting_account.is_some_and(|account| prev.account_id == account.id)
                 {
                     coord.last_dispatched = None;
                 } else {
                     let elapsed = now.saturating_duration_since(prev.dispatched_at);
-                    let startup_active = matches!(
-                        prev.stage,
-                        LaunchReadinessStage::BootstrapperStarted
-                            | LaunchReadinessStage::ProcessObserved
-                    ) || coord.bootstrapper_active
+                    let startup_active = waiting_account.is_none()
+                        || matches!(
+                            prev.stage,
+                            LaunchReadinessStage::BootstrapperStarted
+                                | LaunchReadinessStage::ProcessObserved
+                        )
+                        || coord.bootstrapper_active
                         || coord.unverified_processes > 0
                         || coord.inaccessible_processes > 0;
                     if startup_active {
@@ -2077,7 +2189,7 @@ impl Engine {
                                     "tracker": prev.tracker.parse::<u64>().ok(),
                                     "stage": prev.stage,
                                     "wait_ms": elapsed.as_millis(),
-                                    "next_account_id": waiting_account.id.parse::<u64>().ok(),
+                                    "next_account_id": waiting_account.and_then(|a| a.id.parse::<u64>().ok()),
                                     "reason": "startup_process_active_waiting_for_ownership",
                                 }),
                             );
@@ -2108,15 +2220,26 @@ impl Engine {
                     a.last_error = Some(STARTUP_IN_PROGRESS_WAIT_ERROR.into());
                 }
             });
-            let _ = self.update(&waiting_account.id, waiting_account.generation, |a| {
-                if a.process.is_none() && a.tracker.is_none() {
-                    a.last_error = Some(STARTUP_IN_PROGRESS_WAIT_ERROR.into());
-                }
-            });
+            if let Some(waiting_account) = waiting_account {
+                let _ = self.update(&waiting_account.id, waiting_account.generation, |a| {
+                    if a.process.is_none() && a.tracker.is_none() {
+                        a.last_error = Some(STARTUP_IN_PROGRESS_WAIT_ERROR.into());
+                    }
+                });
+            }
         }
         if let Some((prev, reason, wait_ms)) = mark_unresolved {
-            self.mark_startup_unresolved(&prev, reason, wait_ms, Some(&waiting_account.id));
+            self.mark_startup_unresolved(
+                &prev,
+                reason,
+                wait_ms,
+                waiting_account.map(|a| a.id.as_str()),
+            );
         }
+    }
+
+    pub(super) fn poll_launch_readiness(&self, waiting_account: &Account, now: Instant) -> bool {
+        self.reconcile_account_startup(Some(waiting_account), now);
         let mut notify_ambiguous = false;
         let mut notify_ambiguous_timeout = false;
         let ready = {
@@ -2124,7 +2247,7 @@ impl Engine {
             let has_unverified = coord.unverified_processes > 0
                 || coord.inaccessible_processes > 0
                 || coord.bootstrapper_active;
-            if coord.last_dispatched.is_some() {
+            if coord.last_dispatched.is_some() || coord.browser_startup.is_some() {
                 coord.ambiguous_first_seen = None;
                 coord.ambiguous_timeout_logged_for = None;
                 false
@@ -2436,6 +2559,31 @@ impl Engine {
                 return;
             }
         };
+        let preparation = if account.status == Status::Backoff {
+            self.prepare_launch_target(false).await
+        } else {
+            self.prepare_interactive_launch(false, None).await
+        };
+        let launch_lease = match preparation {
+            Ok(lease) => lease,
+            Err(err) => {
+                let error = if account.status == Status::Backoff
+                    && account.transient_failures >= 4
+                    && err.kind == crate::bootstrapper::error::ErrorKind::Network
+                {
+                    Failure::new(
+                        FailureKind::Unsupported,
+                        &format!(
+                            "Roblox update needs attention. Check your connection and start the account to retry. {err}"
+                        ),
+                    )
+                } else {
+                    bootstrapper_launch_failure(err)
+                };
+                self.failure(&account.id, account.generation, error);
+                return;
+            }
+        };
         let uri = match self.0.roblox.launch_uri(&cookie, &target, &tracker).await {
             Ok(uri) => uri,
             Err(e) => {
@@ -2604,7 +2752,13 @@ impl Engine {
             }
             if matches!(
                 a.last_error.as_deref(),
-                Some(STARTUP_IN_PROGRESS_WAIT_ERROR) | Some(STARTUP_AMBIGUOUS_PROCESS_WAIT_ERROR)
+                Some(STARTUP_IN_PROGRESS_WAIT_ERROR)
+                    | Some(STARTUP_AMBIGUOUS_PROCESS_WAIT_ERROR)
+                    | Some(FASTFLAGS_BUSY_WAIT_ERROR)
+                    | Some(CONFIGURATION_BUSY_WAIT_ERROR)
+                    | Some(LAUNCH_TARGET_CHANGED_WAIT_ERROR)
+                    | Some(LAUNCH_TARGET_UPDATED_WAIT_ERROR)
+                    | Some(FASTFLAGS_LAUNCH_WARNING)
             ) {
                 a.last_error = None;
             }
@@ -2645,9 +2799,12 @@ impl Engine {
         if let Some(hook) = &self.0.pre_dispatch_hook {
             hook(&account.id, current_account.generation, &tracker);
         }
-        self.sync_fastflags_before_launch();
-        let launched =
-            self.submit_launch_with_wait(&current_account, &target, slot_wait_ms, || {
+        let launched = self.submit_launch_with_wait(
+            &current_account,
+            &target,
+            &launch_lease.target,
+            slot_wait_ms,
+            || {
                 #[cfg(test)]
                 if let Some(hook) = &self.0.launch_hook {
                     return hook(&uri, &account.id);
@@ -2656,8 +2813,16 @@ impl Engine {
                 if let Some(result) = &self.0.launch_result {
                     return result.clone();
                 }
-                platform::launch_for(&uri, &account.id)
-            });
+                if launch_lease.target.dispatch_direct_executable
+                    && let Some(ref exe) = launch_lease.target.executable_path
+                {
+                    platform::launch_managed_player(exe, &uri)
+                } else {
+                    platform::launch_for(&uri, &account.id)
+                }
+            },
+        );
+        drop(launch_lease);
         if launched.is_ok() {
             let dispatched_at = self.now();
             {
@@ -2735,7 +2900,8 @@ impl Engine {
         target: &Target,
         effect: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.submit_launch_with_wait(account, target, 0, effect)
+        let prepared = self.prepared_launch_target_for_test();
+        self.submit_launch_with_wait(account, target, &prepared, 0, effect)
     }
     fn check_dispatch_authorization(
         state: &State,
@@ -2783,6 +2949,7 @@ impl Engine {
         generation: Uuid,
         tracker: &str,
         operation_id: Option<Uuid>,
+        defer_message: Option<&'static str>,
     ) -> Result<(), String> {
         let context = serde_json::json!({
             "account_id": account_id.parse::<u64>().ok(),
@@ -2830,6 +2997,10 @@ impl Engine {
                 if clear_tracker {
                     account.tracker = None;
                     account.ownership_deadline = None;
+                    if let Some(msg) = defer_message {
+                        account.next_retry = Some(Utc::now() + ChronoDuration::seconds(1));
+                        account.last_error = Some(msg.into());
+                    }
                     if account.desired_running && account.status == Status::Launching {
                         account.status = if state.network_suspended {
                             Status::Backoff
@@ -2886,12 +3057,20 @@ impl Engine {
         reason: &str,
         is_shutdown: bool,
     ) -> Result<(), String> {
+        let defer_message = match reason {
+            "fastflags_busy" => Some(FASTFLAGS_BUSY_WAIT_ERROR),
+            "configuration_busy" => Some(CONFIGURATION_BUSY_WAIT_ERROR),
+            "launch_target_mode_changed" => Some(LAUNCH_TARGET_CHANGED_WAIT_ERROR),
+            "launch_target_updated" => Some(LAUNCH_TARGET_UPDATED_WAIT_ERROR),
+            _ => None,
+        };
         if let Some(tracker) = account.tracker.as_deref() {
             self.cleanup_unsubmitted_launch(
                 &account.id,
                 account.generation,
                 tracker,
                 account.operation_id,
+                defer_message,
             )
             .map_err(|error| {
                 format!("Launch cancelled before dispatch: reservation cleanup failed: {error}")
@@ -2911,6 +3090,13 @@ impl Engine {
                 }),
             );
             return Err(LAUNCH_COORDINATION_ERROR.into());
+        }
+
+        if reason == "launch_target_integrity_changed" {
+            self.failure(&account.id, account.generation, Failure::new(
+                FailureKind::Unsupported,
+                "Roblox installation verification changed before launch. Repair the installation and start the account again.",
+            ));
         }
 
         self.0.journal.record(
@@ -2933,6 +3119,7 @@ impl Engine {
         &self,
         account: &Account,
         target: &Target,
+        prepared: &bootstrapper::PreparedLaunchTarget,
         wait_ms: u128,
         effect: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
@@ -2971,6 +3158,96 @@ impl Engine {
             );
         }
 
+        // The installation-wide settings transactions and protocol handoff must
+        // not overlap a configuration writer. Acquire in strict lock order
+        // (`customization_sync_lock` -> `fastflag_sync_lock`) and defer contention
+        // before taking `dispatch_lock` so Stop and shutdown can still proceed.
+        let customization_guard = match self.0.customization_sync_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return self.handle_launch_cancellation(
+                    account,
+                    wait_ms,
+                    "configuration_busy",
+                    false,
+                );
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        let (fastflags_guard, fastflag_lock_poisoned) = match self.0.fastflag_sync_lock.try_lock() {
+            Ok(guard) => (guard, false),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                drop(customization_guard);
+                return self.handle_launch_cancellation(account, wait_ms, "fastflags_busy", false);
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => (error.into_inner(), true),
+        };
+
+        if let Err(reason) = self.revalidate_prepared_launch_target(prepared) {
+            drop(fastflags_guard);
+            drop(customization_guard);
+            if reason == "launch_target_missing" {
+                if let Some(tracker) = account.tracker.as_deref() {
+                    let _ = self.cleanup_unsubmitted_launch(
+                        &account.id,
+                        account.generation,
+                        tracker,
+                        account.operation_id,
+                        None,
+                    );
+                }
+                return Err("Prepared Roblox executable is no longer available on disk.".into());
+            }
+            return self.handle_launch_cancellation(account, wait_ms, reason, false);
+        }
+
+        if let Err(err) = self.sync_customization_for_target_locked(
+            prepared.versions_root.as_deref(),
+            &prepared.installation,
+        ) {
+            if prepared.install_mode == crate::bootstrapper::InstallMode::Managed {
+                return Err(format!(
+                    "Managed Roblox launch blocked by Client Customization: {err}"
+                ));
+            }
+            self.0.journal.record(
+                "customization_launch_sync_skipped",
+                serde_json::json!({
+                    "account_id": account.id.parse::<u64>().ok(),
+                    "operation_id": account.operation_id,
+                    "generation": account.generation,
+                    "reason": err,
+                }),
+            );
+        }
+
+        let sync_warning = if fastflag_lock_poisoned {
+            Some("configuration_lock_poisoned")
+        } else {
+            self.sync_fastflags_for_target_locked(
+                prepared.versions_root.as_deref(),
+                &prepared.installation,
+            )
+            .err()
+        };
+        if let Some(reason) = sync_warning {
+            if prepared.install_mode == crate::bootstrapper::InstallMode::Managed {
+                return Err(format!(
+                    "Managed Roblox launch blocked by FastFlags ({reason})."
+                ));
+            }
+            self.0.journal.record(
+                "fastflags_launch_sync_skipped",
+                serde_json::json!({
+                    "account_id": account.id.parse::<u64>().ok(),
+                    "operation_id": account.operation_id,
+                    "generation": account.generation,
+                    "reason": reason,
+                    "dispatch_policy": "use_existing_configuration",
+                }),
+            );
+        }
+
         let _dispatch = self.0.dispatch_lock.lock().unwrap();
 
         let final_check = {
@@ -2984,7 +3261,29 @@ impl Engine {
         };
 
         if let Err((reason, is_shutdown)) = final_check {
+            drop(_dispatch);
+            drop(fastflags_guard);
+            drop(customization_guard);
             return self.handle_launch_cancellation(account, wait_ms, reason, is_shutdown);
+        }
+
+        if let Err(reason) = self.revalidate_prepared_launch_target(prepared) {
+            drop(_dispatch);
+            drop(fastflags_guard);
+            drop(customization_guard);
+            if reason == "launch_target_missing" {
+                if let Some(tracker) = account.tracker.as_deref() {
+                    let _ = self.cleanup_unsubmitted_launch(
+                        &account.id,
+                        account.generation,
+                        tracker,
+                        account.operation_id,
+                        None,
+                    );
+                }
+                return Err("Prepared Roblox executable is no longer available on disk.".into());
+            }
+            return self.handle_launch_cancellation(account, wait_ms, reason, false);
         }
 
         // No URI, cookie, ticket, private link or command line reaches the journal.
@@ -3011,10 +3310,21 @@ impl Engine {
                 "stage": "result",
                 "wait_ms": wait_ms,
                 "accepted_by_os": result.is_ok(),
+                "fastflags_sync_warning": sync_warning,
                 "reason": result.as_ref().err().map(|e| crate::diagnostics::reason(e)),
                 "error_code": result.as_ref().err().and_then(|e| crate::diagnostics::error_code(e)),
             }),
         );
+        drop(_dispatch);
+        drop(fastflags_guard);
+        drop(customization_guard);
+        if result.is_ok() && sync_warning.is_some() {
+            let _ = self.update(&account.id, account.generation, |current| {
+                if current.tracker == account.tracker && current.status == Status::Launching {
+                    current.last_error = Some(FASTFLAGS_LAUNCH_WARNING.into());
+                }
+            });
+        }
         result
     }
     fn expire_unowned_launches(&self, now: chrono::DateTime<Utc>) {
@@ -3149,6 +3459,16 @@ impl Engine {
             coord.unverified_processes = uninspected;
             coord.inaccessible_processes = inaccessible;
             coord.bootstrapper_active = bootstrapper_active;
+            if complete
+                && !bootstrapper_active
+                && let Some(pending) = coord.browser_startup.as_ref()
+                && (players.iter().any(|player| player.pid == pending.pid)
+                    || now.saturating_duration_since(pending.dispatched_at)
+                        >= self.0.startup_verification_timeout)
+            {
+                coord.browser_startup = None;
+                self.0.wake.notify_waiters();
+            }
             if uninspected == 0 && inaccessible == 0 && !bootstrapper_active {
                 coord.ambiguous_logged_for = None;
                 coord.ambiguous_first_seen = None;
@@ -3260,7 +3580,11 @@ impl Engine {
             );
             if matches.len() == 1 {
                 let identity = matches[0].identity(account.generation);
-                if self.attach_player(&account, identity, players).is_ok() {
+                if self
+                    .attach_player(&account, identity.clone(), players)
+                    .is_ok()
+                {
+                    self.verify_launched_player_version(identity.pid);
                     attached_any = true;
                 }
             } else if matches.len() > 1 {
@@ -3351,13 +3675,15 @@ impl Engine {
                     && a.status != Status::Stopped
                     && a.status != Status::Stopping
             });
+            let launch_slot_in_use = self.0.launch_slot.try_lock().is_err();
             let coord_needs_discovery = {
                 let coord = self.0.launch_coordinator.lock().unwrap();
-                (coord.unverified_processes > 0
-                    || coord.inaccessible_processes > 0
-                    || coord.bootstrapper_active
-                    || coord.last_dispatched.is_some())
-                    && (has_waiting_launch || has_unresolved_launch)
+                coord.browser_startup.is_some()
+                    || ((coord.last_dispatched.is_some()
+                        || coord.unverified_processes > 0
+                        || coord.inaccessible_processes > 0
+                        || coord.bootstrapper_active)
+                        && (has_waiting_launch || has_unresolved_launch || launch_slot_in_use))
             };
             let should_discover = has_unresolved_launch
                 || !retired.is_empty()
@@ -4214,6 +4540,13 @@ impl Engine {
                     op.state = "failed".into();
                     op.error = error;
                 }
+                #[cfg(windows)]
+                if confirmed
+                    && signal == Signal::ClientUpdateRequired
+                    && let Some(version) = platform::owned_player_version_dir(identity)
+                {
+                    state.database.bootstrapper.required_update_versions.insert(version);
+                }
                 Ok(connected)
             })
             .unwrap_or(false);
@@ -4795,6 +5128,23 @@ fn snapshot(s: &State) -> Snapshot {
         include_beta_updates: s.database.include_beta_updates,
     }
 }
+fn bootstrapper_launch_failure(error: crate::bootstrapper::error::BootstrapperError) -> Failure {
+    use crate::bootstrapper::error::ErrorKind;
+
+    let kind = match error.kind {
+        ErrorKind::Network => FailureKind::Network,
+        ErrorKind::Timeout | ErrorKind::Unavailable | ErrorKind::Contention => FailureKind::Other,
+        ErrorKind::RateLimited => FailureKind::RateLimit,
+        #[cfg(windows)]
+        ErrorKind::ManualUpdate => FailureKind::Unsupported,
+        ErrorKind::Integrity | ErrorKind::Compatibility | ErrorKind::Configuration => {
+            FailureKind::Unsupported
+        }
+        ErrorKind::Cancelled => FailureKind::Cancelled,
+    };
+    Failure::new(kind, &error.to_string())
+}
+
 fn apply_failure(a: &mut Account, error: &Failure) {
     let cooldown = active_cooldown(a).then(|| (a.next_retry, a.recovery_reason.clone()));
     a.close_intent = None;
@@ -4802,6 +5152,12 @@ fn apply_failure(a: &mut Account, error: &Failure) {
     a.last_error = Some(error.message.clone());
     a.connected_since = None;
     a.disconnected_since = None;
+    if error.kind == FailureKind::Cancelled {
+        a.desired_running = false;
+        a.status = Status::Stopped;
+        a.next_retry = None;
+        return;
+    }
     if error.kind == FailureKind::Network {
         a.transient_failures = a.transient_failures.saturating_add(1);
         let base = [2u64, 5, 10, 20, 30][a.transient_failures.saturating_sub(1).min(4) as usize];
@@ -4876,6 +5232,253 @@ fn apply_failure(a: &mut Account, error: &Failure) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fastflags_busy_defers_dispatch_and_releases_the_launch_reservation() {
+        let (engine, path) = fixture(1);
+        engine.command("1", "start").unwrap();
+        let generation = engine.snapshot().accounts[0].generation;
+        engine
+            .update("1", generation, |account| {
+                account.tracker = Some("123456789012".into());
+                account.ownership_deadline = Some(Utc::now() + ChronoDuration::seconds(90));
+            })
+            .unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let versions = path.join("Versions");
+        let player = versions.join("version-a");
+        std::fs::create_dir_all(&player).unwrap();
+        std::fs::write(player.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        engine.set_fastflag_test_override(versions, Some("version-a".into()));
+        let settings = player.join("ClientSettings/ClientAppSettings.json");
+        let (locked, ready) = std::sync::mpsc::sync_channel(0);
+        let (release, done) = std::sync::mpsc::channel();
+        let writer = engine.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = writer.0.fastflag_sync_lock.lock().unwrap();
+            locked.send(()).unwrap();
+            done.recv_timeout(Duration::from_secs(10)).unwrap();
+            drop(_guard);
+            writer
+                .save_fastflags(fastflags::SaveFastFlagsRequest {
+                    sync_enabled: true,
+                    flags: std::collections::BTreeMap::from([(
+                        "FIntDebugForceMSAASamples".into(),
+                        "2".into(),
+                    )]),
+                    expected_revision: Some(0),
+                    conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+                })
+                .unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        let result = engine.submit_launch(&account, target, || {
+            Err("dispatch must wait for the configuration operation".into())
+        });
+        release.send(()).unwrap();
+        worker.join().unwrap();
+
+        assert_eq!(
+            result.unwrap_err(),
+            "Launch cancelled before dispatch: fastflags_busy"
+        );
+        let queued = engine.snapshot().accounts.remove(0);
+        assert!(queued.desired_running);
+        assert_eq!(queued.failures, 0);
+        assert!(queued.tracker.is_none());
+        assert!(queued.ownership_deadline.is_none());
+        assert_eq!(
+            queued.last_error.as_deref(),
+            Some(FASTFLAGS_BUSY_WAIT_ERROR)
+        );
+        assert!(launch_ready(&queued, queued.next_retry.unwrap()));
+        assert!(engine.0.journal.recent().iter().any(|row| {
+            row["event"] == "launch_cancelled" && row["details"]["reason"] == "fastflags_busy"
+        }));
+        assert!(
+            !engine
+                .0
+                .journal
+                .recent()
+                .iter()
+                .any(|row| row["event"] == "launch_submitted")
+        );
+        assert!(
+            engine
+                .submit_launch(&queued, target, || {
+                    let disk: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+                    assert_eq!(disk["FIntDebugForceMSAASamples"], "2");
+                    Ok(())
+                })
+                .is_ok()
+        );
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn fastflags_configuration_lock_stays_held_through_dispatch() {
+        let (engine, path) = fixture(1);
+        engine.command("1", "start").unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let versions = path.join("Versions");
+        for version in ["version-a", "version-b"] {
+            let player = versions.join(version);
+            std::fs::create_dir_all(&player).unwrap();
+            std::fs::write(player.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        }
+        engine.set_fastflag_test_override(versions.clone(), Some("version-a".into()));
+        engine
+            .save_fastflags(fastflags::SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: std::collections::BTreeMap::from([(
+                    "FIntDebugForceMSAASamples".into(),
+                    "2".into(),
+                )]),
+                expected_revision: None,
+                conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        engine.set_fastflag_test_override(versions.clone(), Some("version-b".into()));
+        engine.fail_next_database_save_for_test();
+        let new_settings = versions.join("version-b/ClientSettings/ClientAppSettings.json");
+
+        let writer = engine.clone();
+        engine
+            .submit_launch(&account, target, || {
+                assert!(
+                    !new_settings.exists(),
+                    "failed sync must roll back before dispatch"
+                );
+                assert!(
+                    engine
+                        .0
+                        .journal
+                        .recent()
+                        .iter()
+                        .any(|row| { row["event"] == "fastflags_launch_sync_skipped" })
+                );
+                let blocked = std::thread::spawn(move || {
+                    matches!(
+                        writer.0.fastflag_sync_lock.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    )
+                });
+                assert!(blocked.join().unwrap());
+                Ok(())
+            })
+            .unwrap();
+        assert!(engine.0.fastflag_sync_lock.try_lock().is_ok());
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn managed_account_launch_does_not_dispatch_when_fastflag_sync_fails() {
+        use crate::bootstrapper::installation::ManagedLayout;
+        use crate::bootstrapper::{BootstrapperInstallState, InstallMode};
+        use std::cell::Cell;
+
+        let (engine, path) = fixture(1);
+        let layout = ManagedLayout::from_data_dir(&path);
+        let version = "version-managed-test";
+        let version_dir = layout.version_dir(version);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(version_dir.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        layout
+            .save_state(&BootstrapperInstallState {
+                active_version_guid: Some(version.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        engine
+            .update_bootstrapper_settings(bootstrapper::UpdateBootstrapperRequest {
+                install_mode: Some(InstallMode::Managed),
+                ..Default::default()
+            })
+            .unwrap();
+        engine
+            .save_fastflags(fastflags::SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: std::collections::BTreeMap::from([(
+                    "FIntDebugForceMSAASamples".into(),
+                    "2".into(),
+                )]),
+                expected_revision: None,
+                conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        engine.command("1", "start").unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let dispatches = Cell::new(0);
+        let dispatch = || {
+            dispatches.set(dispatches.get() + 1);
+            Ok(())
+        };
+
+        engine
+            .0
+            .fail_next_fastflag_sync
+            .store(true, Ordering::SeqCst);
+        let error = engine
+            .submit_launch(&account, target, dispatch)
+            .unwrap_err();
+        assert!(error.contains("sync_write_failed"), "{error}");
+        assert_eq!(dispatches.get(), 0);
+        engine.submit_launch(&account, target, dispatch).unwrap();
+        assert_eq!(dispatches.get(), 1);
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn fastflags_same_version_external_edit_is_reported_at_dispatch() {
+        let (engine, path) = fixture(1);
+        engine.command("1", "start").unwrap();
+        let account = engine.snapshot().accounts.remove(0);
+        let target = account.target.as_ref().unwrap();
+        let versions = path.join("Versions");
+        let player = versions.join("version-a");
+        std::fs::create_dir_all(&player).unwrap();
+        std::fs::write(player.join("RobloxPlayerBeta.exe"), b"fixture-player").unwrap();
+        engine.set_fastflag_test_override(versions, Some("version-a".into()));
+        engine
+            .save_fastflags(fastflags::SaveFastFlagsRequest {
+                sync_enabled: true,
+                flags: std::collections::BTreeMap::from([(
+                    "FIntDebugForceMSAASamples".into(),
+                    "2".into(),
+                )]),
+                expected_revision: Some(0),
+                conflict_policy: crate::fastflags::ConflictPolicy::RequireClean,
+            })
+            .unwrap();
+        let settings = player.join("ClientSettings/ClientAppSettings.json");
+        let external = br#"{"FIntDebugForceMSAASamples":"4"}"#;
+        std::fs::write(&settings, external).unwrap();
+
+        engine
+            .submit_launch(&account, target, || {
+                assert_eq!(std::fs::read(&settings).unwrap(), external);
+                assert!(engine.0.journal.recent().iter().any(|row| {
+                    row["event"] == "fastflags_launch_sync_skipped"
+                        && row["details"]["reason"] == "external_configuration"
+                }));
+                Ok(())
+            })
+            .unwrap();
+
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn recovery_journal_correlates_commands_launches_signals_and_pause_without_secrets() {
         let (engine, path) = fixture(1);

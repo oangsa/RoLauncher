@@ -64,6 +64,21 @@
 | POST | `/v1/settings/fastflags/import-external` | Read and validate the active installation's existing `ClientAppSettings.json` without mutating state |
 | POST | `/v1/settings/fastflags/backups` | Create a manual FastFlag backup including any current `ClientAppSettings.json` bytes |
 | POST | `/v1/settings/fastflags/backups/NAME/restore` | Restore a FastFlag backup (including prior raw disk snapshot when `sync_enabled` was off) |
+| GET / PUT | `/v1/settings/customization` | Inspect or save cosmetic customization config, slot catalog, installed font families, and sync status |
+| POST | `/v1/settings/customization/import-asset` | Validate and import a local cursor, font, emoji, or sound file into managed storage |
+| GET | `/v1/settings/customization/assets/FILE` | Serve SHA-256-verified managed asset bytes for UI preview |
+| GET | `/v1/settings/customization/default-preview/SLOT` | Serve default Roblox cursor PNG bytes (`204` if unavailable) |
+| POST | `/v1/settings/customization/reset` | Back up current customization, clear slots, and restore backed-up Roblox originals |
+| POST | `/v1/settings/customization/backups` | Create a manual customization configuration backup |
+| POST | `/v1/settings/customization/backups/NAME/restore` | Restore a customization backup |
+| POST | `/v1/settings/customization/export` | Export `.rocustom.json` package or standard Roblox `content/` overlay `.zip` |
+| POST | `/v1/settings/customization/import-package` | Validate and import a `.rocustom.json` package into draft |
+| GET / PATCH | `/v1/settings/bootstrapper` | View Roblox installation state or set installation mode and options |
+| POST | `/v1/settings/bootstrapper/check` | Check for updates after any active installation work completes |
+| POST | `/v1/settings/bootstrapper/install`, `/repair`, `/reinstall` | Start the requested operation or report that Roblox installation work is already in progress |
+| GET | `/v1/settings/bootstrapper/progress` | Current operation phase, cancellation availability, and outcome |
+
+On Windows, a standalone `PATCH /v1/settings/bootstrapper` with `{"restore_protocol_registration":true}` explicitly restores an enabled Roblox browser integration when the updater is idle. It preserves registrations belonging to other applications.
 
 ## Records and operations
 
@@ -73,6 +88,7 @@
 - `status: "stopping"` means Stop was accepted while an owned process or cancelled launch remains unresolved; the operation stays queued.
 - `stopped` requires confirmed exit and resolved cancelled launches; denied or failed closes report a failed operation and preserve client evidence.
 - Target edits apply at the next launch. Start/Stop are idempotent; conflicting pending Restart is rejected.
+- Managed launches report FastFlag or Client Customization synchronization errors before submitting a Player process.
 
 ```powershell
 $headers = @{ Authorization = 'Bearer YOUR_TOKEN' }

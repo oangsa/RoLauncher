@@ -96,6 +96,75 @@ pub fn router(engine: Engine) -> Router {
             "/v1/settings/fastflags/backups/{name}/restore",
             post(fastflags_backup_restore),
         )
+        .route(
+            "/v1/settings/customization",
+            get(customization_get).put(customization_save),
+        )
+        .route(
+            "/v1/settings/customization/import-asset",
+            post(customization_import_asset),
+        )
+        .route(
+            "/v1/settings/customization/assets/{file}",
+            get(customization_asset_bytes),
+        )
+        .route(
+            "/v1/settings/customization/default-preview/{slot}",
+            get(customization_default_preview),
+        )
+        .route(
+            "/v1/settings/customization/reset",
+            post(customization_reset),
+        )
+        .route(
+            "/v1/settings/customization/backups",
+            post(customization_backup_create),
+        )
+        .route(
+            "/v1/settings/customization/backups/{name}/restore",
+            post(customization_backup_restore),
+        )
+        .route(
+            "/v1/settings/customization/export",
+            post(customization_export),
+        )
+        .route(
+            "/v1/settings/customization/import-package",
+            post(customization_import_package),
+        )
+        .route(
+            "/v1/settings/bootstrapper",
+            get(bootstrapper_get).patch(bootstrapper_update),
+        )
+        .route("/v1/settings/bootstrapper/check", post(bootstrapper_check))
+        .route(
+            "/v1/settings/bootstrapper/install",
+            post(bootstrapper_install),
+        )
+        .route(
+            "/v1/settings/bootstrapper/repair",
+            post(bootstrapper_repair),
+        )
+        .route(
+            "/v1/settings/bootstrapper/reinstall",
+            post(bootstrapper_reinstall),
+        )
+        .route(
+            "/v1/settings/bootstrapper/cancel",
+            post(bootstrapper_cancel),
+        )
+        .route(
+            "/v1/settings/bootstrapper/cache/clear",
+            post(bootstrapper_cache_clear),
+        )
+        .route(
+            "/v1/settings/bootstrapper/progress",
+            get(bootstrapper_progress),
+        )
+        .route(
+            "/v1/bootstrapper/protocol-launch",
+            post(bootstrapper_protocol_launch),
+        )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(engine.clone(), authenticate))
         .with_state(engine)
@@ -1180,5 +1249,260 @@ async fn fastflags_backup_restore(
         .map_err(error)?;
     Ok(Json(serde_json::to_value(view).map_err(|_| {
         error("Unable to encode FastFlag state".into())
+    })?))
+}
+
+async fn customization_get(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.customization_view())
+        .await
+        .map_err(|_| error("Customization inspection task failed".into()))?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_save(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::SaveCustomizationRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.save_customization(req))
+        .await
+        .map_err(|_| error("Customization save task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_import_asset(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::ImportAssetRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let res = tokio::task::spawn_blocking(move || engine.import_customization_asset(req))
+        .await
+        .map_err(|_| error("Customization import task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(res).map_err(|_| {
+        error("Unable to encode imported asset".into())
+    })?))
+}
+
+async fn customization_asset_bytes(
+    State(engine): State<Engine>,
+    Path(file): Path<String>,
+) -> Result<Response, ApiError> {
+    let (bytes, mime) =
+        tokio::task::spawn_blocking(move || engine.read_customization_asset_bytes(&file))
+            .await
+            .map_err(|_| error("Customization asset read task failed".into()))?
+            .map_err(error)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", mime)
+        .header("cache-control", "no-store")
+        .body(axum::body::Body::from(bytes))
+        .map_err(|_| error("Unable to build asset response".into()))
+}
+
+async fn customization_default_preview(
+    State(engine): State<Engine>,
+    Path(slot): Path<String>,
+) -> Result<Response, ApiError> {
+    let maybe_bytes =
+        tokio::task::spawn_blocking(move || engine.read_default_cursor_preview_bytes(&slot))
+            .await
+            .map_err(|_| error("Default preview task failed".into()))?
+            .map_err(error)?;
+    match maybe_bytes {
+        Some(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "image/png")
+            .header("cache-control", "no-store")
+            .body(axum::body::Body::from(bytes))
+            .map_err(|_| error("Unable to build default preview response".into())),
+        None => Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(axum::body::Body::empty())
+            .map_err(|_| error("Unable to build empty preview response".into())),
+    }
+}
+
+async fn customization_reset(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.reset_customization())
+        .await
+        .map_err(|_| error("Customization reset task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_backup_create(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.create_customization_backup())
+        .await
+        .map_err(|_| error("Customization backup task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_backup_restore(
+    State(engine): State<Engine>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.restore_customization_backup(&name))
+        .await
+        .map_err(|_| error("Customization restore task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode customization state".into())
+    })?))
+}
+
+async fn customization_export(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::ExportPackageRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let msg = tokio::task::spawn_blocking(move || engine.export_customization_package(req))
+        .await
+        .map_err(|_| error("Customization export task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::json!({ "message": msg })))
+}
+
+async fn customization_import_package(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::customization::ImportPackageRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let res = tokio::task::spawn_blocking(move || engine.import_customization_package(req))
+        .await
+        .map_err(|_| error("Customization package import task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(res).map_err(|_| {
+        error("Unable to encode imported package".into())
+    })?))
+}
+
+async fn bootstrapper_get(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.bootstrapper_view())
+        .await
+        .map_err(|_| error("Unable to read bootstrapper state".into()))?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode bootstrapper state".into())
+    })?))
+}
+
+async fn bootstrapper_update(
+    State(engine): State<Engine>,
+    Json(req): Json<crate::engine::bootstrapper::UpdateBootstrapperRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.update_bootstrapper_settings(req))
+        .await
+        .map_err(|_| error("Bootstrapper settings task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode bootstrapper state".into())
+    })?))
+}
+
+async fn bootstrapper_check(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = engine.check_bootstrapper_updates().await.map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode bootstrapper state".into())
+    })?))
+}
+
+async fn bootstrapper_install(
+    State(engine): State<Engine>,
+    req: Option<Json<crate::engine::bootstrapper::InstallBootstrapperRequest>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let prefer_migration = req
+        .map(|Json(r)| r.prefer_official_migration)
+        .unwrap_or(true);
+    let progress = engine
+        .start_bootstrapper_operation(prefer_migration, false)
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(progress).map_err(|_| {
+        error("Unable to encode bootstrapper progress".into())
+    })?))
+}
+
+async fn bootstrapper_repair(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let progress = engine
+        .start_bootstrapper_operation(false, false)
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(progress).map_err(|_| {
+        error("Unable to encode bootstrapper progress".into())
+    })?))
+}
+
+async fn bootstrapper_reinstall(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let progress = engine
+        .start_bootstrapper_operation(false, true)
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(progress).map_err(|_| {
+        error("Unable to encode bootstrapper progress".into())
+    })?))
+}
+
+async fn bootstrapper_cancel(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let progress = engine.cancel_bootstrapper_operation();
+    Ok(Json(serde_json::to_value(progress).map_err(|_| {
+        error("Unable to encode bootstrapper progress".into())
+    })?))
+}
+
+async fn bootstrapper_cache_clear(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let view = tokio::task::spawn_blocking(move || engine.clear_bootstrapper_cache())
+        .await
+        .map_err(|_| error("Bootstrapper cache clear task failed".into()))?
+        .map_err(error)?;
+    Ok(Json(serde_json::to_value(view).map_err(|_| {
+        error("Unable to encode bootstrapper state".into())
+    })?))
+}
+
+#[derive(Deserialize)]
+struct ProtocolLaunchRequest {
+    uri: String,
+}
+
+async fn bootstrapper_protocol_launch(
+    State(engine): State<Engine>,
+    Json(mut req): Json<ProtocolLaunchRequest>,
+) -> Result<StatusCode, ApiError> {
+    let uri = zeroize::Zeroizing::new(std::mem::take(&mut req.uri));
+    engine
+        .prepare_and_launch_protocol_uri(&uri)
+        .await
+        .map(|_| StatusCode::NO_CONTENT)
+        .map_err(error)
+}
+
+async fn bootstrapper_progress(
+    State(engine): State<Engine>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let progress = engine.bootstrapper_progress();
+    Ok(Json(serde_json::to_value(progress).map_err(|_| {
+        error("Unable to encode bootstrapper progress".into())
     })?))
 }

@@ -36,6 +36,7 @@ pub fn button(
     density: &DensityTokens,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let label: SharedString = label.into();
     button_surface(
         id,
         variant,
@@ -45,7 +46,8 @@ pub fn button(
         density,
         on_press,
     )
-    .child(label.into())
+    .aria_label(label.clone())
+    .child(label)
     .into_any_element()
 }
 
@@ -62,7 +64,7 @@ pub fn icon(glyph: &'static str, size: f32) -> Div {
 pub fn icon_button(
     id: impl Into<ElementId>,
     glyph: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     variant: ButtonVariant,
     disabled: bool,
     compact: bool,
@@ -71,7 +73,9 @@ pub fn icon_button(
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = *theme;
+    let label = label.into();
     button_surface(id, variant, disabled, compact, &theme, density, on_press)
+        .aria_label(label.clone())
         .w(px(if compact {
             30.0
         } else {
@@ -79,19 +83,26 @@ pub fn icon_button(
         }))
         .px(px(0.0))
         .flex_shrink_0()
-        .tooltip(move |_, cx| cx.new(|_| IconTooltip { label, theme }).into())
+        .tooltip(move |_, cx| {
+            cx.new(|_| IconTooltip {
+                label: label.clone(),
+                theme,
+            })
+            .into()
+        })
         .child(icon(glyph, 16.0))
         .into_any_element()
 }
 
 struct IconTooltip {
-    label: &'static str,
+    label: SharedString,
     theme: AppTheme,
 }
 
 impl gpui::Render for IconTooltip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
+            .max_w(px(300.0))
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(4.0))
@@ -100,7 +111,7 @@ impl gpui::Render for IconTooltip {
             .bg(self.theme.bg_dialog)
             .text_size(px(12.0))
             .text_color(self.theme.text_primary)
-            .child(self.label)
+            .child(self.label.clone())
     }
 }
 
@@ -109,7 +120,7 @@ fn button_height(density: &DensityTokens, compact: bool) -> f32 {
     (height * 0.8).round().max(24.0)
 }
 
-fn button_surface(
+pub fn button_surface(
     id: impl Into<ElementId>,
     variant: ButtonVariant,
     disabled: bool,
@@ -154,6 +165,7 @@ fn button_surface(
 
     let mut base = div()
         .id(id)
+        .role(gpui::Role::Button)
         .tab_stop(!disabled)
         .flex()
         .items_center()
@@ -181,6 +193,8 @@ fn button_surface(
         .whitespace_nowrap();
 
     if !disabled {
+        let on_press = std::sync::Arc::new(on_press);
+        let on_press_key = on_press.clone();
         base = base
             .cursor_pointer()
             .hover(move |style| style.bg(bg_hover))
@@ -190,6 +204,16 @@ fn button_surface(
             })
             .on_click(move |_, window, cx| {
                 on_press(window, cx);
+            })
+            .on_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                    && !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.alt
+                    && !ev.keystroke.modifiers.platform
+                {
+                    cx.stop_propagation();
+                    on_press_key(window, cx);
+                }
             });
     } else {
         base = base.opacity(0.6);
@@ -308,6 +332,7 @@ pub fn banner(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(density.font_body))
                 .text_color(fg)
                 .child(message.into()),
@@ -425,6 +450,9 @@ pub fn segmented_control(
 ) -> AnyElement {
     let on_select = std::sync::Arc::new(on_select);
     let mut wrap = div()
+        .id(id_prefix)
+        .role(gpui::Role::Group)
+        .aria_label(id_prefix)
         .flex()
         .flex_row()
         .flex_wrap()
@@ -460,6 +488,7 @@ pub fn segmented_control(
                     }
                 },
             )
+            .aria_label((*label).to_owned())
             .child((*label).to_owned()),
         );
     }

@@ -1,0 +1,228 @@
+# Bootstrapper Acceptance Report
+
+This report records verification and native Windows acceptance results for RoLauncher Free's Roblox Bootstrapper & Client Manager (`feature/basic-client-customization-free`, PR #84), including fixes for review findings P1-01 through P1-07.
+
+## 1. Implementation Summary
+
+- Native Rust bootstrapper (`src/bootstrapper/*`): CDN resolution, bounded concurrent downloads, MD5 & Windows Authenticode verification, hardened pure-Rust ZIP extraction, manifest-verified official migration with CDN fallback, durable staged promotion/recovery, and transactional HKCU protocol registration.
+- Scoped installation & launch consistency (`src/roblox_install.rs`, `src/engine/bootstrapper.rs`, `src/engine.rs`, `src/api.rs`, `src/main.rs`): Distinct `Official`/`Managed` installation identities sharing the same version GUID, post-deploy FastFlag/Customization reconciliation with error propagation, immutable `PreparedLaunchTarget` / `PreparedLaunchLease` pin lifecycle, and verified `--protocol-launch` handling (cold start and authenticated supervisor handoff via `POST /v1/bootstrapper/protocol-launch`).
+- UI integration (`desktop/src/pages/settings_roblox_client.rs`): **Settings → Roblox → Client** keeps `InstallMode::ExistingOfficial` as default and `InstallMode::Managed` opt-in.
+
+## 2. Baseline Automated Verification Matrix
+
+| Check | Result | Details |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | Pass | 0 formatting diffs |
+| `cargo clippy --workspace --locked -- -D warnings` | Pass | 0 errors, 0 warnings |
+| `cargo clippy -p rolauncher-desktop --features ui-smoke --all-targets --locked -- -D warnings` | Pass | 0 errors, 0 warnings |
+| `cargo clippy --workspace --locked --all-targets -- -D warnings` | Local note | 0 warnings in modified files; 1 pre-existing `needless_range_loop` on untouched `src/engine/lifecycle_tests.rs:6886` under Rust `1.100.1` (CI runs `1.99.0`) |
+| `cargo test --workspace --locked` | Pass | `rolauncher` lib: 411 passed, 0 failed (16 ignored); `windows-device-identity`: 49 passed; `rolauncher-desktop`: 41 passed, 0 failed (1 ignored) |
+| `cargo build --workspace --locked` | Pass | Clean Windows workspace debug build |
+| `scripts/test-installer.ps1` | Not run locally | Requires Inno Setup 6 (`ISCC.exe`), absent on local host; executed in GitHub Actions CI |
+| `scripts/build-desktop.ps1 -Smoke -Debug -OutputDirectory target\ui-smoke` | Pass | Built `RoLauncher.Desktop.exe` smoke shell |
+| `desktop_bootstrap_pipe_connects_to_real_rust_api_and_exits` (`--ignored`) | Pass | Real Rust API + GPUI bridge exit (15.93s) |
+| `desktop_fastflags_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + isolated FastFlags flow (23.38s) |
+| `desktop_customization_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + cursor/font/MP3 customization + restore (2.39s) |
+| `desktop_bootstrapper_smoke_connects_to_real_rust_api_and_isolated_install` (`--ignored`) | Pass | Real Rust API + Settings → Roblox → Client, Managed switch, cache clear, clean exit (15.95s) |
+| `windows_pins_exited_parent_and_verifies_trackerless_direct_child` (`--ignored`) | Pass | Native Windows WMI process ownership & exited-parent direct-child handoff (1.14s) |
+| `live_windows_bootstrapper_cdn_migration_transitions_and_active_config_repair` (`--ignored`) | Pass | Live `0.749.0.7491426` CDN install, `WinVerifyTrust`, manifest migration, `Official <-> Managed` same-GUID transitions, repair with active Vulkan/Customization, and clean reset (65.77s) |
+| P1-01..P1-07 regression tests | Pass | Covered in `cargo test --workspace --locked`: shared-GUID isolation & legacy migration (`p1_01_*`), active-config repair & error propagation (`p1_02_*`), protocol launch mode/recursion/secret hygiene (`p1_03_*` + `protocol_launch_api_*`), durable install recovery & failure injection (`failure_injection_promotion_*`), transactional HKCU registry backup/restore (`protocol_registry_*` + `p1_05_*`), launch-target pin concurrency (`p1_06_*`), and manifest-verified migration + CDN fallback (`official_migration_verifies_*`) |
+
+## 3. Native Windows Acceptance Verification (`0.749.0.7491426`)
+
+1. **Current pass (`live_windows_bootstrapper_cdn_migration_transitions_and_active_config_repair`, non-disruptive)**:
+   - Downloaded all `0.749.0.7491426` (`version-a6be0dc9d0dd480e`) official `v0` manifest packages, verified MD5 + `WinVerifyTrust` / `CryptQueryObject`, migrated verified official files, switched `ExistingOfficial <-> Managed` sharing `version-a6be0dc9d0dd480e` across isolated roots, damaged `RobloxPlayerBeta.dll` + `AppSettings.xml` while Vulkan FastFlag and `ArrowFarCursor.png` remained active, repaired cleanly (`InstallHealth::Healthy`) with both configs redeployed automatically, and reset back to stock MD5.
+   - Live `--app` re-launch was skipped during this pass because an unrelated active `RobloxPlayerBeta.exe` user session was running on the host (avoiding `ROBLOX_singletonEvent` closure).
+2. **Baseline live `--app` launch evidence (`0.749.0.7491426`, preserved from initial PR #84 pass)**:
+   - Direct managed launch verified PID path discovery, `LoadClientSettingsFromLocal`, `FFlagDebugGraphicsPreferVulkan`, `Vulkan Device: NVIDIA GeForce RTX 3060` (`0.749.0.7491426_20261205T035042Z_Player_FA039_last.log`), and stock `D3D11 Adapter` + cursor restoration after reset (`0.749.0.7491426_20261205T035056Z_Player_0200A_last.log`).
+   - Note: `live_windows_bootstrapper_install_vulkan_customization_and_repair` has now also been upgraded to verify `player_executable_path`, same-GUID transitions, and post-repair Vulkan `--app` launch for isolated runs with no active Roblox session.
+3. **Host isolation**: Confirmed `%LOCALAPPDATA%\Roblox\Versions\version-a6be0dc9d0dd480e\ClientSettings\ClientAppSettings.json` remained absent and HKCU `Software\Classes\roblox-player\shell\open\command` remained unchanged.
+
+## 4. UI Screenshots
+
+Dark and light captures of **Settings → Roblox → Client** from `desktop_bootstrapper_smoke_connects_to_real_rust_api_and_isolated_install`:
+
+![Settings Roblox Client Dark](bootstrapper-evidence/settings-roblox-client-dark.png)
+
+![Settings Roblox Client Light](bootstrapper-evidence/settings-roblox-client-light.png)
+
+## 5. Remaining Limitations & Opt-In Gate
+
+- **Authenticated live acceptance**. The earlier authorized run verified single-account launch, experience join, restart, and recovery. Simultaneous account launches, production network interruption and browser-originated joins still need native evidence.
+- **Same-version repair while active**: Repairing or reinstalling a `version-*` folder pinned by an active or launching `RobloxPlayerBeta.exe` is rejected cleanly until those launches finish or close.
+- **Allowlist & flag compatibility**: FastFlag runtime effectiveness remains governed by Roblox's client allowlist; see [FastFlag Live Compatibility Report](FASTFLAG-LIVE-COMPATIBILITY-REPORT.md).
+
+## 6. GO / NO-GO Assessment
+
+**NO-GO for development merge, Managed by default, and Premium synchronization.** Keep `ExistingOfficial` as the default installation mode and Managed as opt-in. Default browser registration is a separate opt-in and still needs native browser acceptance.
+
+## Launch reliability follow-up
+
+The [launch reliability report](LAUNCH-RELIABILITY-REPORT.md) tracks the follow-up on PR #84. Local Inno Setup verification passed, including update handoff and data preservation. The authorized live run verified Managed account joins, repeated Start, manual Restart, Auto Rejoin, Stop during backoff, and Supervisor restart reconciliation.
+
+The updated native `--app` run verified the executable path, initial Vulkan use, repair with active configuration, and Vulkan startup after repair. Roblox also crashed before renderer initialization during the stock reset check and during a separate post-repair retry. The complete native `--app` gate remains open.
+
+The follow-up official endpoint returned `0.749.0.7491426` and `version-a6be0dc9d0dd480e`. Native CDN installation and Official migration passed. The isolated Player comparison stopped at the active-session guard before dispatch.
+
+After the active session closed, the initial, repaired, and reset Managed launches passed in one isolated run. Subsequent same-host comparisons reproduced the crash on fresh and repaired Managed startup. All four Official starts initialized their renderer. See the [launch reliability report](LAUNCH-RELIABILITY-REPORT.md).
+
+The follow-up Windows workspace suite passed 415 Supervisor, 49 device identity, and 41 desktop tests. Formatting, workspace Clippy, all four GPUI bridge checks, and isolated installer verification passed. Fixture evidence covers recovery, cache retention, and protocol dispatch. Live browser identity, destinations, and uninstall restoration remain open.
+
+## Focused re-review acceptance
+
+Both stock Managed argument variants initialized D3D11. A separate stock Windows run passed fresh, repaired, and reset Managed startup, including exact cursor restoration. The earlier fresh and repaired startup failures remain unexplained, so the Managed default and merge gates remain closed. [Inventory, fixture results, and open native checks](LAUNCH-RELIABILITY-REPORT.md#focused-re-review)
+
+## Final focused acceptance
+
+- Fresh Managed failed before D3D11 with the previously observed TaskScheduler crash on Roblox Player `0.749.0.7491426`. The same-version Official control initialized D3D11.
+- Cursor-customized and repaired Managed started with D3D11. Reset restored the original cursor and removed generated FastFlags. The isolation guard ended the reset startup check after reporting an overlapping Roblox process.
+- Windows fixtures verified update decisions with RoLauncher browser registration enabled, mandatory updates blocking continuation, and timeout, cancellation, retry, and launch contention while a stock updater remains active.
+- Browser handoff, account and destination argument preservation, concurrent accounts, Auto Rejoin, and protocol restoration have fixture coverage. The isolated native environment had no authorized Roblox test accounts or older supported Official installation for a live stock update.
+
+Development merge, Managed as default, and Premium synchronization are each **NO-GO**. ExistingOfficial remains the default. [Final launch acceptance matrix](LAUNCH-RELIABILITY-REPORT.md#final-focused-stabilization)
+
+## PR #84 stabilization follow-up
+
+### Official updates and browser recovery
+
+Both launch preparation and the worker previously rejected RoLauncher as a browser handler. The signed stock worker now supports a backed-up RoLauncher registration and verified stock handlers. It checks the selected installation, respects Auto-update, and verifies the new deployment before dispatch. The dialog offers Retry for transient failures and gives manual recovery steps for unsupported configurations.
+
+The installer can change class registration. RoLauncher leaves the user's opt-in and original backup intact and exposes **Restore RoLauncher browser integration** in Roblox Client settings when registration changes. Restore runs with user consent after the updater exits and preserves unrelated registrations. Interrupted restore uses its own recovery snapshot, and Windows Default apps controls the user's Windows selection.
+
+### Native environment and original baseline
+
+Windows `10.0.26300.0`, RoLauncher baseline `de63bbfefb298686a31244ac569ef3dc8c1678a7`, Roblox `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). The fixture used separate Managed and migration roots, no local FastFlags, a stock Official control, and a process isolation guard. It launched the Player with `--app` from its version directory without authenticated accounts or browser handoff.
+
+Both deployments verified required files and publisher signatures. The inventories contained 3,123 Official and 3,060 Managed paths. Shared file hashes matched except generated `AppSettings.xml`; the base URL and content folder fields agreed. Official also contained the stock installer, empty runtime directories, and non-package images. The previous failing Player log ended at the TaskScheduler error before renderer initialization. Its raw log has since rotated out.
+
+| Test | Expected | Observed | Status |
+| --- | --- | --- | --- |
+| B12 Official control before | Verified image and D3D11 | D3D11, `5C46A_last.log` | PASS |
+| B01 Fresh Managed | Verified image and D3D11 | D3D11, `FB940_last.log`; prior baseline failed with the TaskScheduler error | FAIL |
+| B03 Managed with cursor | Verified image and D3D11 | Correct image and flags loaded; D3D11 absent, `EA252_last.log` | FAIL |
+| B04 Managed after repair | Healthy installation and D3D11 | Both observed, `02596_last.log` | PASS |
+| B05–B06 Managed after reset | Stock cursor, no override JSON, D3D11 | All observed, `3B0D9_last.log`; FastFlags were already off for this run | PASS (B05), UNVERIFIED (B06) |
+| B12 Official control after | Verified image and D3D11 | D3D11, `76479_last.log` | PASS |
+
+All six test-owned processes required fallback cleanup after the graceful-close wait. The matrix failed overall. These runs measured startup milestones and did not test authenticated game entry.
+
+### Empty ClientSettings comparison
+
+The `2.1.0-dev.ca8f0d8eb530` harness build from the PR working tree tested a second independent fresh Managed deployment. The four starts used the same executable, working directory, Windows profile, `--app` argument, and deployment. Only the presence of an empty `ClientSettings` directory changed. Neither condition included `ClientAppSettings.json`.
+
+| Trial | Directory | Sanitized Player log | Startup milestone |
+| --- | --- | --- | --- |
+| B01-A1 | Absent | `933B2_last.log` | PASS — D3D11 |
+| B01-B1 | Empty | `C94E9_last.log` | PASS — D3D11 |
+| B01-B2 | Empty | `A9AFA_last.log` | PASS — D3D11 |
+| B01-A2 | Absent | `9E25D_last.log` | PASS — D3D11 |
+
+All four test-owned processes again required fallback cleanup. The directory experiment produced no TaskScheduler error in either condition, so it does not establish a causal fix. These four starts used one deployment and count as one fresh trial.
+
+Windows Application Error events produced no matching Player entries. The available evidence identifies the failure point. It leaves the underlying flag-initialization condition open.
+
+### Active FastFlags and cursor comparison
+
+A third independent fresh Managed deployment used the `2.1.0-dev.ca8f0d8eb530` harness. The run started stock, then enabled the supported Vulkan flag and cursor before repair. Reset removed the flag override and restored the original cursor bytes.
+
+| Trial | Sanitized Player log | Startup milestone |
+| --- | --- | --- |
+| B12 Official control before | `07E28_last.log` | PASS — D3D11 |
+| B01 Fresh Managed | `7C977_last.log` | PASS — D3D11 |
+| B03 Managed with Vulkan and cursor | `B5AB8_last.log` | PASS — local flag load and Vulkan |
+| B04 Repaired with active configuration | `B7B25_last.log` | PASS — local flag load and Vulkan |
+| B05–B06 Reset cursor and FastFlags | `E6E53_last.log` | PASS — no local flag load and D3D11 |
+| B12 Official control after | `C8CEB_last.log` | PASS — D3D11 |
+
+All six processes needed fallback cleanup. B02 still requires a first startup with FastFlags already configured. The earlier B01 and B03 failures remain part of acceptance history.
+
+### Native acceptance gates
+
+| IDs | Scenario | Native status |
+| --- | --- | --- |
+| A01 | Current ExistingOfficial with browser integration | BLOCKED — isolated authenticated browser session unavailable |
+| A02–A04, C11 | Outdated Official, stock updater, class observation and recovery | BLOCKED — an older directory exists beside the active current deployment; no isolated older active installation |
+| A05–A11, A15–A16 | Failure, retry, continuation, mandatory update, cancel, stale target, Auto-update off, contention, manual recovery | UNVERIFIED — fixture evidence only |
+| A12, D13 | Expired browser request and overlapping account launch | BLOCKED — isolated authenticated browser session unavailable |
+| A13–A14, C09 | Restart during class recovery and external changes | UNVERIFIED — registry fixtures only |
+| B02 | Fresh Managed with supported FastFlags | UNVERIFIED — flag startup passed after a stock first launch |
+| B07 | Ten normal Managed start/stop cycles | FAIL — graceful close was not observed in the baseline matrix and the ten-cycle gate was not completed |
+| B08–B09 | Manual Restart and Supervisor reconciliation | BLOCKED — isolated authorized game session unavailable |
+| B10–B11, B14 | Managed update startup, interrupted installation, and configuration contention | UNVERIFIED — fixture evidence only in this pass |
+| B13 | Installation mode switching | PASS for verifying isolated target identities; native dispatch across both modes remains UNVERIFIED |
+| B15, D03 | Two authorized accounts | BLOCKED — no two authorized test accounts in the isolated environment |
+| C01–C08, C10 | Updater timeout, abandonment, Supervisor restart, child tracking, contention, mode switch, release, and failed worker startup | UNVERIFIED — Windows worker and orchestration fixtures are separate evidence |
+| D01–D02, D04–D12, D14 | Launch deduplication, restart, exit, network recovery, conflict, Stop, supervisor reconciliation, failed launch, unowned Player, and update overlap | UNVERIFIED in this pass — existing lifecycle fixtures and prior native runs are separate evidence |
+
+The minimum repeated validation requires five independent fresh deployments, ten clean Managed starts and stops, five repairs, five resets, and five Official controls after a causal correction. This pass recorded three independent fresh deployments, zero clean stop cycles, two repairs, two resets, and four Official controls. The Managed crash fix and repeated acceptance remain open.
+
+### Automated verification
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --locked --all-targets -- -D warnings` | PASS on Rust 1.100 after removing an index-loop lint in the launch isolation fixture |
+| `cargo test --workspace --locked` | PASS at default concurrency on `dfa50f5a273c919a1bad3fb49db218d2f8dc097d` — 512 passed, 0 failed, 17 ignored |
+| Windows updater and browser fixtures | PASS — actual update orchestration invoked the fixture updater twice, including Retry; verified replay, contention, and original-backup preservation |
+| `scripts/test-ui-smoke.py` and explicit `desktop::tests` | PASS — GPUI navigation and all four isolated Supervisor bridges (bootstrap pipe, FastFlags, customization, bootstrapper) |
+| `scripts/test-installer.ps1` | PASS — isolated installation, checksum rejection, cancellation, process exit waits, restart, and data preservation |
+| Redacted source and commit-range secret scans | PASS — no findings |
+| `scripts/test-security.py` and license/source inventory | PASS — 17 security fixtures passed, 3 skipped, and no license or source errors |
+| RustSec | FINDINGS — existing dependencies include advisories in `rustls`, `rustls-webpki`, `cookie`, and other crates; dependency versions unchanged |
+
+The first package passed the standard verifier, but an additional binary check caught a build that predated the explicit recovery request. Packaging was restarted under development identity `2.1.0-dev.353a6c4b350d`. The final package and CI outcomes are recorded in the PR verification section. [PR #84](https://github.com/oangsa/RoLauncher/pull/84)
+
+**Readiness.** Development merge remains **NO-GO** pending a causal Managed startup correction, repeated Windows acceptance, and a native Official update with browser integration. Managed by default and Premium synchronization remain **NO-GO**.
+
+## Remaining native acceptance follow-up
+
+The current production endpoint and active Official registration selected `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). No compilation or packaging ran during the native comparisons. [Startup and shutdown evidence](LAUNCH-RELIABILITY-REPORT.md#remaining-native-blockers)
+
+| Gate | Decision | Evidence or prerequisite |
+| --- | --- | --- |
+| Managed TaskScheduler startup | **NO-GO** | Reproduced after a stock reset and through authenticated production launch. The failing Player exited before successful flag loading or renderer initialization. A causal correction remains open. |
+| Cursor-only startup | **NO-GO** | A controlled cursor-only replay reached D3D11 in 4.91 seconds. Stock Managed took 15.16 seconds. The old cutoff could truncate a valid start, and the historical cursor-only log is unavailable for confirmation. |
+| Clean Managed Stop | **NO-GO** | The authenticated Supervisor completed Stop with verified force escalation. The direct cursor-only trial also required fallback after a window close request. An Official control left a verified child when its parent exited gracefully. |
+| Five independent fresh Managed deployments | **NO-GO** | 0/5 after a causal correction. Two fresh CDN attempts with the instrumented harness stopped at mirror probing before launch. |
+| Ten clean Managed start/stop cycles | **NO-GO** | 0/10 after a causal correction. The authenticated Stop used force escalation. |
+| Five repair/startup cycles | **NO-GO** | 0/5 after a causal correction. Historical repair results remain baseline evidence. |
+| Five reset/startup cycles | **NO-GO** | 0/5 after a causal correction. The idle baseline reset reproduced the fatal error. |
+| Five same-version Official controls | **NO-GO** | 0/5 after a causal correction. Native comparisons are baseline evidence. |
+| Live Official update and browser class recovery (A02–A04, C11) | **BLOCKED** | Requires an isolated, selected, signed Official installation that Roblox’s stock updater currently reports as outdated. This host selects the latest version. The leftover `0.747.651.7470004` folder is inactive. |
+| Authenticated browser launch and handoff | **BLOCKED** | Requires an isolated Windows profile with RoLauncher selected as the effective handler and a signed-in browser for the supplied test accounts. The available profile uses the stock handler and the API sessions validated separately. |
+| Authenticated Managed accounts and overlap (B15, D03) | **NO-GO** | Two distinct sessions validated. Account 1 joined the supplied place and stopped. Account 2 reproduced the startup crash before connection. Concurrent acceptance requires both accounts to join using a supported configuration that permits concurrent Players. |
+
+Formatting, strict workspace Clippy, and `cargo test --workspace --locked` passed under the interactive Windows profile. Tests passed 422 Supervisor, 49 device identity, and 41 desktop, with 17 ignored. The restricted shell lacked the key-provider access required by 12 native device-identity tests, and the interactive rerun passed all 12.
+
+Development merge and Managed by default remain **NO-GO**.
+
+## December 5 root cause recovery
+
+The Windows host selected official Player `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). The targeted run used the current harness and a disposable LocalAppData Managed root with an empty package cache. [Experiment ledger and architecture decision](LAUNCH-RELIABILITY-REPORT.md#december-5-root-cause-recovery)
+
+### Targeted results
+
+| Check | Result |
+| --- | --- |
+| Healthy CDN and fallback | **PASS.** Native Rust requests obtained the exact Player manifest from three official mirrors where the Studio probe timed out. A deterministic test rejects unavailable, malformed, and oversized responses and selects a healthy root mirror even without a working sentinel. |
+| Fresh Managed installation | **PASS.** Downloaded from the configured official CDNs, verified and extracted packages, and promoted the signed installation to `Healthy` without reusing stock download files. |
+| Same-version Official control | **PASS for startup.** Reached D3D11 at 12.56 seconds. The direct harness attempted external cleanup after its close wait. This check provides no production Supervisor Stop evidence. |
+| Fresh stock Managed startup | **FAIL.** After a successful clean install outside the temporary directory, Player failed before flags-loaded and D3D11 and exited `0x80000003`. |
+| Managed repair, reset, and authenticated entry | **DEFERRED after fatal.** The focused run stopped before these cases. Historical repair, reset, and authenticated results remain in the evidence above. |
+| Cursor-only miss | **UNCLASSIFIED.** The historical log is unavailable. A later cursor-only start reached D3D11, and the original cutoff could miss a slow healthy start. |
+| Production Supervisor Stop | **One historical escalated pass for the observed account.** Account 1 reached `stopped` after five graceful submissions and one verified force submission with no external cleanup. Current focused fixtures cover account ownership, verified handoff, and suppression of pending recovery. The native fatal blocked a new end-to-end pass. |
+| Supported concurrent launch | **OPEN.** The earlier second account hit the startup fatal before game entry. Two simultaneous verified entries and isolated Stops remain outstanding. |
+| Preserved P1-05 and P1-07 | **PASS.** Transactional class backup/restoration and verified Official migration with CDN fallback passed focused regression checks. |
+
+For a production Stop, record graceful exit or verified bounded escalation separately. Require exit of the account's owned Player and verified descendants, no action on unrelated processes, reconciliation to `stopped`, no pending recovery or Auto Rejoin dispatch, and no external cleanup. The direct stock harness records test-only teardown and unrelated process interference separately from account Stop.
+
+Thirty targeted Rust tests, formatting, and strict Clippy on the Rust library and tests passed. The broad matrix remains deferred, including the five independent fresh deployments, ten Managed start/Stop cycles, five repairs, five resets, and five same-version Official controls after a causal startup correction.
+
+### External prerequisites
+
+- **Live Official update and registration recovery.** Provide an isolated Windows profile or VM with a naturally outdated, supported and signed Official installation still selected by Roblox. The stock updater must offer a newer version. The inactive older directory on this host is insufficient.
+- **Browser handoff.** In the isolated Windows profile, select RoLauncher as the effective `roblox-player` handler through Windows Default apps and sign the intended browser profile into the designated test account. Use a place that account can enter.
+- **Authenticated Managed and overlap.** After a startup correction, make two authorized test accounts available through the existing secure account flow and provide a test place both can enter. Native overlap requires a supported configuration where Roblox permits concurrent Players.
+- **Reference startup and trace.** Provide a disposable same-host Windows profile for the trusted reference release, with the same official WindowsPlayer GUID and stock settings. Use administrator access to enable a filtered Sysinternals Process Monitor capture of unauthenticated Player file and registry operations through the flag-fetch phase.
+
+**Recommendations.** Development merge **NO-GO** pending a causal Managed startup correction and focused native evidence. Managed default **NO-GO**, with ExistingOfficial as the default. Premium synchronization **NO-GO** pending startup and supported concurrent-account acceptance.

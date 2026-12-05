@@ -20,7 +20,8 @@ use crate::platform::appearance::{
 use crate::platform::tray::NativeTray;
 use crate::platform::window::{apply_window_icon, hide_to_tray, hwnd_from_window, post_close};
 use crate::state::{
-    ActiveModal, FeedbackMessage, GameMetadataCache, NavTab, OpenMenu, RobloxFastFlagsState,
+    ActiveModal, CustomizationCategory, FeedbackMessage, GameMetadataCache, NavTab, OpenMenu,
+    RobloxBootstrapperState, RobloxCustomizationState, RobloxFastFlagsState, RobloxSection,
     UiPreferences,
 };
 use crate::theme::{AppTheme, DensityTokens};
@@ -93,6 +94,7 @@ pub struct RoLauncherApp {
     pub tab_anim_started: Option<Instant>,
     pub tab_scroll_handles: HashMap<NavTab, ScrollHandle>,
     pub modal: ActiveModal,
+    pub lookup: crate::lookup::LookupHost,
     pub open_menu: Option<OpenMenu>,
     pub busy: bool,
     pub saving: bool,
@@ -129,6 +131,8 @@ pub struct RoLauncherApp {
     pub discord_guild_input: Entity<TextInput>,
     pub discord_users_input: Entity<TextInput>,
     pub fastflags: RobloxFastFlagsState,
+    pub customization: RobloxCustomizationState,
+    pub bootstrapper: RobloxBootstrapperState,
     pub tray: Option<NativeTray>,
     pub data_dir: PathBuf,
     pub update_cache_dir: PathBuf,
@@ -335,6 +339,7 @@ impl RoLauncherApp {
             loaded: false,
             draft_sync_enabled: false,
             draft_flags: std::collections::BTreeMap::new(),
+            draft_revision: None,
             unsupported_draft: std::collections::BTreeMap::new(),
             validation_issues: Vec::new(),
             warnings: Vec::new(),
@@ -347,6 +352,24 @@ impl RoLauncherApp {
             edit_flag_name: None,
             edit_value_input: ff_edit_value_input,
             json_editor_input: ff_json_editor_input,
+        };
+        let customization = RobloxCustomizationState {
+            view: None,
+            loaded: false,
+            section: RobloxSection::Graphics,
+            category: CustomizationCategory::Cursor,
+            show_advanced: false,
+            draft_sync_enabled: false,
+            draft_slots: std::collections::BTreeMap::new(),
+            draft_font_mapping: Default::default(),
+            selected_backup: None,
+            preview_images: std::collections::HashMap::new(),
+            preview_images_loading: std::collections::HashSet::new(),
+            loaded_font_hashes: std::collections::HashSet::new(),
+            font_loading_hashes: std::collections::HashSet::new(),
+            playing_sound_slot: None,
+            validation_error: None,
+            draft_warnings: Vec::new(),
         };
 
         let mut app = Self {
@@ -369,6 +392,7 @@ impl RoLauncherApp {
             tab_anim_started: None,
             tab_scroll_handles,
             modal: ActiveModal::None,
+            lookup: crate::lookup::LookupHost::default(),
             open_menu: None,
             busy: false,
             saving: false,
@@ -405,6 +429,8 @@ impl RoLauncherApp {
             discord_guild_input,
             discord_users_input,
             fastflags,
+            customization,
+            bootstrapper: RobloxBootstrapperState::default(),
             tray,
             data_dir,
             update_cache_dir: cache_dir,
@@ -490,6 +516,7 @@ impl RoLauncherApp {
         if let ActiveModal::Token(tm) = &mut self.modal {
             tm.token_input.update(cx, |ti, cx| ti.set_text("", cx));
         }
+        crate::lookup::reset(self);
         self.modal = ActiveModal::None;
         cx.notify();
     }
@@ -517,6 +544,9 @@ impl RoLauncherApp {
         if self.active_tab == tab {
             return;
         }
+        if self.active_tab == NavTab::Roblox && tab != NavTab::Roblox {
+            self.stop_sound_preview();
+        }
         self.open_menu = None;
         self.active_tab = tab;
         if let Some(handle) = self.tab_scroll_handles.get(&tab) {
@@ -530,6 +560,8 @@ impl RoLauncherApp {
             self.refresh_backups(cx);
         } else if tab == NavTab::Roblox {
             self.refresh_fastflags(false, cx);
+            self.refresh_customization(false, cx);
+            self.refresh_bootstrapper(cx);
         }
 
         if animations_enabled() {
@@ -601,6 +633,7 @@ impl RoLauncherApp {
     }
 
     pub(crate) fn cleanup_on_exit(&mut self) {
+        self.stop_sound_preview();
         self.stop_resource_stream();
         if let Some(tx) = self.update_download_cancel.take() {
             let _ = tx.send(true);
@@ -646,9 +679,12 @@ impl RoLauncherApp {
     fn on_dismiss_overlay_action(
         &mut self,
         _: &DismissOverlay,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::lookup::dismiss(self, window, cx) {
+            return;
+        }
         if self.open_menu.is_some() {
             self.open_menu = None;
             cx.notify();
@@ -686,6 +722,8 @@ impl RoLauncherApp {
             nav = nav.child(
                 div()
                     .id(("nav-tab", idx))
+                    .role(gpui::Role::Button)
+                    .aria_label(tab.label())
                     .tab_index((idx + 1) as isize)
                     .tab_stop(true)
                     .relative()
@@ -923,6 +961,8 @@ impl Render for RoLauncherApp {
 
         let page_content = pages::render_active_page(self, window, cx);
         let modal_overlay = dialogs::render_active_modal(self, window, cx);
+        crate::lookup::ensure_focus(self, window, cx);
+        let lookup_overlay = crate::lookup::render(self, window, cx);
 
         let main_col = div()
             .flex_1()
@@ -1018,6 +1058,17 @@ impl Render for RoLauncherApp {
                             | OpenMenu::SettingsJoinType
                             | OpenMenu::SettingsServer
                             | OpenMenu::SettingsBackup
+                            | OpenMenu::Info(..)
+                            | OpenMenu::RobloxMsaa
+                            | OpenMenu::RobloxRenderer
+                            | OpenMenu::RobloxDpi
+                            | OpenMenu::RobloxFullscreen
+                            | OpenMenu::RobloxFrmQuality
+                            | OpenMenu::RobloxMeshDetail
+                            | OpenMenu::RobloxGrass
+                            | OpenMenu::RobloxAddCatalogFlag
+                            | OpenMenu::RobloxBackup
+                            | OpenMenu::RobloxCustomizationBackup
                     )
                 ) {
                     this.open_menu = None;
@@ -1027,6 +1078,7 @@ impl Render for RoLauncherApp {
             .child(sidebar)
             .child(main_col)
             .when_some(modal_overlay, |root, modal| root.child(modal))
+            .when_some(lookup_overlay, |root, overlay| root.child(overlay))
     }
 }
 

@@ -78,6 +78,22 @@ class Fixture(BaseHTTPRequestHandler):
                     title="Automatic rejoin scheduled", message="Waiting for the next retry. Your other accounts are still monitored.", place_id=1818)], bot=bot))
         elif self.path == "/v1/settings/fastflags":
             self.reply(_fastflags_view())
+        elif self.path == "/v1/settings/customization":
+            self.reply(dict(
+                sync_enabled=False,
+                slots={},
+                font_mapping=dict(mode="all_installed", selected_families=[]),
+                revision=0,
+                catalog=[],
+                installed_font_families=[],
+                installation=dict(installed_versions=["version-fixture1234"], active_version="version-fixture1234", selection_reason="registry", client_settings_relative_path=None, client_settings_exists=False),
+                sync_status=dict(kind="sync_disabled", message="Fixture sync disabled.", running_roblox_count=0, shared_scope_notice="Shared globally.", restart_required=False, conflicted_files=[], owned_file_count=0, pending_interrupted=False),
+                backups=[],
+                last_applied_version=None,
+            ))
+        elif self.path.startswith("/v1/settings/customization/default-preview/"):
+            self.send_response(204)
+            self.end_headers()
         elif self.path == "/v1/test/commands": self.reply(commands)
         elif self.path == "/v1/test/import-count": self.reply(len(imported_cookies))
         else: self.reply({}, 404)

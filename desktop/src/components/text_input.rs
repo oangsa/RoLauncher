@@ -497,6 +497,8 @@ impl TextInput {
 
         div()
             .id(id)
+            .role(gpui::Role::TextInput)
+            .aria_label(self.placeholder.clone())
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)

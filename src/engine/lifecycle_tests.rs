@@ -392,6 +392,7 @@ struct Preparation {
     tickets: Arc<AtomicUsize>,
     entered: Arc<Notify>,
     release: Arc<Notify>,
+    release_tickets_immediately: bool,
 }
 async fn selection(HttpState(s): HttpState<Preparation>) -> StatusCode {
     let active = s.active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -407,7 +408,9 @@ async fn ticket(
 ) -> (StatusCode, [(&'static str, &'static str); 1]) {
     s.tickets.fetch_add(1, Ordering::SeqCst);
     s.entered.notify_one();
-    s.release.notified().await;
+    if !s.release_tickets_immediately {
+        s.release.notified().await;
+    }
     (
         StatusCode::OK,
         [("rbx-authentication-ticket", "DISPOSABLE_FIXTURE_TICKET")],
@@ -457,6 +460,351 @@ fn engine_fixture(count: usize, url: &str, explicit: bool) -> (Engine, std::path
         engine.command(&id.to_string(), "start").unwrap();
     }
     (engine, path)
+}
+
+#[tokio::test]
+async fn browser_and_desktop_serialize_startup_and_expire_waiting_handoffs() {
+    use crate::bootstrapper::{
+        AuthenticodePolicy, BootstrapperInstallState, InstallMode, ManagedLayout,
+    };
+    use crate::engine::bootstrapper::{
+        UpdateBootstrapperRequest, tests::populate_complete_player_dir,
+    };
+
+    let state = Preparation::default();
+    let (url, server) = http_fixture(state.clone()).await;
+    let (mut engine, path) = engine_fixture(1, &url, true);
+    let clock = Arc::new(Mutex::new(Instant::now()));
+    let observed_clock = clock.clone();
+    let desktop_dispatches = Arc::new(AtomicUsize::new(0));
+    let desktop_count = desktop_dispatches.clone();
+    let inner = Arc::get_mut(&mut engine.0).unwrap();
+    inner.clock = Some(Arc::new(move || *observed_clock.lock().unwrap()));
+    inner.launch_spacing = Duration::ZERO;
+    inner.launch_hook = Some(Arc::new(move |_, _| {
+        desktop_count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    let browser_dispatches = Arc::new(AtomicUsize::new(0));
+    let browser_count = browser_dispatches.clone();
+    engine.set_protocol_launch_hook_for_test(Some(Arc::new(move |_, _| {
+        Ok(5100 + browser_count.fetch_add(1, Ordering::SeqCst) as u32)
+    })));
+    engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+        |_, _| Ok(()),
+    )));
+    engine
+        .update_bootstrapper_settings(UpdateBootstrapperRequest {
+            install_mode: Some(InstallMode::Managed),
+            auto_update: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let layout = ManagedLayout::from_data_dir(&path);
+    populate_complete_player_dir(&layout.version_dir("version-fixture"), b"fixture");
+    layout
+        .save_state(&BootstrapperInstallState {
+            active_version_guid: Some("version-fixture".into()),
+            active_client_version: Some("0.749.0.7491426".into()),
+            active_instance_id: Some("fixture".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let uri = "roblox-player:1+launchmode:play+gameinfo:TEST_FIRST";
+    engine.prepare_and_launch_protocol_uri(uri).await.unwrap();
+    engine.prepare_and_launch_protocol_uri(uri).await.unwrap();
+    assert_eq!(browser_dispatches.load(Ordering::SeqCst), 1);
+    let awaiting = engine.snapshot().accounts[0].clone();
+    let desktop_engine = engine.clone();
+    let desktop = tokio::spawn(async move { desktop_engine.launch_one(awaiting).await });
+    wait_for(&state.tickets, 1, &state.entered).await;
+    state.release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while engine.0.launch_slot.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let browser = platform::Player {
+        pid: 5100,
+        creation_time: "100".into(),
+        tracker: String::new(),
+    };
+    engine.observe_startup_scan(std::slice::from_ref(&browser), 1, 0, true, false);
+    assert_eq!(desktop_dispatches.load(Ordering::SeqCst), 0);
+    engine.observe_startup_scan(&[browser], 0, 0, false, false);
+    tokio::time::timeout(Duration::from_secs(2), desktop)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(desktop_dispatches.load(Ordering::SeqCst), 1);
+    assert!(engine.snapshot().accounts[0].process.is_none());
+
+    {
+        let next_browser = engine.prepare_and_launch_protocol_uri(
+            "roblox-player:1+launchmode:play+gameinfo:TEST_SECOND",
+        );
+        tokio::pin!(next_browser);
+        tokio::select! {
+            biased;
+            result = &mut next_browser => panic!("browser passed unverified Desktop handoff: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let tracker = engine.snapshot().accounts[0].tracker.clone().unwrap();
+        engine.observe_startup_scan(
+            &[platform::Player {
+                pid: 5200,
+                creation_time: "101".into(),
+                tracker,
+            }],
+            0,
+            0,
+            false,
+            false,
+        );
+        tokio::time::timeout(Duration::from_secs(2), next_browser)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(browser_dispatches.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        engine.snapshot().accounts[0].process.as_ref().unwrap().pid,
+        5200
+    );
+
+    {
+        let expiring = engine.prepare_and_launch_protocol_uri(
+            "roblox-player:1+launchmode:play+gameinfo:TEST_EXPIRING",
+        );
+        tokio::pin!(expiring);
+        tokio::select! {
+            biased;
+            result = &mut expiring => panic!("browser passed unverified Browser handoff: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        *clock.lock().unwrap() += Duration::from_secs(121);
+        engine.observe_startup_scan(&[], 1, 0, true, false);
+        assert!(
+            engine
+                .0
+                .launch_coordinator
+                .lock()
+                .unwrap()
+                .browser_startup
+                .is_some()
+        );
+        engine.observe_startup_scan(&[], 0, 0, false, false);
+        assert!(expiring.await.unwrap_err().contains("Start a fresh launch"));
+    }
+    assert_eq!(browser_dispatches.load(Ordering::SeqCst), 2);
+    assert_eq!(desktop_dispatches.load(Ordering::SeqCst), 1);
+    server.abort();
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn managed_bootstrapper_recovery_preserves_dispatch_and_stop_rules() {
+    use crate::bootstrapper::{
+        AuthenticodePolicy, BootstrapperInstallState, DistributionEndpoints, InstallMode,
+        ManagedLayout,
+    };
+    use crate::engine::bootstrapper::{
+        UpdateBootstrapperRequest, tests::populate_complete_player_dir,
+    };
+
+    const CURRENT: &str = "version-current";
+    const NEXT: &str = "version-next";
+    for (initial, expected, should_retry, stop) in [
+        (0usize, Status::Backoff, true, false), // Version service timeout.
+        (1, Status::Backoff, true, false),      // Mirror outage.
+        (1, Status::Backoff, true, true),       // Stop before a scheduled recovery.
+        (2, Status::NeedsAttention, false, false), // Invalid package manifest.
+        (4, Status::Backoff, true, false),      // Network error during automatic retry.
+        (5, Status::NeedsAttention, false, false), // Official metadata would downgrade.
+        (6, Status::Backoff, true, false),      // In-use installation needs repair.
+    ] {
+        let ticket_state = Preparation::default();
+        let (url, ticket_server) = http_fixture(ticket_state.clone()).await;
+        let (mut engine, path) = engine_fixture(1, &url, true);
+        let dispatched = Arc::new(AtomicUsize::new(0));
+        let count = dispatched.clone();
+        Arc::get_mut(&mut engine.0).unwrap().launch_hook = Some(Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                install_mode: Some(InstallMode::Managed),
+                ..Default::default()
+            })
+            .unwrap();
+        engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            |_, _| Ok(()),
+        )));
+        let layout = ManagedLayout::from_data_dir(&path);
+        populate_complete_player_dir(&layout.version_dir(CURRENT), b"fixture");
+        layout
+            .save_state(&BootstrapperInstallState {
+                active_version_guid: Some(CURRENT.into()),
+                active_client_version: Some("0.749.0.7491426".into()),
+                active_instance_id: Some("fixture-current".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let failure = Arc::new(AtomicUsize::new(initial));
+        let router = Router::new()
+            .route(
+                "/v2/client-version/WindowsPlayer",
+                get(
+                    |HttpState(failure): HttpState<Arc<AtomicUsize>>| async move {
+                        let mode = failure.load(Ordering::SeqCst);
+                        let status = if mode == 0 {
+                            StatusCode::GATEWAY_TIMEOUT
+                        } else {
+                            StatusCode::OK
+                        };
+                        let guid = if matches!(mode, 3 | 6) { CURRENT } else { NEXT };
+                        let version = if mode == 5 {
+                            "0.748.0.7481426"
+                        } else {
+                            "0.749.0.7491426"
+                        };
+                        (
+                            status,
+                            axum::Json(serde_json::json!({
+                                "version": version, "clientVersionUpload": guid
+                            })),
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/{*resource}",
+                get(
+                    |HttpState(failure): HttpState<Arc<AtomicUsize>>| async move {
+                        if failure.load(Ordering::SeqCst) == 1 {
+                            (StatusCode::SERVICE_UNAVAILABLE, "")
+                        } else {
+                            (StatusCode::OK, "invalid manifest")
+                        }
+                    },
+                ),
+            )
+            .with_state(failure.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let cdn = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut endpoints = DistributionEndpoints {
+            primary_version_base: base.clone(),
+            fallback_version_base: base.clone(),
+            mirrors: vec![base.clone()],
+            allow_insecure_test_http: true,
+        };
+        let original = engine.snapshot().accounts.remove(0);
+        if initial == 4 {
+            let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let closed_base = format!("http://{}", closed.local_addr().unwrap());
+            drop(closed);
+            endpoints.primary_version_base = closed_base.clone();
+            endpoints.fallback_version_base = closed_base;
+            engine
+                .update("1", original.generation, |account| {
+                    account.status = Status::Backoff;
+                    account.next_retry = Some(Utc::now());
+                })
+                .unwrap();
+        }
+        engine.set_bootstrapper_endpoints_override_for_test(Some(endpoints.clone()));
+        let pinned = if initial == 6 {
+            let lease = engine.prepare_launch_target(false).await.unwrap();
+            std::fs::remove_file(layout.version_dir(CURRENT).join("RobloxPlayerBeta.dll")).unwrap();
+            Some(lease)
+        } else {
+            None
+        };
+        engine
+            .launch_one(engine.snapshot().accounts.remove(0))
+            .await;
+        let account = engine.snapshot().accounts.remove(0);
+        assert_eq!(account.status, expected);
+        assert_eq!(account.next_retry.is_some(), should_retry);
+        assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+        assert_eq!(ticket_state.tickets.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            layout.load_state().unwrap().active_version_guid.as_deref(),
+            Some(CURRENT)
+        );
+        if initial == 5 {
+            assert!(
+                account
+                    .last_error
+                    .as_deref()
+                    .unwrap()
+                    .contains("version discrepancy")
+            );
+            assert!(!layout.version_dir(NEXT).exists());
+        }
+        if let Some(pinned) = pinned {
+            assert!(
+                account
+                    .last_error
+                    .as_deref()
+                    .unwrap()
+                    .contains("Close running or launching")
+            );
+            drop(pinned);
+            populate_complete_player_dir(&layout.version_dir(CURRENT), b"fixture");
+        }
+        if initial == 4 {
+            assert_eq!(account.failures, 0);
+            assert_eq!(account.transient_failures, 1);
+        }
+
+        if stop {
+            engine.command("1", "stop").unwrap();
+            engine
+                .launch_one(engine.snapshot().accounts.remove(0))
+                .await;
+            assert_eq!(engine.snapshot().accounts[0].status, Status::Stopped);
+            assert!(engine.snapshot().accounts[0].next_retry.is_none());
+            assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+        } else if should_retry {
+            failure.store(3, Ordering::SeqCst);
+            endpoints.primary_version_base = base.clone();
+            endpoints.fallback_version_base = base;
+            engine.set_bootstrapper_endpoints_override_for_test(Some(endpoints));
+            engine
+                .update("1", account.generation, |account| {
+                    account.next_retry = Some(Utc::now())
+                })
+                .unwrap();
+            let running = engine.clone();
+            let launcher = tokio::spawn(async move { running.launch_loop().await });
+            wait_for(&ticket_state.tickets, 1, &ticket_state.entered).await;
+            engine.command("1", "start").unwrap();
+            ticket_state.release.notify_one();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while dispatched.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(dispatched.load(Ordering::SeqCst), 1);
+            assert!(engine.snapshot().accounts[0].tracker.is_some());
+            engine.shutdown();
+            launcher.await.unwrap();
+        }
+        cdn.abort();
+        ticket_server.abort();
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -866,21 +1214,23 @@ async fn slow_first_process_delays_second_dispatch_until_verified_then_connects_
 #[tokio::test]
 async fn five_concurrent_starts_and_ten_queued_accounts_schedule_fairly_without_starvation() {
     for count in [5usize, 10usize] {
-        let state = Preparation::default();
+        let state = Preparation {
+            release_tickets_immediately: count == 10,
+            ..Preparation::default()
+        };
         let (url, server) = http_fixture(state.clone()).await;
         let (mut engine, path) = engine_fixture(count, &url, true);
-        let dispatched_order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (dispatch, mut dispatched) = tokio::sync::mpsc::unbounded_channel();
         {
-            let order = dispatched_order.clone();
             let inner = Arc::get_mut(&mut engine.0).unwrap();
             inner.launch_spacing = Duration::from_millis(10);
             inner.launch_readiness_timeout = Duration::from_millis(20);
             inner.launch_hook = Some(Arc::new(move |_uri, account_id| {
-                order.lock().unwrap().push(account_id.to_owned());
+                dispatch.send(account_id.to_owned()).unwrap();
                 Ok(())
             }));
         }
-        if count == 5 {
+        let order = if count == 5 {
             let mut tasks = Vec::new();
             for account in engine.snapshot().accounts {
                 let running = engine.clone();
@@ -896,30 +1246,27 @@ async fn five_concurrent_starts_and_ten_queued_accounts_schedule_fairly_without_
                     .unwrap()
                     .unwrap();
             }
+            std::iter::from_fn(|| dispatched.try_recv().ok()).collect::<Vec<_>>()
         } else {
             let running = engine.clone();
             let worker = tokio::spawn(async move { running.launch_loop().await });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while engine
-                .snapshot()
-                .accounts
-                .iter()
-                .any(|a| a.tracker.is_none())
-            {
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for {count} queued accounts to dispatch"
+            let mut order = Vec::with_capacity(count);
+            for _ in 0..count {
+                order.push(
+                    tokio::time::timeout(Duration::from_secs(10), dispatched.recv())
+                        .await
+                        .unwrap_or_else(|_| panic!("queue stopped dispatching after {:?}", order))
+                        .expect("launch hook closed before the queue drained"),
                 );
-                state.release.notify_waiters();
-                tokio::time::sleep(Duration::from_millis(15)).await;
             }
             engine.shutdown();
             tokio::time::timeout(Duration::from_secs(2), worker)
                 .await
                 .unwrap()
                 .unwrap();
-        }
-        let order = dispatched_order.lock().unwrap().clone();
+            order.extend(std::iter::from_fn(|| dispatched.try_recv().ok()));
+            order
+        };
         assert_eq!(
             order.len(),
             count,
@@ -5080,7 +5427,7 @@ async fn f11_13_multi_account_selective_cleanup() {
 
     // Clean up only account 2's unsubmitted launch
     engine
-        .cleanup_unsubmitted_launch("2", gen2, &tracker2, None)
+        .cleanup_unsubmitted_launch("2", gen2, &tracker2, None, None)
         .unwrap();
 
     {
@@ -6883,10 +7230,10 @@ async fn group_d_six_account_multi_instance_isolation_and_fairness() {
 
     // Accounts 1..3 remained healthy and untouched throughout.
     let final_snap = engine.snapshot();
-    for i in 0..3 {
-        assert_eq!(final_snap.accounts[i].status, Status::Running);
+    for (i, account) in final_snap.accounts[..3].iter().enumerate() {
+        assert_eq!(account.status, Status::Running);
         assert_eq!(
-            final_snap.accounts[i].process.as_ref().map(|p| p.pid),
+            account.process.as_ref().map(|p| p.pid),
             Some(20001 + i as u32)
         );
     }

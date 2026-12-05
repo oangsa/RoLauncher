@@ -9,7 +9,7 @@ use crate::domain::cookie_batch::parse_cookie_lines;
 use crate::domain::filter::matches_account;
 use crate::domain::resources::sort_instances;
 use crate::platform::appearance::{AppearancePreference, load_appearance};
-use crate::state::{ActiveModal, NavTab};
+use crate::state::{ActiveModal, CustomizationCategory, NavTab, OpenMenu, RobloxSection};
 use crate::updater::downloader::CachedInstaller as DownloadedInstaller;
 use gpui::{AnyWindowHandle, AsyncApp, Context, WeakEntity, Window, px, size};
 use std::path::PathBuf;
@@ -26,6 +26,9 @@ pub fn maybe_start(window: &mut Window, cx: &mut Context<RoLauncherApp>) {
     let _ = std::fs::create_dir_all(&output_dir);
     let bridge_only = std::env::var("ROLAUNCHER_UI_BRIDGE_SMOKE").as_deref() == Ok("1");
     let fastflags_only = std::env::var("ROLAUNCHER_UI_FASTFLAGS_SMOKE").as_deref() == Ok("1");
+    let customization_only =
+        std::env::var("ROLAUNCHER_UI_CUSTOMIZATION_SMOKE").as_deref() == Ok("1");
+    let bootstrapper_only = std::env::var("ROLAUNCHER_UI_BOOTSTRAPPER_SMOKE").as_deref() == Ok("1");
     let win_handle = window.window_handle();
 
     cx.spawn(async move |this, cx| {
@@ -33,6 +36,10 @@ pub fn maybe_start(window: &mut Window, cx: &mut Context<RoLauncherApp>) {
             run_bridge_smoke(&this, cx).await
         } else if fastflags_only {
             run_fastflags_engine_smoke(&this, win_handle, cx).await
+        } else if customization_only {
+            run_customization_engine_smoke(&this, win_handle, cx).await
+        } else if bootstrapper_only {
+            run_bootstrapper_engine_smoke(&this, win_handle, cx).await
         } else {
             run_full_smoke(&this, win_handle, cx).await
         };
@@ -141,9 +148,9 @@ async fn run_fastflags_engine_smoke(
             &mut app.fastflags.draft_flags,
             crate::domain::fastflags::MsaaPreset::X2,
         );
-        crate::domain::fastflags::apply_texture_preset(
+        crate::domain::fastflags::apply_renderer_preset(
             &mut app.fastflags.draft_flags,
-            crate::domain::fastflags::TextureQualityPreset::Low1,
+            crate::domain::fastflags::RendererPreset::Vulkan,
         );
         crate::domain::fastflags::apply_dpi_preset(
             &mut app.fastflags.draft_flags,
@@ -171,6 +178,7 @@ async fn run_fastflags_engine_smoke(
             capture_window_png(window, &cap_dir.join("settings-roblox.png"));
         });
         this.update(cx, |app, cx| {
+            app.customization.section = RobloxSection::FastFlagEditor;
             app.fastflags.show_json_editor = true;
             if let Some(handle) = app.tab_scroll_handles.get(&NavTab::Roblox) {
                 handle.set_offset(gpui::point(px(0.0), px(-420.0)));
@@ -265,6 +273,273 @@ async fn run_fastflags_engine_smoke(
     check(reset_ok, "FastFlags reset must clear draft flags.")?;
 
     Ok("GPUI FastFlags smoke passed: real Rust API, isolated install discovery, presets, JSON quarantine, save, backup/restore, reset, and clean desktop exit.".to_string())
+}
+
+async fn run_bootstrapper_engine_smoke(
+    this: &WeakEntity<RoLauncherApp>,
+    win_handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    wait_until(cx, Duration::from_secs(10), |cx| {
+        this.read_with(cx, |app, _| {
+            app.snapshot.is_some() && !app.refresh_in_flight && app.bootstrapper.loaded
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+
+    win_handle
+        .update(cx, |_, window, _cx| {
+            window.resize(size(px(1240.0), px(900.0)));
+            window.refresh();
+        })
+        .map_err(|e| e.to_string())?;
+
+    this.update(cx, |app, cx| {
+        app.switch_tab(NavTab::Roblox, cx);
+        app.customization.section = RobloxSection::Client;
+        cx.notify();
+    })
+    .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(200))
+        .await;
+
+    // Toggle InstallMode::Managed and verify unified installation target updates.
+    this.update(cx, |app, cx| {
+        app.update_bootstrapper(
+            crate::domain::bootstrapper::UpdateBootstrapperRequest {
+                install_mode: Some("managed".to_string()),
+                auto_update: Some(false),
+                ..Default::default()
+            },
+            cx,
+        );
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    let managed_ok = this
+        .read_with(cx, |app, _| {
+            app.bootstrapper.view.as_ref().is_some_and(|v| {
+                v.install_mode == "managed"
+                    && !v.auto_update
+                    && v.active_installation.active_version.as_deref()
+                        == Some("version-fixturebs01")
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        managed_ok,
+        "Bootstrapper UI must reflect Managed mode and managed active_version.",
+    )?;
+
+    if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
+        let cap_dir = PathBuf::from(cap_dir);
+        let _ = std::fs::create_dir_all(&cap_dir);
+        let _ = win_handle.update(cx, |_, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                app.set_appearance(AppearancePreference::Dark, window, cx);
+            });
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-client-dark.png"));
+        });
+
+        let _ = win_handle.update(cx, |_, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                app.set_appearance(AppearancePreference::Light, window, cx);
+            });
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-client-light.png"));
+        });
+    }
+
+    // Clear cache and restore ExistingOfficial mode cleanly.
+    this.update(cx, |app, cx| {
+        app.clear_bootstrapper_cache_confirmed(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.update_bootstrapper(
+            crate::domain::bootstrapper::UpdateBootstrapperRequest {
+                install_mode: Some("existing_official".to_string()),
+                auto_update: Some(true),
+                ..Default::default()
+            },
+            cx,
+        );
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    Ok("GPUI Bootstrapper smoke passed: Settings -> Roblox -> Client, Managed mode switch, unified target, cache clear, and clean desktop exit.".to_string())
+}
+
+async fn run_customization_engine_smoke(
+    this: &WeakEntity<RoLauncherApp>,
+    win_handle: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<String, String> {
+    wait_until(cx, Duration::from_secs(10), |cx| {
+        this.read_with(cx, |app, _| {
+            app.snapshot.is_some() && !app.refresh_in_flight && app.customization.loaded
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+
+    let fixture_dir = PathBuf::from(
+        std::env::var_os("ROLAUNCHER_UI_CUSTOMIZATION_FIXTURE_DIR")
+            .ok_or_else(|| "Missing ROLAUNCHER_UI_CUSTOMIZATION_FIXTURE_DIR".to_string())?,
+    );
+    let cursor_path = fixture_dir
+        .join("cursor.png")
+        .to_string_lossy()
+        .into_owned();
+    let font_path = fixture_dir.join("font.ttf").to_string_lossy().into_owned();
+    let sound_path = fixture_dir.join("jump.mp3").to_string_lossy().into_owned();
+
+    win_handle
+        .update(cx, |_, window, _cx| {
+            window.resize(size(px(1440.0), px(920.0)));
+            window.refresh();
+        })
+        .map_err(|e| e.to_string())?;
+    this.update(cx, |app, cx| {
+        app.switch_tab(NavTab::Roblox, cx);
+        app.customization.section = RobloxSection::Customization;
+        app.customization.category = CustomizationCategory::Cursor;
+        cx.notify();
+    })
+    .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(160))
+        .await;
+
+    // Import cursor, font, and MP3 sound via real API.
+    this.update(cx, |app, cx| {
+        app.import_customization_asset_path("cursor_arrow", &cursor_path, cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.import_customization_asset_path("font_custom", &font_path, cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.import_customization_asset_path("sound_jump", &sound_path, cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.customization.draft_sync_enabled = true;
+        cx.notify();
+    })
+    .map_err(|e| e.to_string())?;
+
+    let unsaved = this
+        .read_with(cx, |app, _| app.customization.has_unsaved_changes())
+        .map_err(|e| e.to_string())?;
+    check(
+        unsaved,
+        "Customization draft should report unsaved changes.",
+    )?;
+
+    if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
+        let cap_dir = PathBuf::from(cap_dir);
+        let _ = std::fs::create_dir_all(&cap_dir);
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(
+                window,
+                &cap_dir.join("settings-roblox-customization-cursor.png"),
+            );
+        });
+
+        this.update(cx, |app, cx| {
+            app.customization.category = CustomizationCategory::Fonts;
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(
+                window,
+                &cap_dir.join("settings-roblox-customization-fonts.png"),
+            );
+        });
+
+        this.update(cx, |app, cx| {
+            app.customization.category = CustomizationCategory::Sounds;
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(
+                window,
+                &cap_dir.join("settings-roblox-customization-sounds.png"),
+            );
+        });
+    }
+
+    // Save & apply, create backup, reset to defaults, restore backup, and reset cleanly.
+    this.update(cx, |app, cx| app.save_customization(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| app.create_customization_backup(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    let backup_name = this
+        .read_with(cx, |app, _| app.customization.selected_backup.clone())
+        .map_err(|e| e.to_string())?;
+    check(
+        backup_name.is_some(),
+        "Customization backup creation must populate selected_backup.",
+    )?;
+
+    this.update(cx, |app, cx| app.reset_customization_confirmed(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| {
+        app.restore_customization_backup_confirmed(backup_name.unwrap(), cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    this.update(cx, |app, cx| app.reset_customization_confirmed(cx))
+        .map_err(|e| e.to_string())?;
+    wait_not_busy(this, cx).await?;
+
+    let reset_ok = this
+        .read_with(cx, |app, _| app.customization.draft_slots.is_empty())
+        .map_err(|e| e.to_string())?;
+    check(reset_ok, "Customization reset must clear draft slots.")?;
+
+    Ok("GPUI Customization smoke passed: real Rust API, cursor/font/sound import, previews, save/apply, backup/restore, reset, and clean desktop exit.".to_string())
 }
 
 async fn run_full_smoke(
@@ -963,9 +1238,9 @@ async fn run_full_smoke(
             &mut app.fastflags.draft_flags,
             crate::domain::fastflags::MsaaPreset::X2,
         );
-        crate::domain::fastflags::apply_texture_preset(
+        crate::domain::fastflags::apply_renderer_preset(
             &mut app.fastflags.draft_flags,
-            crate::domain::fastflags::TextureQualityPreset::Low1,
+            crate::domain::fastflags::RendererPreset::Vulkan,
         );
         app.fastflags.draft_sync_enabled = true;
         app.sync_json_editor_from_draft(cx);
@@ -1061,69 +1336,368 @@ async fn run_full_smoke(
         .map_err(|e| e.to_string())?;
     check(reset_ok, "FastFlags reset must clear draft flags.")?;
 
-    Ok("GPUI smoke passed: all 12 destinations, animations/scroll retention, resize viewports, Resource Monitor SSE & sorting, 50-cookie batching/errors, account & bulk editors, saved games, presets & lookup filters, Roblox FastFlags, Discord bot controls, backups, light/dark/system themes, update safety, token zeroization, and account deletion.".to_string())
+    // 10. Shared LookupDialog (search, sort, pagination, cancel, confirm, manual detach), contextual help, and Settings navigation.
+    let mut created_game_ids = Vec::new();
+    for idx in 1..=12u64 {
+        let id = format!("lookup-smoke-game-{idx:02}");
+        let gp = crate::domain::models::GameProfile {
+            id: id.clone(),
+            name: format!("Saved Game {idx:02}"),
+            game_name: format!("Fixture Place {idx:02}"),
+            thumbnail_url: None,
+            target: crate::domain::models::Target {
+                place_id: 2000 + idx,
+                job_id: None,
+                private_server_link: None,
+            },
+        };
+        api.save_game_profile(&gp).await?;
+        created_game_ids.push(id);
+    }
+    this.update(cx, |app, cx| app.refresh_snapshot_tick(false, cx))
+        .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(4), |cx| {
+        this.read_with(cx, |app, _| {
+            app.snapshot
+                .as_ref()
+                .is_some_and(|s| s.game_profiles.len() >= 12)
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+
+    // Open AccountEditor + nested LookupDialog for saved-game selection.
+    this.update(cx, |app, cx| app.switch_tab(NavTab::Accounts, cx))
+        .map_err(|e| e.to_string())?;
+    win_handle
+        .update(cx, |_, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                crate::dialogs::account_editor::open_for_account(app, "0", window, cx);
+                crate::lookup::open_editor_game(app, None, window, cx);
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(80))
+        .await;
+
+    // Exercise pagination, page-size switch, sort toggle, search, and Cancel preserving editor draft.
+    let lookup_checks = this
+        .update(cx, |app, cx| -> Result<(), String> {
+            let session =
+                app.lookup.session.as_mut().ok_or_else(|| {
+                    "LookupDialog should be mounted over AccountEditor.".to_string()
+                })?;
+            check(
+                session.model.page().pages >= 2,
+                "LookupDialog with 12+ saved games must paginate at page_size=10.",
+            )?;
+            session.model.next_page();
+            check(
+                session.model.page == 1,
+                "LookupDialog next_page must advance.",
+            )?;
+            session.model.previous_page();
+            check(
+                session.model.page == 0,
+                "LookupDialog previous_page must return to page 0.",
+            )?;
+            crate::lookup::set_page_size(app, 25);
+            let pages_25 = app
+                .lookup
+                .session
+                .as_ref()
+                .map(|s| s.model.page().pages)
+                .unwrap_or(0);
+            check(pages_25 == 1, "page_size=25 should fit 12+ rows on 1 page.")?;
+            crate::lookup::set_page_size(app, 10);
+            crate::lookup::toggle_sort(app, 0);
+            let is_desc = app.lookup.session.as_ref().is_some_and(|s| {
+                s.model.direction == crate::lookup_model::SortDirection::Descending
+            });
+            check(is_desc, "toggle_sort(0) should flip to Descending.")?;
+            crate::lookup::set_query(app, "Saved Game 12", cx);
+            let matched = app
+                .lookup
+                .session
+                .as_ref()
+                .map(|s| s.model.page().total)
+                .unwrap_or(0);
+            check(matched == 1, "Lookup search must filter to Saved Game 12.")?;
+            if let Some(session) = app.lookup.session.as_mut() {
+                session.model.select("lookup-smoke-game-12");
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    lookup_checks?;
+
+    // Capture LookupDialog screenshot if requested, then Cancel and verify parent draft unchanged.
+    let sync_cap_dir = std::env::var_os("ROLAUNCHER_UI_SYNC_CAPTURE_DIR").map(PathBuf::from);
+    if let Some(cap_dir) = sync_cap_dir.as_ref() {
+        let _ = std::fs::create_dir_all(cap_dir);
+        win_handle
+            .update(cx, |_, window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_appearance(AppearancePreference::Dark, window, cx);
+                    crate::lookup::set_query(app, "", cx);
+                });
+                window.resize(size(px(1240.0), px(920.0)));
+                window.refresh();
+            })
+            .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(180))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("lookup-saved-game.png"));
+        });
+    }
+
+    let before_cancel_gp = this
+        .read_with(cx, |app, _| match &app.modal {
+            ActiveModal::AccountEditor(ae) => ae.game_profile_id.clone(),
+            _ => None,
+        })
+        .map_err(|e| e.to_string())?;
+    win_handle
+        .update(cx, |_, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                let closed = crate::lookup::dismiss(app, window, cx);
+                let _ = closed;
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    let cancel_preserved = this
+        .read_with(cx, |app, _| {
+            app.lookup.session.is_none()
+                && matches!(&app.modal, ActiveModal::AccountEditor(ae) if ae.game_profile_id == before_cancel_gp)
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        cancel_preserved,
+        "Dismissing LookupDialog must preserve AccountEditor and its parent draft.",
+    )?;
+
+    // Re-open, select Saved Game 12, confirm -> updates AccountEditor draft, then manual edit detaches binding.
+    win_handle
+        .update(cx, |_, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                crate::lookup::open_editor_game(app, None, window, cx);
+                if let Some(session) = app.lookup.session.as_mut() {
+                    session.model.select("lookup-smoke-game-12");
+                }
+                crate::lookup::confirm(app, window, cx);
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    let confirmed_ok = this
+        .read_with(cx, |app, cx| match &app.modal {
+            ActiveModal::AccountEditor(ae) => {
+                ae.game_profile_id.as_deref() == Some("lookup-smoke-game-12")
+                    && ae.place_input.read(cx).text() == "2012"
+            }
+            _ => false,
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        confirmed_ok,
+        "Confirming LookupDialog must update AccountEditor saved game draft and Place ID.",
+    )?;
+
+    if let Some(cap_dir) = sync_cap_dir.as_ref() {
+        cx.background_executor()
+            .timer(Duration::from_millis(160))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("account-editor.png"));
+        });
+    }
+
+    // Manual Place ID edit must detach the saved-game binding without mutating the saved game.
+    let place_input = this
+        .read_with(cx, |app, _| match &app.modal {
+            ActiveModal::AccountEditor(ae) => Some(ae.place_input.clone()),
+            _ => None,
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(place_input) = place_input {
+        win_handle
+            .update(cx, |_, window, cx| {
+                place_input.update(cx, |ti, cx| {
+                    gpui::EntityInputHandler::replace_text_in_range(ti, None, "9", window, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    let detached_ok = this
+        .read_with(cx, |app, _| match &app.modal {
+            ActiveModal::AccountEditor(ae) => {
+                ae.game_profile_id.is_none() && ae.saved_game_label.is_none()
+            }
+            _ => false,
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        detached_ok,
+        "Manual Place ID edit must detach saved-game binding from AccountEditor draft.",
+    )?;
+
+    this.update(cx, |app, cx| app.close_modal_clearing_secrets(cx))
+        .map_err(|e| e.to_string())?;
+
+    // Exercise contextual help info_tip toggle and Settings navigation (+ optional screenshots).
+    this.update(cx, |app, cx| {
+        app.switch_tab(NavTab::General, cx);
+        app.open_menu = Some(OpenMenu::Info("close-behavior", 0));
+        cx.notify();
+    })
+    .map_err(|e| e.to_string())?;
+    let tip_open = this
+        .read_with(cx, |app, _| {
+            app.open_menu == Some(OpenMenu::Info("close-behavior", 0))
+        })
+        .map_err(|e| e.to_string())?;
+    check(tip_open, "Contextual info_tip menu should open cleanly.")?;
+
+    if let Some(cap_dir) = sync_cap_dir.as_ref() {
+        cx.background_executor()
+            .timer(Duration::from_millis(160))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-general-help.png"));
+        });
+
+        let captures: &[(NavTab, Option<RobloxSection>, bool, &str)] = &[
+            (NavTab::Accounts, None, false, "accounts.png"),
+            (NavTab::Resources, None, false, "resources.png"),
+            (NavTab::Joining, None, false, "settings-joining.png"),
+            (
+                NavTab::Roblox,
+                Some(RobloxSection::Graphics),
+                false,
+                "settings-roblox-graphics.png",
+            ),
+            (
+                NavTab::Roblox,
+                Some(RobloxSection::FastFlagEditor),
+                false,
+                "settings-roblox-advanced.png",
+            ),
+            (
+                NavTab::Roblox,
+                Some(RobloxSection::Customization),
+                false,
+                "settings-roblox-customization.png",
+            ),
+            (
+                NavTab::Roblox,
+                Some(RobloxSection::Customization),
+                true,
+                "settings-roblox-customization-backups.png",
+            ),
+            (NavTab::Discord, None, false, "settings-discord.png"),
+            (NavTab::Backups, None, false, "settings-backups.png"),
+            (NavTab::Updates, None, false, "settings-updates.png"),
+        ];
+        for &(tab, section, cust_adv, filename) in captures {
+            this.update(cx, |app, cx| {
+                app.open_menu = None;
+                app.switch_tab(tab, cx);
+                if let Some(sec) = section {
+                    app.customization.section = sec;
+                    app.customization.show_advanced = cust_adv;
+                }
+                cx.notify();
+            })
+            .map_err(|e| e.to_string())?;
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = win_handle.update(cx, |_, window, _| {
+                capture_window_png(window, &cap_dir.join(filename));
+            });
+        }
+        // Also capture Light theme on Settings -> Roblox -> Graphics to verify theme tokens.
+        win_handle
+            .update(cx, |_, window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_appearance(AppearancePreference::Light, window, cx);
+                    app.switch_tab(NavTab::Roblox, cx);
+                    app.customization.section = RobloxSection::Graphics;
+                    cx.notify();
+                });
+            })
+            .map_err(|e| e.to_string())?;
+        cx.background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
+        let _ = win_handle.update(cx, |_, window, _| {
+            capture_window_png(window, &cap_dir.join("settings-roblox-graphics-light.png"));
+        });
+        win_handle
+            .update(cx, |_, window, cx| {
+                let _ = this.update(cx, |app, cx| {
+                    app.set_appearance(AppearancePreference::System, window, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+    }
+
+    for id in created_game_ids {
+        let _ = api.delete_game_profile(&id).await;
+    }
+
+    Ok("GPUI smoke passed: all 12 destinations, animations/scroll retention, resize viewports, Resource Monitor SSE & sorting, 50-cookie batching/errors, account & bulk editors, nested saved-game LookupDialog (search/sort/pagination/cancel/confirm), contextual help, saved games, presets & lookup filters, Roblox FastFlags & Customization, Discord bot controls, backups, light/dark/system themes, update safety, token zeroization, and account deletion.".to_string())
 }
 
 #[cfg(windows)]
 fn capture_window_png(window: &Window, dest: &std::path::Path) {
-    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, SetForegroundWindow,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+
+    unsafe extern "system" {
+        fn PrintWindow(hwnd: HWND, hdc_blt: HDC, n_flags: u32) -> i32;
+    }
 
     let Some(hwnd) = crate::platform::window::hwnd_from_window(window) else {
+        let _ = std::fs::write(
+            dest.with_extension("err.txt"),
+            "hwnd_from_window returned None",
+        );
         return;
     };
     unsafe {
-        let _ = SetForegroundWindow(hwnd);
         let mut rect: RECT = std::mem::zeroed();
-        let (dc, x_off, y_off, width, height, is_screen) = if GetWindowRect(hwnd, &mut rect) != 0 {
-            let w = rect.right - rect.left;
-            let h = rect.bottom - rect.top;
-            let screen_dc = GetDC(std::ptr::null_mut());
-            if !screen_dc.is_null() && w > 0 && h > 0 {
-                (screen_dc, rect.left, rect.top, w, h, true)
-            } else {
-                if !screen_dc.is_null() {
-                    ReleaseDC(std::ptr::null_mut(), screen_dc);
-                }
-                if GetClientRect(hwnd, &mut rect) == 0 {
-                    return;
-                }
-                (
-                    GetDC(hwnd),
-                    0,
-                    0,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                    false,
-                )
-            }
-        } else {
-            if GetClientRect(hwnd, &mut rect) == 0 {
-                return;
-            }
+        let (width, height, x_off, y_off) = if GetWindowRect(hwnd, &mut rect) != 0
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+        {
             (
-                GetDC(hwnd),
-                0,
-                0,
                 rect.right - rect.left,
                 rect.bottom - rect.top,
-                false,
+                rect.left,
+                rect.top,
             )
+        } else if GetClientRect(hwnd, &mut rect) != 0
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+        {
+            (rect.right - rect.left, rect.bottom - rect.top, 0, 0)
+        } else {
+            let _ = std::fs::write(dest.with_extension("err.txt"), "empty window rect");
+            return;
         };
-        if dc.is_null() || width <= 0 || height <= 0 {
-            if !dc.is_null() {
-                ReleaseDC(
-                    if is_screen {
-                        std::ptr::null_mut()
-                    } else {
-                        hwnd
-                    },
-                    dc,
-                );
-            }
+
+        let screen_dc = GetDC(std::ptr::null_mut());
+        let (dc, is_screen) = if !screen_dc.is_null() {
+            (screen_dc, true)
+        } else {
+            (GetDC(hwnd), false)
+        };
+        if dc.is_null() {
+            let _ = std::fs::write(dest.with_extension("err.txt"), "null dc");
             return;
         }
         let mem = CreateCompatibleDC(dc);
@@ -1143,10 +1717,15 @@ fn capture_window_png(window: &Window, dest: &std::path::Path) {
                 },
                 dc,
             );
+            let _ = std::fs::write(dest.with_extension("err.txt"), "failed creating mem/bmp");
             return;
         }
         let prev = SelectObject(mem, bmp);
-        let ok = BitBlt(mem, 0, 0, width, height, dc, x_off, y_off, SRCCOPY) != 0;
+        // PW_RENDERFULLCONTENT (2) captures GPUI's DirectComposition surface without occlusion.
+        let mut ok = PrintWindow(hwnd, mem, 2) != 0;
+        if !ok {
+            ok = BitBlt(mem, 0, 0, width, height, dc, x_off, y_off, SRCCOPY) != 0;
+        }
         SelectObject(mem, prev);
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -1180,19 +1759,28 @@ fn capture_window_png(window: &Window, dest: &std::path::Path) {
             dc,
         );
         if rows != height {
+            let _ = std::fs::write(
+                dest.with_extension("err.txt"),
+                format!("capture failed: ok={ok}, rows={rows}, height={height}, width={width}"),
+            );
             return;
         }
         for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
             px[3] = 255;
         }
-        let _ = image::save_buffer(
+        if let Err(err) = image::save_buffer(
             dest,
             &pixels,
             width as u32,
             height as u32,
             image::ColorType::Rgba8,
-        );
+        ) {
+            let _ = std::fs::write(
+                dest.with_extension("err.txt"),
+                format!("save_buffer: {err}"),
+            );
+        }
     }
 }
 

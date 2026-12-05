@@ -1,0 +1,206 @@
+# Launch Reliability Report
+
+[PR #84](https://github.com/oangsa/RoLauncher/pull/84) started at `6694e2f7e15968773050332e6757b85f33d8a087` on `feature/basic-client-customization-free`, targeting `dev` at `568934f5688cb5e7a4d1348681b3b6e06b2944ae`. The changes below address failures reproduced on the Managed preparation and dispatch paths. The reported production duplicate launches and session conflicts still need a live reproduction.
+
+## Confirmed failures and fixes
+
+- **Overlapping installation requests.** `start_bootstrapper_operation` read progress, reset cancellation, and then published a reservation under a second lock. Its worker acquired the installation lock later, so a manual request could publish progress while launch preparation already owned the installation. The caller now acquires the existing lock before reserving work, and cancellation changes only active, cancellable work.
+- **Stale progress after Stop.** The account coordinator aborts superseded workers. If it aborts a worker during Managed deployment, neither the success nor the error branch runs. The worker now marks active progress cancelled before dropping the installation lock, allowing another account to continue safely.
+- **Dispatch after incomplete configuration.** Account and protocol launch both caught configuration errors and continued. Managed launches now return the error before dispatch for FastFlags and Client Customization, including sync conflicts and failed recovery. ExistingOfficial keeps the existing warning and compatibility path.
+- **Update check state writes.** The user-triggered update check reads and writes the same installation state as deploy. It now holds the installation lock while checking and saving metadata, so it cannot write back a stale installation snapshot across a promotion.
+- **Bootstrapper failure recovery.** Version and CDN failures reach the Supervisor as typed errors. Network failures retain transient pacing, rate limiting retains cooldown, and timeouts, service errors, and temporary contention use bounded recovery. Integrity and configuration failures pause the account. Cancellation stops the attempt without scheduling recovery.
+- **Cache cleanup during deployment.** Cleanup acquires the installation lock before reading state or removing files. It retains the raw MD5 names recorded for the active installation and any pending recovery transaction. Download futures and partial file cleanup stay within the installation lock's lifetime.
+
+Earlier tests covered serialized deployment and healthy configuration. The new fixtures assert reservation ownership while installation preparation holds the lock, cancellation while a mirror probe is pending, and actual dispatch counts when configuration fails.
+
+Recent local history contained 21 dispatches across stable and development builds. Each repeated dispatch in the same account generation followed a confirmed Player exit. That sample did not reproduce an overlapping dispatch or establish the cause of the reported session conflicts.
+
+## Launch and recovery invariants
+
+- The Supervisor launch loop owns one worker per account generation. Desktop, bulk, API, Discord, and automatic recovery use the same saved intent and command paths. Dispatch requires current intent, generation, and an available launch slot.
+- The installation lock serializes Managed preparation. Each verified launch acquires a `PreparedLaunchLease`. Account and external protocol dispatch revalidate its installation identity under the configuration and dispatch locks.
+- An OS-accepted handoff, an observed Player, verified ownership, and a connected experience are distinct stages. The durable tracker reserves ownership across discovery delays and Supervisor restarts. A timeout with unresolved ownership pauses the account and preserves its tracker.
+- Stop invalidates the previous operation. Restart reconciles the previous verified client or retired tracker before replacement. Recovery classifies exit and disconnect evidence, applies grace and cooldown where required, and pauses on terminal failures.
+- Confirmed recoverable failures use bounded backoff and a five-failure limit. Network-only interruptions use a separate capped pacing interval so transient infrastructure failures preserve the account's recovery budget.
+
+## Regression and baseline verification
+
+| Scenario | Evidence |
+| --- | --- |
+| Manual install, update, or repair while launch owns preparation | Three requests rejected. Progress stays unchanged. |
+| Abort a Managed launch during a mirror probe | Progress becomes `Cancelled` and the installation lock is available. |
+| FastFlag write error before Managed dispatch | Account and protocol fixtures dispatch zero times. The account fixture dispatches once on its next clean attempt. |
+| ExistingOfficial external configuration conflict | Existing fixture preserves changed bytes, journals the conflict, and dispatches once. |
+| P1-01 Scoped installation identity | Same-GUID Official and Managed isolation, migration, switching, and restoration fixture passed. |
+| P1-02 Configuration after repair | FastFlags and customization redeployment and injected failure fixture passed. |
+| P1-03 Protocol lifecycle | Verified per-mode executable, configuration, recursion guard, and ticket-redaction fixture passed. |
+| P1-04 Durable recovery | Promotion, state-save, rollback, and restart fault-injection tests passed. |
+| P1-05 Registry restoration | Exact registry types, external changes, and engine restart recovery fixtures passed. |
+| P1-06 Prepared launch leases | Target generation, same-GUID changes, and concurrent preparation fixture passed. |
+| P1-07 Official migration integrity | Manifest-verified migration and CDN fallback after tampering or missing archives fixture passed. |
+| Launch and recovery regression suite | Existing repeated Start, slow handoff, reconnect, Stop, cooldown, and restart fixtures passed. |
+| Windows installer | Checksum rejection, cancellation, process exit waits, installation, restart, and preserved data passed. |
+| Windows WMI | Exited-parent and trackerless direct-child ownership fixture passed. |
+
+Rust 1.99.0 workspace results were 414 Supervisor, 49 device identity, and 41 desktop tests passed, with 17 ignored across the workspace. Formatting and workspace Clippy passed.
+
+The Windows workspace build, native GPUI suite, all four GPUI-to-Supervisor smoke tests, and the redacted secret scan passed. The license and source inventory passed. RustSec reported findings against the existing lockfile, including `rustls` and `cookie` advisories.
+
+## Live Windows acceptance
+
+Managed Player `0.749.0.7491426` installed from official packages. The authenticated run imported two authorized test sessions into an isolated Supervisor and joined the supplied experience using the prepared Managed executable.
+
+| Scenario | Evidence |
+| --- | --- |
+| Initial and repeated Start | Both requests returned the same operation ID. One OS dispatch, verified Player ownership, and a connected experience. |
+| Supervisor restart | Same verified Player after reopen. Dispatch count remained one. |
+| Manual Restart | Original Player exit confirmed before the replacement dispatch. The replacement connected. Total dispatches reached two. |
+| Auto Rejoin | The Supervisor confirmed the owned test Player exit, scheduled one recovery, and connected the replacement with one additional dispatch. |
+| Stop during recovery | The second authorized account reached recovery backoff. Stop returned it to `stopped`, with zero additional dispatches during the 20-second observation. |
+| Repair with active configuration | Native CDN, migration, same-GUID transitions, and active FastFlag/customization repair test passed. |
+| Updated Managed `--app` launch | Initial and post-repair Vulkan startup passed in an isolated run. A separate retry passed initial Vulkan and repair, then crashed before post-repair initialization. |
+| Managed reset to default renderer | Cursor bytes restored. The Managed Player hit `Can't initialize the TaskScheduler before flags have been loaded` before Direct3D 11 initialized. This was a Managed installation using stock configuration. |
+| Follow-up isolated startup reproduction | Official CDN installation and Official-to-Managed migration passed at `0.749.0.7491426`. A separate active Roblox Player triggered the fixture's isolation guard before Managed startup. Root cause and a same-host Official comparison remain open. |
+| Follow-up after closing the active Player | Initial Vulkan, post-repair Vulkan, and default D3D11 after reset all passed in a single isolated run. |
+| Same-host Official and Managed comparison | Fresh Managed reproduced the TaskScheduler crash. Initial Vulkan, repaired Vulkan, reset D3D11, and both same-version Official D3D11 checks passed. The complete comparison failed. |
+| Comparison with graceful-close attempt | Repaired Managed reproduced the same crash with its Vulkan configuration on disk. Fresh Managed, initial Vulkan, reset D3D11, and both Official starts reached their expected renderer. The desktop close request did not exit the test Players within eight seconds, so the fixture reaped only its own processes with the existing fallback. |
+
+The first authenticated connection was recorded about 33 seconds after dispatch. The journal recorded Windows acceptance and verified ownership before the connected state. During Auto Rejoin, about 14 seconds elapsed between confirmed exit and replacement dispatch, followed by 34 seconds to connection.
+
+Both authorized accounts joined in separate single-instance runs. Simultaneous joins and live Roblox session-conflict handling remain unverified. The fixtures cover concurrent account ownership and cooldown handling.
+
+The failed fresh Managed run used the expected executable path and working directory, with no local FastFlag file. The Official and Managed executable, DLL, CrashHandler, and WebView2Loader hashes matched. Their AppSettings fields matched. The Managed layout omits the stock updater and retained its normal managed update policy.
+
+Fresh Managed began CDN flag fetch at 0.14 seconds and crashed at 8.93 seconds without logging successful flag loading. Official completed flag loading around 7.8 seconds in its first two runs. Fresh and repaired installations both reproduced the crash before renderer setup. The reason Player sometimes fails to finish flag initialization remains open.
+
+## Browser and version follow-up
+
+- The existing protocol handler submits the supplied URI through the shared dispatch slot and gate. A cold request starts the normal Supervisor. The Supervisor records short-lived, process-keyed request identities in memory to suppress a second dispatch of the same request.
+- The Settings control and installer opt-in use the existing registry transaction. The uninstaller requests restoration before removing the handler executable. Registry fixtures cover prior-value recovery and preserving external replacements.
+- Managed preparation compares numeric versions before promotion and rechecks apparently older metadata through the alternate official endpoint. An unresolved discrepancy blocks dispatch. The Client page shows the last successful version check.
+- Browser Play, Join Friend, private-server links, account and destination verification, simultaneous browser and Desktop requests, and opt-in/uninstall restoration still need native acceptance. The interactive update-failure decision and mandatory-update continuation policy are also open.
+
+## Reference launchers
+
+The [reference research](BOOTSTRAPPER-REFERENCE-RESEARCH.md#6-launch-coordination-follow-up) records the current source revisions. The launch routines demonstrate installation serialization, cancellation, and startup observation. The reviewed paths provide no evidence of RoLauncher's account-scoped Auto Rejoin or durable recovery protocol.
+
+Reference FastFlags may be researched and retained by import quarantine. Roblox Player ignores local keys outside its supported allowlist. [Roblox's FastFlag announcement](https://devforum.roblox.com/t/allowlist-for-local-client-configuration-via-fast-flags/3966569)
+
+## Focused re-review
+
+- **Managed startup.** A full recursive comparison at `0.749.0.7491426` counted 3,123 Official entries and 3,060 Managed entries. Every shared file matched by MD5 except AppSettings XML, whose content folder and base URL fields matched. Official-only entries were the installer, empty runtime/settings directories, and non-package images and their directories.
+- **Controlled native starts.** Fresh Managed reached D3D11 both with `--app` and with no arguments on the same installation and working directory. Both starts used stock configuration and passed PID-image verification. These two successful starts leave the intermittent flag-initialization crash unresolved.
+- **Stock Windows lifecycle.** Fresh, cursor-customized, repaired, and reset Managed Player each initialized D3D11. The repair restored launcher-generated AppSettings and reapplied the cursor. Reset restored the original cursor bytes. Player product versions matched Roblox's metadata in both installations.
+- **Version check.** ExistingOfficial checks official WindowsPlayer metadata alongside Managed and verifies the selected executable's product version. The stock updater runs only for a supported idle default-root installation. Other Official installations that require an update report the action needed and remain selected.
+- **Update decision.** Eligible interactive failures display Retry, Continue, and Cancel. Continue applies to the verified installation in the current launch. Installation changes reject the decision before dispatch. Automatic recovery retains backoff and pauses after repeated update-network failures.
+- **Browser readiness.** Browser and Desktop use the same launch slot and process readiness checks. The Browser reservation tracks the spawned PID without assigning a saved account. Duplicate and expired requests do not dispatch a second time.
+- **Regression checks.** The Supervisor (417), desktop (41), and device identity (49) suites passed. Formatting, workspace Clippy, and the isolated installer check passed. The device identity suite required the normal Windows user token.
+- **Open native checks.** The isolated test fixture had no authorized Roblox accounts. Browser Play with RoLauncher open and closed, authenticated identity and destinations, simultaneous accounts, and temporary network recovery still need native acceptance. The update decision and handler restoration have fixture evidence. A live stock updater and live default-handler disable and uninstall restoration remain unverified.
+
+## Readiness
+
+- **Development merge** — NO-GO pending reliable native Managed `--app` startup after repair and reset. Authenticated account launch and recovery passed.
+- **Managed default** — NO-GO. ExistingOfficial remains the default. Simultaneous accounts and session-conflict recovery need evidence from a supported environment.
+- **Premium synchronization** — NO-GO pending the native gate and independent review.
+
+## Final focused stabilization
+
+- With RoLauncher browser registration active, an ExistingOfficial configuration offers Retry Update, Continue with Installed Version, and Cancel Launch for an ordinary version mismatch. The signed stock installer can replace browser registration, so RoLauncher leaves that update to the official installer. ExistingOfficial stays selected.
+- Before dispatch, RoLauncher rechecks the selected executable, product version, installation integrity, and updater state. A confirmed Roblox update-required signal (280) blocks that owned Player's deployment when RoLauncher can verify its GUID.
+- A separate worker retains the session-local Windows update job while the signed installer and its child processes run. Timeout, cancellation, and Supervisor exit release the caller without stopping the installer. Launch, retry, and protocol changes remain blocked while the updater is active.
+
+| Acceptance case | Evidence |
+| --- | --- |
+| Fresh Managed startup | Native. Player `0.749.0.7491426` reproduced `Can't initialize the TaskScheduler before flags have been loaded` before D3D11. The same-version Official control initialized D3D11. |
+| Managed startup after repair and reset | Native customization and repair launches initialized D3D11. Reset restored the original cursor and removed generated FastFlags. The isolation guard reported an overlapping Roblox process during reset startup, so the startup result is unverified. |
+| Browser Play with RoLauncher open and closed | Fixtures cover the authenticated Supervisor API and shared cold-launch entry point. Live Browser Play remains unverified. |
+| Browser account and destination | Synthetic ticket and place arguments reached the launch hook unchanged. Live Roblox account and destination resolution remain unverified. |
+| Two authorized account launches | The simulated multi-instance fixture covers concurrent account isolation. The isolated native fixture had no authorized test accounts. |
+| Initial launch and Auto Rejoin | Fixtures verify startup readiness, expired handoffs, duplicate suppression, and one dispatch per recovery. Prior authorized native Auto Rejoin evidence remains in this report. |
+| Temporary update-network failure | Loopback HTTP failure fixtures cover Retry, Continue, and Cancel, including recovery after Retry and refusal of a changed or mandatory-update target. |
+| Default protocol restoration | Registry fixtures cover exact value and type restoration, interrupted transactions, and preservation of external changes. Live Windows default-handler restoration remains unverified. |
+| Official updater lifecycle | Windows process fixtures cover timeout, an abandoned wait, Supervisor handle loss, retry, overlapping launch, and continuation revalidation. A live update from an older stock-handler installation remains unverified. |
+
+Formatting, strict workspace Clippy on Rust 1.99.0, and isolated installer verification passed. Secret, license, and dependency source scans were clean. RustSec reported advisories in the unchanged lockfile.
+
+The final updater and browser regressions passed in the parallel Windows run. Two existing FastFlags tests collided on a shared failure-injection flag during that run.
+
+**Final assessment.** Development merge is **NO-GO** because fresh Managed startup reproduced the crash. Managed as default and Premium synchronization are also **NO-GO**. ExistingOfficial remains the default.
+
+## PR #84 stabilization follow-up
+
+The verified review baseline is `de63bbfefb298686a31244ac569ef3dc8c1678a7`. ExistingOfficial version preparation and the updater worker previously required the stock browser handler even when RoLauncher could invoke the signed installer directly. The updater now uses the same Job Object with either supported registration. Browser registration recovery preserves the opt-in and waits for the updater to finish.
+
+The stock comparison found a second acceptance failure. The cursor-customized Managed log reported successful flag loading and missed the D3D11 milestone. Fresh, repaired, reset, and both Official starts reached D3D11 in that run. The previously reproduced TaskScheduler failure remains unexplained.
+
+Managed uses a separate version root, but Windows Player and the stock installer use the same per-user environment. Managed launch preparation and dispatch defer during an active RoLauncher Official updater job, including after a mode change. Process ownership, cancellation, and account recovery use the existing Supervisor coordinator.
+
+See the [acceptance matrix](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-stabilization-follow-up) for native and fixture evidence. Development merge, Managed by default, and Premium synchronization remain **NO-GO**.
+
+## Remaining native blockers
+
+The follow-up started at `dd0492852d0846aa56ce12b6ed7b1cef52abb801` against PR #84’s `dev` base. The baseline ran on Windows with compilation and packaging idle. The installed Player and the Managed deployment both used `0.749.0.7491426` (`version-a6be0dc9d0dd480e`).
+
+The prebuilt harness was older than HEAD and ran its Vulkan scenario despite the stock-only setting. Fresh and repaired Managed reached Vulkan. Reset exited with Windows status `0x80000003` after logging the TaskScheduler fatal error at 7.39 seconds (`0BBDB_last.log`). The failed log reached flag fetching, with no successful flag-load milestone or renderer initialization. The successful neighboring logs reached both milestones despite reporting HTTP errors, so an HTTP error alone cannot explain the crash.
+
+The older harness removed a DLL from its disposable Managed copy for the repair test. The revised harness induces repair using only RoLauncher’s generated `AppSettings.xml`. It polls renderer milestones before cleanup, observes up to 75 seconds, and records window visibility, close submission, exit status, and fallback cleanup separately.
+
+The historical cursor-only log `EA252_last.log` was unavailable. The previous 14-second cutoff left open whether that Player would have reached D3D11 while still running. The raw `--app` harness also called the platform close primitive directly and skipped the Supervisor’s owned Stop workflow. Its fallback count cannot establish a defect in Supervisor Stop.
+
+The current instrumented test resolved the production version but twice stopped before dispatch because RoLauncher’s CDN probe rejected every mirror. Between attempts, two separate PowerShell sentinel probes returned HTTP 200. This establishes the harness-side download failure and leaves its transport or response-validation cause open.
+
+Both supplied sessions validated as distinct accounts, and the isolated Supervisor imported both. Account 1 joined the requested place from the verified Managed executable (`882A4_last.log`). Its Stop reconciled to `stopped` after five graceful submissions and one verified force submission, with no external cleanup.
+
+Account 2 dispatched and reached verified process ownership. The Player then hit the same TaskScheduler fatal error and exited with `0x80000003` before connection (`69990_last.log`). This reproduces the crash through the authenticated production launch path. The missing successful flag-load milestone narrows the failure interval, but the cause of the intermittent flag initialization failure remains open.
+
+The direct Official control reused the verified, installed same-version executable. D3D11 appeared at 12.76 seconds (`06EB4_last.log`), and the parent accepted a window close and exited. Windows process metadata tied a second same-version Player to that parent. The child outlived it and the isolation guard stopped the comparison before Managed dispatch. A parent-only check can therefore report a graceful exit while leaving an owned Player alive.
+
+The retry reused the already verified Managed deployment and checked the Player executable hash against Official. Stock Managed first showed D3D11 at 15.16 seconds (`0AAA9_last.log`), past the former cutoff. The close helper returned false and the process still had a main window after the wait. The trial required fallback cleanup.
+
+With only the backed-up cursor substituted, Managed reached D3D11 at 4.91 seconds (`FB943_last.log`). The close helper accepted the request, but the Player still had a main window after eight seconds and required fallback. The replay proves cursor-only startup can succeed and leaves the historical miss unclassified.
+
+After byte-for-byte cursor restoration, Managed reached D3D11 at 12.36 seconds and the test PID exited without fallback (`02B0B_last.log`). The isolation guard waited for another Player to exit before starting Official. The final Official start reached D3D11 in 4.77 seconds and its test PID required fallback after the close wait (`63025_last.log`). The mixed outcomes identify a parent-only observation gap and close timeouts in both modes. Supervisor ownership and Stop require separate evidence.
+
+## December 5 root cause recovery
+
+The work started from verified PR #84 head `72c647595084e4016e40ab4f09ed013bb0325580` against `dev` at `568934f5688cb5e7a4d1348681b3b6e06b2944ae`. The tested WindowsPlayer remained `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). [Pinned upstream comparison](BOOTSTRAPPER-REFERENCE-RESEARCH.md#8-managed-startup-comparison)
+
+### CDN probe and installation
+
+**Confirmed production defect.** RoLauncher gated every install, repair, and verified migration on a fixed `GET /versionStudio` response. That request could rule out a mirror that served the required WindowsPlayer manifest. The old error reported only one failure from the entire race.
+
+| Experiment | Evidence and changed variable | Distinguishing result | Actual result and conclusion |
+| --- | --- | --- | --- |
+| Sentinel versus Player resource | PowerShell previously saw HTTP 200 between two app failures. Used the production reqwest builder and the same eight-second deadline for both GET resources. | If the Studio probe is a false negative, a mirror will miss the sentinel deadline while serving the selected Player manifest. | All five sentinels timed out. Setup, Akamai, and AWS each returned HTTP 200 and the 1,636-byte `v0` manifest on both paths in 7.61–7.73 seconds, without redirects. RoLauncher rejected mirrors that could serve the deployment. |
+| Response-body control | Checked the same sentinel with PowerShell. Kept method and validation constant and recorded response length and exact equality. | If a changed sentinel body causes rejection, HTTP 200 will contain different bytes. | The same three mirrors returned the exact 24 expected bytes in the initial PowerShell check. CacheFly and S3 timed out. The paired Rust failures occurred before receiving a response. |
+| Proxy control | PowerShell selected its Windows proxy configuration. Reqwest used rustls/webpki, had no environment overrides, and was built without the Windows system-proxy feature. Compared PowerShell default proxy behavior with explicit direct requests. | A proxy-only failure should change outcome with proxy routing for the same resource. | In the paired run both PowerShell routes obtained the 1,636-byte root Player manifest at about 7.86 seconds and both Studio requests timed out. A proxy or TLS validation failure alone does not explain the resource-dependent result. |
+| Corrected production installer | Switched the gate to the selected Player's parsed manifest and started with no Managed or stock download cache. | The stage will reach verified extraction and promotion if an official mirror can serve the deployment. | Native Managed deployment reached `Healthy` with package digest and Windows publisher checks. The production download path passed. |
+
+The resolver uses GET with the existing 15-second manifest budget and the existing 15-second client connect budget. It races the configured HTTPS mirrors, checks both `/channel/common` and root paths, and requires HTTP 200, a body no larger than 64 KiB, valid UTF-8, and a strict `v0` Player manifest. Cross-origin redirect responses are rejected. [Manifest resolver](../src/bootstrapper/distribution.rs#L157)
+
+Each rejected mirror contributes a sanitized progress diagnostic. It identifies the mirror, attempted endpoint layouts, HTTP/transport failure, redirect rejection, or invalid body shape and size. The accepted manifest flows directly into the existing size, archive, signature, and staged-promotion checks. Package downloads still use the selected mirror's two resource layouts. [Deployment](../src/bootstrapper/deployment.rs#L175)
+
+### TaskScheduler
+
+| Experiment | Evidence and changed variable | Distinguishing result | Actual result and conclusion |
+| --- | --- | --- | --- |
+| Reference-aligned filesystem placement | References normally install a separate version image under the user profile. Previous disposable Managed runs used a temporary directory. Created a fresh isolated Managed root under LocalAppData and ran one same-version Official control with the same `--app` argument and executable-relative working directory. | Failure limited to the old temporary location would disappear under LocalAppData. | Official `DD0AC_last.log` reached D3D11 at 12.56 seconds from spawn. Fresh Managed `C1D41_last.log` exited `0x80000003` before D3D11 with the same fatal error. The temporary location alone cannot explain the failure. |
+| Startup milestone and install comparison | Compared fixed markers in the two new logs, verified both images, and hashed their shared inventory. Compared native network startup, flag fetch completion, and renderer initialization. | A changed required file, earlier startup phase, or reproducible file-access denial would give a specific correction to test. | Both reached the network and flag-fetch modules near the start of logging. Official logged successful flag loading at 7.84 seconds after its first log entry. Managed reported the fatal at 7.79 seconds after its first entry with no success marker. |
+
+Shared package files matched, including Player EXE and DLL. The parsed XML fields matched and neither image contained `ClientSettings/ClientAppSettings.json`. Local storage and log directories existed, and Windows Event Viewer yielded no matching new application-error or WER event for the pair.
+
+Neither log exposed a file-access failure or the flag fetch's result in enough detail to identify the mechanism. Process Monitor was unavailable from the current non-administrator Windows session, and no installed reference binary was found in the usual locations. The isolated run left no live Player or disposable installation.
+
+A filtered file/registry trace covering the two executable paths through flags-loaded or fatal, coupled with Player log timestamps, can test for a configuration-path or access-denial difference. Use unauthenticated stock launches for that trace and retain only path categories, access results, and phase timings.
+
+**Acceptance boundary.** The reproduced fatal stopped the focused native run before repair, reset, or authenticated cases. The cursor-only miss remains an unclassified historical observation. The startup harness reports renderer observation and slow rendering separately from a fatal, and records verified test closes, external test cleanup, and interference independently of Supervisor Stop. [Acceptance results](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#december-5-root-cause-recovery)
+
+### Architecture decision
+
+| Option | Code and migration | Risk and decision |
+| --- | --- | --- |
+| A. Correct the current deployment | Keep the native download, verification, migration, promotion, and launch lease. Correct the specific runtime boundary that a discriminating trace identifies. Keep the current state and version-root format. | Smallest change and preserves existing installs. Preferred when a specific configuration, file access, or process-environment difference reproduces. The CDN correction fits this option. |
+| B. Narrow the Managed pipeline | Limit installation to official WindowsPlayer packages, a fixed version layout, stock XML, and only demonstrated Windows runtime setup before promotion. Reuse signature validation and leases. Move verified migration and optional configuration out of the first-start reference path, while preserving their opt-in behavior and existing backups. | More implementation and migration work. Compare with a same-version trusted reference control first. A successful reference start alone is insufficient to choose which differences the launcher should adopt. |
+| C. Isolate Managed behind its opt-in boundary | With owner authorization, disable new Managed activation and prevent automatic selection at the mode boundary while keeping ExistingOfficial launch, customization, FastFlags, and P1-05 restoration available. Preserve Managed roots, backups, and active account state so the feature can be restored later. | Limits exposure if the stable capabilities must move ahead independently. Requires a product decision and transition coverage for users already in Managed mode. |
+
+**Decision.** Keep the evidenced CDN correction on PR #84. Development merge, Managed by default, and Premium synchronization remain **NO-GO**. Pursue a single discriminating startup trace with the isolated reference control when available, then choose A, B, or C using its result.

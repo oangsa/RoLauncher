@@ -47,6 +47,7 @@ pub enum TextureQualityPreset {
     Custom,
 }
 
+#[allow(dead_code)]
 impl TextureQualityPreset {
     pub fn key(self) -> &'static str {
         match self {
@@ -553,6 +554,10 @@ pub struct CatalogEntryView {
     pub restart_required: bool,
     pub caution: Option<String>,
     pub preset_managed: bool,
+    #[serde(default)]
+    pub runtime_status: String,
+    #[serde(default)]
+    pub status_note: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,6 +572,22 @@ pub struct RobloxInstallationView {
     pub client_settings_relative_path: Option<String>,
     #[serde(default)]
     pub client_settings_exists: bool,
+    #[serde(default)]
+    pub protocol_handler_kind: String,
+    #[serde(default)]
+    pub protocol_handler_exe: Option<String>,
+    #[serde(default)]
+    pub protocol_target_version: Option<String>,
+    #[serde(default)]
+    pub target_mismatch: bool,
+    #[serde(default)]
+    pub mismatch_reason: Option<String>,
+    #[serde(default)]
+    pub active_executable_path: Option<String>,
+    #[serde(default)]
+    pub install_root_kind: String,
+    #[serde(default)]
+    pub active_installation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -581,6 +602,14 @@ pub struct FastFlagSyncStatusView {
     pub shared_scope_notice: String,
     #[serde(default)]
     pub restart_required: bool,
+    #[serde(default)]
+    pub runtime_effect_verified: bool,
+    #[serde(default)]
+    pub last_sync_error: Option<String>,
+    #[serde(default)]
+    pub mismatch_reason: Option<String>,
+    #[serde(default)]
+    pub effective_flag_warning: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

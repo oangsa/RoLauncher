@@ -92,6 +92,30 @@ pub fn launch_for(uri: &str, _account_id: &str) -> Result<(), String> {
     launch(uri)
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn launch_managed_player(exe_path: &std::path::Path, uri: &str) -> Result<(), String> {
+    crate::bootstrapper::lifecycle::launch_player_executable(exe_path, uri).map(|_| ())
+}
+
+#[cfg(target_os = "linux")]
+pub fn launch_managed_player(_exe_path: &std::path::Path, _uri: &str) -> Result<(), String> {
+    Err("Managed Windows bootstrapper executable launch is only supported on Windows.".into())
+}
+
+static MANAGED_VERSIONS_ROOT: std::sync::RwLock<Option<std::path::PathBuf>> =
+    std::sync::RwLock::new(None);
+
+/// Registers the RoLauncher-managed Roblox `Versions` directory for read-only process verification.
+pub fn register_managed_versions_root(root: Option<std::path::PathBuf>) {
+    if let Ok(mut guard) = MANAGED_VERSIONS_ROOT.write() {
+        *guard = root;
+    }
+}
+
+pub(crate) fn registered_managed_versions_root() -> Option<std::path::PathBuf> {
+    MANAGED_VERSIONS_ROOT.read().ok().and_then(|g| g.clone())
+}
+
 pub fn tracker_from_command_line(cmd: &str) -> Option<String> {
     let args = command_arguments(cmd)?;
     let mut trackers = Vec::new();
@@ -123,7 +147,7 @@ pub fn tracker_from_command_line(cmd: &str) -> Option<String> {
 
 // Preserve argument boundaries, including Windows backslash/quote escaping. Reject
 // malformed quoting rather than extracting authority from a partial argument.
-fn command_arguments(cmd: &str) -> Option<Vec<String>> {
+pub(crate) fn command_arguments(cmd: &str) -> Option<Vec<String>> {
     if cmd.contains('\0') {
         return None;
     }
@@ -512,6 +536,10 @@ mod imp {
         }
         Ok(visible)
     }
+    #[cfg(test)]
+    pub(crate) fn test_player_has_visible_window(pid: u32) -> bool {
+        visible_processes().is_ok_and(|visible| visible.contains(&pid))
+    }
     pub fn startup_launch_conflict() -> Result<bool, String> {
         startup_launch_conflict_named("ROBLOX_singletonMutex")
     }
@@ -767,6 +795,25 @@ mod imp {
             return Err("Some background clients could not be inspected; left open".into());
         }
         Ok(closed)
+    }
+    pub fn player_executable_path(pid: u32) -> Option<PathBuf> {
+        let handle = process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        image_path(handle.0)
+    }
+    pub fn player_version_dir(pid: u32) -> Option<String> {
+        let path = player_executable_path(pid)?;
+        let parent = path.parent()?.file_name()?.to_str()?;
+        crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
+    }
+
+    pub(crate) fn owned_player_version_dir(identity: &ProcessIdentity) -> Option<String> {
+        let handle = process_handle(identity.pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        if process_time(handle.0).ok()? != identity.creation_time || !valid_player_image(handle.0) {
+            return None;
+        }
+        let path = image_path(handle.0)?;
+        let parent = path.parent()?.file_name()?.to_str()?;
+        crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
     }
     pub fn launch(uri: &str) -> Result<(), String> {
         let result = unsafe {
@@ -1448,6 +1495,12 @@ mod imp {
     }
     pub fn close(_: &ProcessIdentity, _: bool) -> Result<(), String> {
         Err("Windows only".into())
+    }
+    pub fn player_executable_path(_: u32) -> Option<PathBuf> {
+        None
+    }
+    pub fn player_version_dir(_: u32) -> Option<String> {
+        None
     }
     pub fn launch(_: &str) -> Result<(), String> {
         Err("Windows only".into())

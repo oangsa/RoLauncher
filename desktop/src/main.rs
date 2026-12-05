@@ -8,6 +8,8 @@ mod bootstrap;
 mod components;
 mod dialogs;
 mod domain;
+mod lookup;
+mod lookup_model;
 mod pages;
 mod platform;
 #[cfg(feature = "ui-smoke")]
