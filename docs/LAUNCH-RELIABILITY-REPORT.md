@@ -478,3 +478,31 @@ Settings → Roblox → Client now offers Official, Managed, and a user-selected
 The first picker build `2.1.0-dev.0ae8b29e0219` started the correct Froststrap Player directly. Its logs showed the expected account and place, flag loading, and renderer initialization. Supervisor ownership timed out and the test Player required separate verified cleanup. The historical TaskScheduler marker was absent in that trial.
 
 The old image gate recognized only the Official and Managed directories, which also explains why stable could delegate a working launch and still fail to own the Froststrap Player. The correction matches the exact verified external executable, retains the existing account tracker and process creation checks, and prevents retargeting during pending owned launches. [Windows image verification](../src/platform_image.rs#L34)
+
+Final picker build `2.1.0-dev.8a24486e50a5` used `bd4443f710e58c49ff0004b15b0fd57773d73f1a`. Package verification, GPUI smoke, formatting, Clippy, and the Windows workspace suite passed with 516 tests and 17 ignored.
+
+| Final picker executable | SHA256 |
+|---|---|
+| `RoLauncher.exe` | `94cb8370e3436f803b715b617ee68b361cf70824f97f2bbd8518ae4752c8ec7d` |
+| `RoLauncher.Desktop.exe` | `8d81b3d28adfa4df1e45745154213de16e974f08d22fe482ab204f7a2236ef0c` |
+
+The corrected Start used the signed Froststrap Player under Supervisor PID `4864`, owned Player PID `27888`, and verified child PID `29572`. The account and destination authenticated, and Stop reached `stopped` after one bounded force submission. The selected client's ClientSettings stayed unchanged with configuration off.
+
+A disposable signed installation exercised the configuration opt-in through the packaged API. RoLauncher overrode the supported MSAA setting, kept an unrelated key, and backed up the original file. Restoring that backup reproduced the original bytes. The real Froststrap ClientSettings stayed unchanged.
+
+### External recovery fatal and Potassium check
+
+The controlled external recovery confirmed the initial Player's intentional exit and scheduled one replacement. The replacement dispatched after 12.03 seconds, verified ownership, and exited before successful flag load, renderer initialization, or connection. The Supervisor reconciled Stop with zero remaining Players. Automatic recovery beyond the observed fatal was stopped for evidence capture.
+
+| Sanitized evidence | Value |
+|---|---|
+| Mode and deployment | External Froststrap Player, `version-a6be0dc9d0dd480e` |
+| Replacement Player and Supervisor | `8184`, `4864` |
+| Launch operation | `51b850fd-22c9-4735-b6dc-3438038ab5d8` |
+| Launch generation | `d94103db-6eaa-438a-8d08-5c71af198e2b` |
+| Exact fatal and exit | `Can't initialize the TaskScheduler before flags have been loaded`, `0x80000003` |
+| Fatal timestamp | `2026-12-05T17:37:19.017Z` |
+| Player log SHA256 | `7f3bc32d597fe042e92b257c8f0a8a7b09ce31fd1045b921f14fd9530ecfd397` |
+| Supervisor journal | `120 process_exit_confirmed`, `121 recovery_scheduled`, `135 launch_submitted`, `143 launch_ownership_verified`, `152 process_exit_confirmed` |
+
+Read-only metadata showed Potassium PID `22956` started before the failed ownership trial and remained present after the successful corrected trial. Both Roblox Players were direct children of their respective isolated Supervisors. The ownership outcome changed with the image-check fix while Potassium remained present. Its effect, if any, on the two TaskScheduler failures was unverified.
