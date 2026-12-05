@@ -1,6 +1,7 @@
 //! Windows lifecycle for a stock updater and its child processes.
 
 use super::error::{BootstrapperError, ErrorKind};
+use crate::roblox_install::ProtocolHandlerKind;
 use std::ffi::OsStr;
 use std::io;
 use std::mem::{size_of, size_of_val};
@@ -29,6 +30,13 @@ pub(crate) const JOB_NAME: &str = r"Local\RoLauncher.OfficialRobloxUpdater";
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const WORKER_UNAVAILABLE: i32 = 1;
 const WORKER_INTEGRITY_FAILURE: i32 = 2;
+
+pub(crate) fn supports_handler(handler: ProtocolHandlerKind) -> bool {
+    matches!(
+        handler,
+        ProtocolHandlerKind::OfficialPlayer | ProtocolHandlerKind::RoLauncher
+    )
+}
 
 pub(crate) struct OfficialUpdater {
     job: OwnedHandle,
@@ -228,9 +236,7 @@ fn finish_worker(job: &OwnedHandle, mut child: std::process::Child) -> bool {
 pub fn run_official_updater_worker(installer: &Path) -> i32 {
     use super::deployment::official_install_paths;
     use super::integrity::verify_authenticode_publisher;
-    use crate::roblox_install::{
-        ProtocolHandlerKind, discover_default_installations, is_reparse_or_symlink,
-    };
+    use crate::roblox_install::{discover_default_installations, is_reparse_or_symlink};
 
     let Some(job) = worker_job(JOB_NAME) else {
         return WORKER_UNAVAILABLE;
@@ -239,7 +245,7 @@ pub fn run_official_updater_worker(installer: &Path) -> i32 {
     let Some(directory) = installation.active_version_dir.as_deref() else {
         return WORKER_INTEGRITY_FAILURE;
     };
-    if installation.protocol_handler_kind != ProtocolHandlerKind::OfficialPlayer {
+    if !supports_handler(installation.protocol_handler_kind) {
         return WORKER_UNAVAILABLE;
     }
     if installation.target_mismatch

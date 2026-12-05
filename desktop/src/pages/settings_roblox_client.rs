@@ -446,7 +446,7 @@ pub fn render(
                 ))
                 .child(info_tip(
                     ("client-auto-update-tip", 0),
-                    "Checks official Roblox version metadata before Managed launches and stages updates automatically when Roblox ships a newer build.",
+                    "Checks official Roblox versions before launch. When enabled, RoLauncher updates Managed installations or runs the verified Official installer where supported.",
                     app.open_menu,
                     &theme,
                     &density,
@@ -492,16 +492,38 @@ pub fn render(
         )
         .when(
             view.protocol_registration_enabled && view.protocol_registration_owned != Some(true),
-            |row| row.child(info_row(
-                "Browser registration",
-                if view.protocol_registration_owned == Some(false) {
-                    "A protocol registration changed outside RoLauncher."
-                } else {
-                    "Windows registration could not be verified."
-                },
-                &theme,
-                &density,
-            )),
+            |row| {
+                row.child(info_row(
+                    "Browser registration",
+                    if view.protocol_registration_owned == Some(false) {
+                        "Windows registration changed. Restore RoLauncher browser integration after the installer finishes. Check Windows Default apps if browser links still open elsewhere."
+                    } else {
+                        "Windows registration could not be verified. Check Windows Settings > Apps > Default apps."
+                    },
+                    &theme,
+                    &density,
+                ))
+                .when(view.protocol_registration_owned == Some(false), |row| {
+                    row.child(button(
+                        "client-restore-browser-registration",
+                        "Restore RoLauncher browser integration",
+                        ButtonVariant::Secondary,
+                        !loaded || busy || in_progress,
+                        false,
+                        &theme,
+                        &density,
+                        on_action(cx, |this, _w, cx| {
+                            this.update_bootstrapper(
+                                UpdateBootstrapperRequest {
+                                    restore_protocol_registration: true,
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                        }),
+                    ))
+                })
+            },
         )
         .child(
             div()

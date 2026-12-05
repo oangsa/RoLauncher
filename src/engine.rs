@@ -263,6 +263,8 @@ struct Inner {
     #[cfg(all(windows, test))]
     product_version_hook: Option<bootstrapper::ProductVersionHook>,
     #[cfg(all(windows, test))]
+    official_updater_hook: Option<bootstrapper::OfficialUpdaterHook>,
+    #[cfg(all(windows, test))]
     update_failure_decision_hook: Option<bootstrapper::UpdateFailureDecisionHook>,
 }
 #[derive(Clone)]
@@ -965,6 +967,8 @@ impl Engine {
             protocol_launch_hook: Mutex::new(None),
             #[cfg(all(windows, test))]
             product_version_hook: None,
+            #[cfg(all(windows, test))]
+            official_updater_hook: None,
             #[cfg(all(windows, test))]
             update_failure_decision_hook: None,
             state: Mutex::new(State {
@@ -5131,6 +5135,8 @@ fn bootstrapper_launch_failure(error: crate::bootstrapper::error::BootstrapperEr
         ErrorKind::Network => FailureKind::Network,
         ErrorKind::Timeout | ErrorKind::Unavailable | ErrorKind::Contention => FailureKind::Other,
         ErrorKind::RateLimited => FailureKind::RateLimit,
+        #[cfg(windows)]
+        ErrorKind::ManualUpdate => FailureKind::Unsupported,
         ErrorKind::Integrity | ErrorKind::Compatibility | ErrorKind::Configuration => {
             FailureKind::Unsupported
         }

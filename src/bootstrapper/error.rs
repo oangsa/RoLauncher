@@ -11,6 +11,8 @@ pub(crate) enum ErrorKind {
     Timeout,
     RateLimited,
     Contention,
+    #[cfg(windows)]
+    ManualUpdate,
     Compatibility,
     Configuration,
     Integrity,

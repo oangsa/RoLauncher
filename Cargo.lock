@@ -2987,7 +2987,7 @@ dependencies = [
 
 [[package]]
 name = "rolauncher"
-version = "2.1.0-dev.1ccf33c106f9"
+version = "2.1.0-dev.ca8f0d8eb530"
 dependencies = [
  "axum",
  "base64 0.22.1",

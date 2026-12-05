@@ -190,7 +190,24 @@ impl Engine {
     ) -> (Option<PathBuf>, RobloxInstallationReport) {
         #[cfg(test)]
         if let Some((root, hint)) = self.0.fastflag_test_override.lock().unwrap().clone() {
-            let report = crate::fastflags::discover_installations_in(&root, hint.as_deref());
+            #[allow(unused_mut)]
+            let mut report = crate::fastflags::discover_installations_in(&root, hint.as_deref());
+            #[cfg(windows)]
+            if self.0.official_updater_hook.is_some() {
+                report.protocol_handler_kind = if self
+                    .0
+                    .state
+                    .lock()
+                    .unwrap()
+                    .database
+                    .bootstrapper
+                    .protocol_registration_enabled
+                {
+                    ProtocolHandlerKind::RoLauncher
+                } else {
+                    ProtocolHandlerKind::OfficialPlayer
+                };
+            }
             return (Some(root), report);
         }
         let protocol = read_protocol_handler_info();

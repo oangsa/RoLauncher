@@ -80,3 +80,48 @@ Both stock Managed argument variants initialized D3D11. A separate stock Windows
 - Browser handoff, account and destination argument preservation, concurrent accounts, Auto Rejoin, and protocol restoration have fixture coverage. The isolated native environment had no authorized Roblox test accounts or older supported Official installation for a live stock update.
 
 Development merge, Managed as default, and Premium synchronization are each **NO-GO**. ExistingOfficial remains the default. [Final launch acceptance matrix](LAUNCH-RELIABILITY-REPORT.md#final-focused-stabilization)
+
+## PR #84 stabilization follow-up
+
+### Official updates and browser recovery
+
+Both launch preparation and the worker previously rejected RoLauncher as a browser handler. The signed stock worker now supports a backed-up RoLauncher registration and verified stock handlers. It checks the selected installation, respects Auto-update, and verifies the new deployment before dispatch. The dialog offers Retry for transient failures and gives manual recovery steps for unsupported configurations.
+
+The installer can change class registration. RoLauncher leaves the user's opt-in and original backup intact and exposes **Restore RoLauncher browser integration** in Roblox Client settings when registration changes. Restore runs with user consent after the updater exits and preserves unrelated registrations. Interrupted restore uses its own recovery snapshot, and Windows Default apps controls the user's Windows selection.
+
+### Native environment and original baseline
+
+Windows `10.0.26300.0`, RoLauncher baseline `de63bbfefb298686a31244ac569ef3dc8c1678a7`, Roblox `0.749.0.7491426` (`version-a6be0dc9d0dd480e`). The fixture used separate Managed and migration roots, no local FastFlags, a stock Official control, and a process isolation guard. It launched the Player with `--app` from its version directory without authenticated accounts or browser handoff.
+
+Both deployments verified required files and publisher signatures. The inventories contained 3,123 Official and 3,060 Managed paths. Shared file hashes matched except generated `AppSettings.xml`; the base URL and content folder fields agreed. Official also contained the stock installer, empty runtime directories, and non-package images. The previous failing Player log ended at the TaskScheduler error before renderer initialization. Its raw log has since rotated out.
+
+| Test | Expected | Observed | Status |
+| --- | --- | --- | --- |
+| B12 Official control before | Verified image and D3D11 | D3D11, `5C46A_last.log` | PASS |
+| B01 Fresh Managed | Verified image and D3D11 | D3D11, `FB940_last.log`; prior baseline failed with the TaskScheduler error | FAIL |
+| B03 Managed with cursor | Verified image and D3D11 | Correct image and flags loaded; D3D11 absent, `EA252_last.log` | FAIL |
+| B04 Managed after repair | Healthy installation and D3D11 | Both observed, `02596_last.log` | PASS |
+| B05–B06 Managed after reset | Stock cursor, no override JSON, D3D11 | All observed, `3B0D9_last.log`; FastFlags were already off for this run | PASS (B05), UNVERIFIED (B06) |
+| B12 Official control after | Verified image and D3D11 | D3D11, `76479_last.log` | PASS |
+
+All six test-owned processes required fallback cleanup after the graceful-close wait. The matrix failed overall. These runs measured startup milestones and did not test authenticated game entry.
+
+### Native acceptance gates
+
+| IDs | Scenario | Native status |
+| --- | --- | --- |
+| A01 | Current ExistingOfficial with browser integration | BLOCKED — isolated authenticated browser session unavailable |
+| A02–A04, C11 | Outdated Official, stock updater, class observation and recovery | BLOCKED — an older directory exists beside the active current deployment; no isolated older active installation |
+| A05–A11, A15–A16 | Failure, retry, continuation, mandatory update, cancel, stale target, Auto-update off, contention, manual recovery | UNVERIFIED — fixture evidence only |
+| A12, D13 | Expired browser request and overlapping account launch | BLOCKED — isolated authenticated browser session unavailable |
+| A13–A14, C09 | Restart during class recovery and external changes | UNVERIFIED — registry fixtures only |
+| B02 | Fresh Managed with supported FastFlags | UNVERIFIED in this pass |
+| B07 | Ten normal Managed start/stop cycles | FAIL — graceful close was not observed in the baseline matrix and the ten-cycle gate was not completed |
+| B08–B09 | Manual Restart and Supervisor reconciliation | BLOCKED — isolated authorized game session unavailable |
+| B10–B11, B14 | Managed update startup, interrupted installation, and configuration contention | UNVERIFIED — fixture evidence only in this pass |
+| B13 | Installation mode switching | PASS for verifying isolated target identities; native dispatch across both modes remains UNVERIFIED |
+| B15, D03 | Two authorized accounts | BLOCKED — no two authorized test accounts in the isolated environment |
+| C01–C08, C10 | Updater timeout, abandonment, Supervisor restart, child tracking, contention, mode switch, release, and failed worker startup | UNVERIFIED — Windows worker and orchestration fixtures are separate evidence |
+| D01–D02, D04–D12, D14 | Launch deduplication, restart, exit, network recovery, conflict, Stop, supervisor reconciliation, failed launch, unowned Player, and update overlap | UNVERIFIED in this pass — existing lifecycle fixtures and prior native runs are separate evidence |
+
+The minimum repeated validation requires five independent fresh deployments, ten clean Managed starts and stops, five repairs, five resets, and five Official controls after a causal correction. The baseline recorded one fresh startup, zero clean stop cycles, one repair, one customization reset, and two Official controls. The Managed crash fix and repeated acceptance remain open.

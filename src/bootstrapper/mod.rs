@@ -47,6 +47,7 @@ pub enum InstallMode {
 #[serde(rename_all = "snake_case")]
 pub enum PendingProtocolOperation {
     Registering,
+    Reapplying,
     Restoring,
 }
 
@@ -65,6 +66,10 @@ pub struct SavedBootstrapperConfig {
     pub protocol_registration_enabled: bool,
     #[serde(default)]
     pub previous_protocol_backup: Option<ProtocolBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) protocol_reapply_snapshot: Option<ProtocolBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) protocol_restore_after_reapply: Option<ProtocolBackup>,
     #[serde(default)]
     pub pending_protocol_operation: Option<PendingProtocolOperation>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -92,6 +97,8 @@ impl Default for SavedBootstrapperConfig {
             max_download_concurrency: default_concurrency(),
             protocol_registration_enabled: false,
             previous_protocol_backup: None,
+            protocol_reapply_snapshot: None,
+            protocol_restore_after_reapply: None,
             pending_protocol_operation: None,
             required_update_versions: Default::default(),
         }

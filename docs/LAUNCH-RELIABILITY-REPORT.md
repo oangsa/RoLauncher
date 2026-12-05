@@ -126,3 +126,13 @@ Formatting, strict workspace Clippy on Rust 1.99.0, and isolated installer verif
 The final updater and browser regressions passed in the parallel Windows run. Two existing FastFlags tests collided on a shared failure-injection flag during that run.
 
 **Final assessment.** Development merge is **NO-GO** because fresh Managed startup reproduced the crash. Managed as default and Premium synchronization are also **NO-GO**. ExistingOfficial remains the default.
+
+## PR #84 stabilization follow-up
+
+The verified review baseline is `de63bbfefb298686a31244ac569ef3dc8c1678a7`. ExistingOfficial version preparation and the updater worker previously required the stock browser handler even when RoLauncher could invoke the signed installer directly. The updater now uses the same Job Object with either supported registration. Browser registration recovery preserves the opt-in and waits for the updater to finish.
+
+The stock comparison found a second acceptance failure. The cursor-customized Managed log reported successful flag loading and missed the D3D11 milestone. Fresh, repaired, reset, and both Official starts reached D3D11 in that run. The previously reproduced TaskScheduler failure remains unexplained.
+
+Managed uses a separate version root, but Windows Player and the stock installer use the same per-user environment. Managed launch preparation and dispatch defer during an active RoLauncher Official updater job, including after a mode change. Process ownership, cancellation, and account recovery use the existing Supervisor coordinator.
+
+See the [acceptance matrix](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-stabilization-follow-up) for native and fixture evidence. Development merge, Managed by default, and Premium synchronization remain **NO-GO**.

@@ -132,6 +132,7 @@ pub struct UpdateBootstrapperRequest {
     pub max_download_concurrency: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol_registration_enabled: Option<bool>,
+    pub restore_protocol_registration: bool,
 }
 
 pub fn format_bytes(bytes: u64) -> String {

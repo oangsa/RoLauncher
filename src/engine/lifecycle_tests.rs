@@ -7236,10 +7236,10 @@ async fn group_d_six_account_multi_instance_isolation_and_fairness() {
 
     // Accounts 1..3 remained healthy and untouched throughout.
     let final_snap = engine.snapshot();
-    for i in 0..3 {
-        assert_eq!(final_snap.accounts[i].status, Status::Running);
+    for (i, account) in final_snap.accounts[..3].iter().enumerate() {
+        assert_eq!(account.status, Status::Running);
         assert_eq!(
-            final_snap.accounts[i].process.as_ref().map(|p| p.pid),
+            account.process.as_ref().map(|p| p.pid),
             Some(20001 + i as u32)
         );
     }

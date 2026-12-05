@@ -78,6 +78,8 @@
 | POST | `/v1/settings/bootstrapper/install`, `/repair`, `/reinstall` | Start the requested operation or report that Roblox installation work is already in progress |
 | GET | `/v1/settings/bootstrapper/progress` | Current operation phase, cancellation availability, and outcome |
 
+On Windows, a standalone `PATCH /v1/settings/bootstrapper` with `{"restore_protocol_registration":true}` explicitly restores an enabled Roblox browser integration when the updater is idle. It preserves registrations belonging to other applications.
+
 ## Records and operations
 
 - Account IDs and Windows creation ticks are strings; PIDs are integers.

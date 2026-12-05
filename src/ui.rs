@@ -12,6 +12,7 @@ pub fn message(text: &str) {
 
 pub(crate) fn update_failure_decision(
     details: &str,
+    may_retry: bool,
     may_continue: bool,
 ) -> crate::engine::bootstrapper::UpdateFailureDecision {
     use crate::engine::bootstrapper::UpdateFailureDecision;
@@ -21,10 +22,13 @@ pub(crate) fn update_failure_decision(
     let retry = wide("Retry Update");
     let continue_installed = wide("Continue with Installed Version");
     let cancel = wide("Cancel Launch");
-    let mut buttons = vec![TASKDIALOG_BUTTON {
-        nButtonID: IDRETRY,
-        pszButtonText: retry.as_ptr(),
-    }];
+    let mut buttons = Vec::new();
+    if may_retry {
+        buttons.push(TASKDIALOG_BUTTON {
+            nButtonID: IDRETRY,
+            pszButtonText: retry.as_ptr(),
+        });
+    }
     if may_continue {
         buttons.push(TASKDIALOG_BUTTON {
             nButtonID: IDCONTINUE,
@@ -43,14 +47,14 @@ pub(crate) fn update_failure_decision(
         pszContent: content.as_ptr(),
         cButtons: buttons.len() as u32,
         pButtons: buttons.as_ptr(),
-        nDefaultButton: IDRETRY,
+        nDefaultButton: if may_retry { IDRETRY } else { IDCANCEL },
         ..Default::default()
     };
     let mut button = IDCANCEL;
     // SAFETY: The input strings and button array stay live for the modal call.
     let result = unsafe { TaskDialogIndirect(&config, &mut button, null_mut(), null_mut()) };
     match (result, button) {
-        (0, IDRETRY) => UpdateFailureDecision::Retry,
+        (0, IDRETRY) if may_retry => UpdateFailureDecision::Retry,
         (0, IDCONTINUE) if may_continue => UpdateFailureDecision::Continue,
         _ => UpdateFailureDecision::Cancel,
     }
