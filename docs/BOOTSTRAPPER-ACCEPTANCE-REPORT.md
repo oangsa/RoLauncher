@@ -55,3 +55,9 @@ Dark and light captures of **Settings → Roblox → Client** from `desktop_boot
 ## 6. GO / NO-GO Assessment
 
 **CONDITIONAL GO (Opt-In `Managed` Mode)** — All seven PR #84 engineering blockers (`P1-01`..`P1-07`) are resolved and verified by deterministic regression tests, GPUI smoke tests, WMI process-ownership handoff, and live Windows CDN/Authenticode/active-config-repair checks. Keep `InstallMode::ExistingOfficial` default and `InstallMode::Managed` opt-in until authenticated live account-launch acceptance passes in an authorized test environment.
+
+## Launch reliability follow-up
+
+The [launch reliability report](LAUNCH-RELIABILITY-REPORT.md) tracks the follow-up on PR #84. Local Inno Setup verification passed, including update handoff and data preservation. The authorized live run verified Managed account joins, repeated Start, manual Restart, Auto Rejoin, Stop during backoff, and Supervisor restart reconciliation.
+
+The updated native `--app` run verified the executable path, initial Vulkan use, repair with active configuration, and Vulkan startup after repair. Roblox also crashed before renderer initialization during the stock reset check and during a separate post-repair retry. The complete native `--app` gate remains open.

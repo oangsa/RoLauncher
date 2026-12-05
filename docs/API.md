@@ -73,6 +73,10 @@
 | POST | `/v1/settings/customization/backups/NAME/restore` | Restore a customization backup |
 | POST | `/v1/settings/customization/export` | Export `.rocustom.json` package or standard Roblox `content/` overlay `.zip` |
 | POST | `/v1/settings/customization/import-package` | Validate and import a `.rocustom.json` package into draft |
+| GET / PATCH | `/v1/settings/bootstrapper` | View Roblox installation state or set installation mode and options |
+| POST | `/v1/settings/bootstrapper/check` | Check for updates after any active installation work completes |
+| POST | `/v1/settings/bootstrapper/install`, `/repair`, `/reinstall` | Start the requested operation or report that Roblox installation work is already in progress |
+| GET | `/v1/settings/bootstrapper/progress` | Current operation phase, cancellation availability, and outcome |
 
 ## Records and operations
 
@@ -82,6 +86,7 @@
 - `status: "stopping"` means Stop was accepted while an owned process or cancelled launch remains unresolved; the operation stays queued.
 - `stopped` requires confirmed exit and resolved cancelled launches; denied or failed closes report a failed operation and preserve client evidence.
 - Target edits apply at the next launch. Start/Stop are idempotent; conflicting pending Restart is rejected.
+- Managed launches report FastFlag or Client Customization synchronization errors before submitting a Player process.
 
 ```powershell
 $headers = @{ Authorization = 'Bearer YOUR_TOKEN' }
