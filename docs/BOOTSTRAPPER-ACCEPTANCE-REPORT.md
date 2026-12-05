@@ -106,6 +106,36 @@ Both deployments verified required files and publisher signatures. The inventori
 
 All six test-owned processes required fallback cleanup after the graceful-close wait. The matrix failed overall. These runs measured startup milestones and did not test authenticated game entry.
 
+### Empty ClientSettings comparison
+
+The `2.1.0-dev.ca8f0d8eb530` harness build from the PR working tree tested a second independent fresh Managed deployment. The four starts used the same executable, working directory, Windows profile, `--app` argument, and deployment. Only the presence of an empty `ClientSettings` directory changed. Neither condition included `ClientAppSettings.json`.
+
+| Trial | Directory | Sanitized Player log | Startup milestone |
+| --- | --- | --- | --- |
+| B01-A1 | Absent | `933B2_last.log` | PASS — D3D11 |
+| B01-B1 | Empty | `C94E9_last.log` | PASS — D3D11 |
+| B01-B2 | Empty | `A9AFA_last.log` | PASS — D3D11 |
+| B01-A2 | Absent | `9E25D_last.log` | PASS — D3D11 |
+
+All four test-owned processes again required fallback cleanup. The directory experiment produced no TaskScheduler error in either condition, so it does not establish a causal fix. These four starts used one deployment and count as one fresh trial.
+
+Windows Application Error events produced no matching Player entries. The available evidence identifies the failure point. It leaves the underlying flag-initialization condition open.
+
+### Active FastFlags and cursor comparison
+
+A third independent fresh Managed deployment used the `2.1.0-dev.ca8f0d8eb530` harness. The run started stock, then enabled the supported Vulkan flag and cursor before repair. Reset removed the flag override and restored the original cursor bytes.
+
+| Trial | Sanitized Player log | Startup milestone |
+| --- | --- | --- |
+| B12 Official control before | `07E28_last.log` | PASS — D3D11 |
+| B01 Fresh Managed | `7C977_last.log` | PASS — D3D11 |
+| B03 Managed with Vulkan and cursor | `B5AB8_last.log` | PASS — local flag load and Vulkan |
+| B04 Repaired with active configuration | `B7B25_last.log` | PASS — local flag load and Vulkan |
+| B05–B06 Reset cursor and FastFlags | `E6E53_last.log` | PASS — no local flag load and D3D11 |
+| B12 Official control after | `C8CEB_last.log` | PASS — D3D11 |
+
+All six processes needed fallback cleanup. B02 still requires a first startup with FastFlags already configured. The earlier B01 and B03 failures remain part of acceptance history.
+
 ### Native acceptance gates
 
 | IDs | Scenario | Native status |
@@ -115,7 +145,7 @@ All six test-owned processes required fallback cleanup after the graceful-close 
 | A05–A11, A15–A16 | Failure, retry, continuation, mandatory update, cancel, stale target, Auto-update off, contention, manual recovery | UNVERIFIED — fixture evidence only |
 | A12, D13 | Expired browser request and overlapping account launch | BLOCKED — isolated authenticated browser session unavailable |
 | A13–A14, C09 | Restart during class recovery and external changes | UNVERIFIED — registry fixtures only |
-| B02 | Fresh Managed with supported FastFlags | UNVERIFIED in this pass |
+| B02 | Fresh Managed with supported FastFlags | UNVERIFIED — flag startup passed after a stock first launch |
 | B07 | Ten normal Managed start/stop cycles | FAIL — graceful close was not observed in the baseline matrix and the ten-cycle gate was not completed |
 | B08–B09 | Manual Restart and Supervisor reconciliation | BLOCKED — isolated authorized game session unavailable |
 | B10–B11, B14 | Managed update startup, interrupted installation, and configuration contention | UNVERIFIED — fixture evidence only in this pass |
@@ -124,4 +154,22 @@ All six test-owned processes required fallback cleanup after the graceful-close 
 | C01–C08, C10 | Updater timeout, abandonment, Supervisor restart, child tracking, contention, mode switch, release, and failed worker startup | UNVERIFIED — Windows worker and orchestration fixtures are separate evidence |
 | D01–D02, D04–D12, D14 | Launch deduplication, restart, exit, network recovery, conflict, Stop, supervisor reconciliation, failed launch, unowned Player, and update overlap | UNVERIFIED in this pass — existing lifecycle fixtures and prior native runs are separate evidence |
 
-The minimum repeated validation requires five independent fresh deployments, ten clean Managed starts and stops, five repairs, five resets, and five Official controls after a causal correction. The baseline recorded one fresh startup, zero clean stop cycles, one repair, one customization reset, and two Official controls. The Managed crash fix and repeated acceptance remain open.
+The minimum repeated validation requires five independent fresh deployments, ten clean Managed starts and stops, five repairs, five resets, and five Official controls after a causal correction. This pass recorded three independent fresh deployments, zero clean stop cycles, two repairs, two resets, and four Official controls. The Managed crash fix and repeated acceptance remain open.
+
+### Automated verification
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --locked --all-targets -- -D warnings` | PASS on Rust 1.100 after removing an index-loop lint in the launch isolation fixture |
+| `cargo test --workspace --locked` | PASS at default concurrency on `dfa50f5a273c919a1bad3fb49db218d2f8dc097d` — 512 passed, 0 failed, 17 ignored |
+| Windows updater and browser fixtures | PASS — actual update orchestration invoked the fixture updater twice, including Retry; verified replay, contention, and original-backup preservation |
+| `scripts/test-ui-smoke.py` and explicit `desktop::tests` | PASS — GPUI navigation and all four isolated Supervisor bridges (bootstrap pipe, FastFlags, customization, bootstrapper) |
+| `scripts/test-installer.ps1` | PASS — isolated installation, checksum rejection, cancellation, process exit waits, restart, and data preservation |
+| Redacted source and commit-range secret scans | PASS — no findings |
+| `scripts/test-security.py` and license/source inventory | PASS — 17 security fixtures passed, 3 skipped, and no license or source errors |
+| RustSec | FINDINGS — existing dependencies include advisories in `rustls`, `rustls-webpki`, `cookie`, and other crates; dependency versions unchanged |
+
+The first package passed the standard verifier, but an additional binary check caught a build that predated the explicit recovery request. Packaging was restarted under development identity `2.1.0-dev.353a6c4b350d`. The final package and CI outcomes are recorded in the PR verification section. [PR #84](https://github.com/oangsa/RoLauncher/pull/84)
+
+**Readiness.** Development merge remains **NO-GO** pending a causal Managed startup correction, repeated Windows acceptance, and a native Official update with browser integration. Managed by default and Premium synchronization remain **NO-GO**.

@@ -1,4 +1,4 @@
-# RoLauncher 2.1.0-dev.ca8f0d8eb530
+# RoLauncher 2.1.0-dev.353a6c4b350d
 
 Manage Roblox accounts, save destinations, and rejoin disconnected sessions.
 RoLauncher is a native Rust desktop application built with Zed GPUI and an isolated Rust supervisor for Windows.

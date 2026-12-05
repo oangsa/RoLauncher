@@ -1,6 +1,6 @@
 [package]
 name = "rolauncher"
-version = "2.1.0-dev.ca8f0d8eb530"
+version = "2.1.0-dev.353a6c4b350d"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Roblox account launcher and recovery supervisor for Windows and Linux"
