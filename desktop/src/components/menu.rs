@@ -182,9 +182,8 @@ pub fn settings_dropdown(
                             let on_select = Rc::clone(&on_select);
                             let option_entity = option_entity.clone();
                             let state = state.clone();
-                            menu_item(
+                            let row = menu_item_surface(
                                 ("dropdown-option", index),
-                                label,
                                 !open,
                                 &theme,
                                 &density,
@@ -205,10 +204,22 @@ pub fn settings_dropdown(
                             )
                             .text_color(theme.text_primary)
                             .role(gpui::Role::ListBoxOption)
+                            .aria_label(label.clone())
                             .aria_selected(highlighted)
-                            .when(highlighted, |row| {
-                                row.bg(theme.accent_subtle)
-                                    .child(icon("\u{e73e}", density.font_caption).flex_shrink_0())
+                            .when(highlighted, |row| row.bg(theme.accent_subtle));
+                            press_button(row, !open, move |scale| {
+                                div()
+                                    .flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(px(density.font_body * scale))
+                                    .child(div().flex_1().min_w_0().child(label.clone()))
+                                    .when(highlighted, |content| {
+                                        content.child(
+                                            icon("\u{e73e}", density.font_caption).flex_shrink_0(),
+                                        )
+                                    })
                             })
                         }),
                 );
@@ -309,6 +320,17 @@ pub fn menu_item(
     density: &crate::theme::DensityTokens,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    menu_item_surface(id, disabled, theme, density, on_click)
+        .child(div().flex_1().min_w_0().child(label))
+}
+
+fn menu_item_surface(
+    id: impl Into<gpui::ElementId>,
+    disabled: bool,
+    theme: &AppTheme,
+    density: &DensityTokens,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
     let mut item = div()
         .id(id)
         .role(gpui::Role::MenuItem)
@@ -325,8 +347,7 @@ pub fn menu_item(
             theme.text_muted
         } else {
             theme.text_primary
-        })
-        .child(div().flex_1().min_w_0().child(label));
+        });
     if !disabled {
         item = item
             .tab_stop(true)

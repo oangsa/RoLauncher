@@ -141,14 +141,21 @@ impl<F: Fn(f32) -> Div + 'static> RenderOnce for ButtonPress<F> {
             return self.surface.child(content(1.0));
         }
         let id = Element::id(&self.surface).expect("button must have an ID");
-        let pressed = window
-            .use_keyed_state(id, cx, |_, _| Rc::new(Cell::new(false)))
+        let interaction = window
+            .use_keyed_state(id, cx, |_, _| Rc::new((Cell::new(false), Cell::new(false))))
             .read(cx)
             .clone();
-        let target = if pressed.get() { 0.94 } else { 1.0 };
-        let hold = pressed.clone();
+        let target = if interaction.0.get() {
+            0.94
+        } else if interaction.1.get() {
+            1.035
+        } else {
+            1.0
+        };
+        let hold = interaction.clone();
+        let hover = interaction.clone();
         let release = move |_: &gpui::MouseUpEvent, window: &mut Window, _: &mut App| {
-            if pressed.replace(false) {
+            if interaction.0.replace(false) {
                 window.refresh();
             }
         };
@@ -156,8 +163,13 @@ impl<F: Fn(f32) -> Div + 'static> RenderOnce for ButtonPress<F> {
         // Reserve full-size content geometry, then center the animated copy over it.
         let measure = content(1.0).opacity(0.0);
         self.surface
+            .on_hover(move |inside, window, _| {
+                if hover.1.replace(*inside) != *inside {
+                    window.refresh();
+                }
+            })
             .on_mouse_down(MouseButton::Left, move |_, window, _| {
-                hold.set(true);
+                hold.0.set(true);
                 window.refresh();
             })
             .capture_any_mouse_up({
@@ -646,6 +658,7 @@ pub fn checkbox(
     if !disabled {
         row = row
             .cursor_pointer()
+            .hover(|style| style.bg(theme.bg_surface_hover))
             .focus(|style| style.bg(theme.bg_surface_hover))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| on_toggle(window, cx));
@@ -674,6 +687,9 @@ pub fn settings_checkbox(
             .aria_label(label)
             .w_full()
             .min_h(px(density.control_h))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(6.0))
             .flex_row_reverse()
             .gap(px(density.item_gap))
             .child(settings_text(
@@ -696,58 +712,151 @@ pub fn segmented_control(
     density: &DensityTokens,
     on_select: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let on_select = std::sync::Arc::new(on_select);
-    let mut wrap = div()
-        .id(id_prefix)
-        .role(gpui::Role::Group)
-        .aria_label(id_prefix)
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .self_start()
-        .max_w_full()
-        .items_center()
-        .gap(px(4.0))
-        .p(px(3.0))
-        .rounded(px(7.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_input);
-
-    for (idx, (value, label)) in options.iter().enumerate() {
-        let active = *value == selected_value;
-        let value = (*value).to_owned();
-        let on_select = on_select.clone();
-        wrap = wrap.child(text_button(
-            button_surface(
-                (id_prefix, idx),
-                if active {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Subtle
-                },
-                disabled,
-                false,
-                theme,
-                density,
-                move |window, cx| {
-                    if !active {
-                        on_select(value.clone(), window, cx);
-                    }
-                },
-            )
-            .aria_label((*label).to_owned())
-            .aria_selected(active)
-            .h(px(density.control_h + 4.0))
-            .px(px(density.control_pad + 2.0))
-            .rounded(px(5.0)),
-            disabled,
-            (*label).to_owned(),
-            density.font_body,
-        ));
+    SegmentedControl {
+        id: id_prefix,
+        options: options
+            .iter()
+            .map(|&(value, label)| (value.to_owned(), SharedString::from(label.to_owned())))
+            .collect(),
+        selected: selected_value.to_owned(),
+        disabled,
+        theme: *theme,
+        density: density.clone(),
+        on_select,
     }
+    .into_any_element()
+}
 
-    wrap.into_any_element()
+#[derive(IntoElement)]
+struct SegmentedControl<F: Fn(String, &mut Window, &mut App) + 'static> {
+    id: &'static str,
+    options: Vec<(String, SharedString)>,
+    selected: String,
+    disabled: bool,
+    theme: AppTheme,
+    density: DensityTokens,
+    on_select: F,
+}
+
+impl<F: Fn(String, &mut Window, &mut App) + 'static> RenderOnce for SegmentedControl<F> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            options,
+            selected,
+            disabled,
+            theme,
+            density,
+            on_select,
+        } = self;
+        let on_select = Rc::new(on_select);
+        let height = px(density.control_h + 4.0);
+        let padding = px(density.control_pad + 2.0);
+        let gap = px(4.0);
+        let mut left = px(0.0);
+        let mut selection = None;
+        let font_size = px(density.font_body);
+        let font = window.text_style().font();
+        let mut row = div().relative().flex().items_center().gap(gap).h(height);
+        let mut buttons = Vec::with_capacity(options.len());
+        for (idx, (value, label)) in options.into_iter().enumerate() {
+            let active = value == selected;
+            let run = gpui::TextRun {
+                len: label.len(),
+                font: font.clone(),
+                color: theme.text_primary,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            // Reserve room for the hover scale and the button's hit target.
+            let width = (window
+                .text_system()
+                .shape_line(label.clone(), font_size, &[run], None)
+                .width
+                * 1.04)
+                .ceil()
+                + padding * 2.0
+                + px(2.0);
+            if active {
+                selection = Some((left, width));
+            }
+            left += width + gap;
+            let on_select = on_select.clone();
+            buttons.push(text_button(
+                button_surface(
+                    (id, idx),
+                    ButtonVariant::Subtle,
+                    disabled,
+                    false,
+                    &theme,
+                    &density,
+                    move |window, cx| {
+                        if !active {
+                            on_select(value.clone(), window, cx);
+                        }
+                    },
+                )
+                .aria_label(label.clone())
+                .aria_selected(active)
+                .h(height)
+                .w(width)
+                .flex_shrink_0()
+                .px(padding)
+                .rounded(px(5.0))
+                .when(active && !disabled, |button| {
+                    button.text_color(theme.text_primary)
+                }),
+                disabled,
+                label,
+                density.font_body,
+            ));
+        }
+        if let Some((left, width)) = selection {
+            let highlight = div()
+                .absolute()
+                .top_0()
+                .h(height)
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(theme.border_focus)
+                .bg(theme.accent_subtle);
+            let highlight = if cx.reduce_motion() {
+                highlight.left(left).w(width).into_any_element()
+            } else {
+                let spring = || SpringAnimation::new(SpringConfig::new(1600.0, 80.0, 1.0));
+                div()
+                    .absolute()
+                    .top_0()
+                    .h(height)
+                    .child(highlight.left_0().with_spring(
+                        "segmented-highlight-width",
+                        spring().to(width).with_epsilon(0.25),
+                        |highlight, width| highlight.w(width),
+                    ))
+                    .with_spring(
+                        "segmented-highlight-position",
+                        spring().to(left).with_epsilon(0.25),
+                        |position, left| position.left(left),
+                    )
+                    .into_any_element()
+            };
+            row = row.child(highlight);
+        }
+        div()
+            .id(id)
+            .role(gpui::Role::Group)
+            .aria_label(id)
+            .self_start()
+            .max_w_full()
+            .overflow_x_scroll()
+            .p(px(3.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_input)
+            .child(row.children(buttons))
+    }
 }
 
 /// Renders a labeled stat card for Overview / Resources summaries.
