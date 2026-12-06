@@ -1100,6 +1100,7 @@ impl Engine {
     fn reapply_browser_registration(
         &self,
         cfg: &crate::bootstrapper::SavedBootstrapperConfig,
+        from_installer: bool,
     ) -> Result<(), String> {
         self.ensure_official_update_idle()?;
         let store = self.protocol_registry_store()?;
@@ -1130,6 +1131,9 @@ impl Engine {
                     .as_deref()
                     .is_some_and(|command| !self.is_verified_stock_protocol_command(command))
                 {
+                    if from_installer {
+                        return Ok(());
+                    }
                     return Err("Another application owns a Roblox protocol. Choose your preferred handler in Windows Settings > Apps > Default apps.".into());
                 }
                 *previous = current.clone();
@@ -1179,10 +1183,45 @@ impl Engine {
         }
     }
 
+    /// Applies the installer's browser task without displacing a third-party handler.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if settings or registration could not be read or saved.
+    #[cfg(windows)]
+    pub fn set_installer_browser_registration(&self, enabled: bool) -> Result<(), String> {
+        let repair = enabled
+            && self
+                .0
+                .state
+                .lock()
+                .unwrap()
+                .database
+                .bootstrapper
+                .protocol_registration_enabled;
+        self.update_bootstrapper_settings_inner(
+            UpdateBootstrapperRequest {
+                protocol_registration_enabled: (!repair).then_some(enabled),
+                restore_protocol_registration: repair,
+                ..Default::default()
+            },
+            true,
+        )?;
+        Ok(())
+    }
+
     /// Updates bootstrapper settings, including explicit install mode and transactional HKCU protocol registration.
     pub fn update_bootstrapper_settings(
         &self,
         req: UpdateBootstrapperRequest,
+    ) -> Result<BootstrapperView, String> {
+        self.update_bootstrapper_settings_inner(req, false)
+    }
+
+    fn update_bootstrapper_settings_inner(
+        &self,
+        req: UpdateBootstrapperRequest,
+        #[cfg_attr(not(windows), allow(unused_variables))] from_installer: bool,
     ) -> Result<BootstrapperView, String> {
         if req.external_player_path.is_some()
             || req.apply_external_configuration.is_some()
@@ -1242,7 +1281,7 @@ impl Engine {
                             .into(),
                     );
                 }
-                self.reapply_browser_registration(&prev_cfg)?;
+                self.reapply_browser_registration(&prev_cfg, from_installer)?;
                 return Ok(self.bootstrapper_view());
             }
         }
@@ -1284,6 +1323,20 @@ impl Engine {
                 "Cannot locate RoLauncher executable for protocol registration.".to_string()
             })?;
             let backup = capture_protocol_backup_with(&*store, &exe)?;
+            #[cfg(windows)]
+            if from_installer
+                && backup.keys.iter().any(|entry| {
+                    entry.command.as_deref().is_some_and(|command| {
+                        entry
+                            .registered_command
+                            .as_deref()
+                            .is_none_or(|owned| !command.trim().eq_ignore_ascii_case(owned.trim()))
+                            && !self.is_verified_stock_protocol_command(command)
+                    })
+                })
+            {
+                return Ok(self.bootstrapper_view());
+            }
 
             // Phase 1: persist backup + Registering marker BEFORE mutating HKCU.
             self.transaction(|s| {
@@ -4090,11 +4143,26 @@ pub(super) mod tests {
             protocol_registration_enabled: Some(true),
             ..Default::default()
         };
-        engine.update_bootstrapper_settings(enable()).unwrap();
+        store.set_raw_value(command_key, "", external.clone());
+        engine.set_installer_browser_registration(true).unwrap();
+        assert!(!config().protocol_registration_enabled);
+        assert_eq!(
+            store.read_value(command_key, "").unwrap(),
+            Some(external.clone())
+        );
+        assert!(!store.key_exists("Software\\Classes\\roblox").unwrap());
+        store.delete_value(command_key, "").unwrap();
+
+        engine.set_installer_browser_registration(true).unwrap();
+        assert_eq!(
+            engine.bootstrapper_view().protocol_registration_owned,
+            Some(true)
+        );
         let original = config().previous_protocol_backup.unwrap();
         store.set_raw_value(command_key, "", external.clone());
         engine.update_bootstrapper_settings(enable()).unwrap();
         assert!(engine.update_bootstrapper_settings(request()).is_err());
+        engine.set_installer_browser_registration(true).unwrap();
         assert_eq!(
             store.read_value(command_key, "").unwrap(),
             Some(external.clone())
@@ -4121,8 +4189,11 @@ pub(super) mod tests {
         assert!(recovered.pending_protocol_operation.is_none());
 
         store.delete_value(command_key, "").unwrap();
-        let repaired = engine.update_bootstrapper_settings(request()).unwrap();
-        assert_eq!(repaired.protocol_registration_owned, Some(true));
+        engine.set_installer_browser_registration(true).unwrap();
+        assert_eq!(
+            engine.bootstrapper_view().protocol_registration_owned,
+            Some(true)
+        );
         assert_eq!(config().previous_protocol_backup, Some(original));
         engine
             .update_bootstrapper_settings(UpdateBootstrapperRequest {

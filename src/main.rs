@@ -74,8 +74,6 @@ fn run() -> Result<(), String> {
     }
     #[cfg(windows)]
     if let Some(enabled) = browser_launcher_registration {
-        use rolauncher::engine::bootstrapper::UpdateBootstrapperRequest;
-
         let _single = platform::InstanceGuard::acquire()?;
         if !enabled && !directory.join("accounts.json").exists() {
             return Ok(());
@@ -84,12 +82,7 @@ fn run() -> Result<(), String> {
             Store::new(directory)?,
             "browser-launcher-registration".into(),
         )?;
-        let repair = enabled && engine.bootstrapper_view().protocol_registration_enabled;
-        engine.update_bootstrapper_settings(UpdateBootstrapperRequest {
-            protocol_registration_enabled: (!repair).then_some(enabled),
-            restore_protocol_registration: repair,
-            ..Default::default()
-        })?;
+        engine.set_installer_browser_registration(enabled)?;
         return Ok(());
     }
     let protocol_uri = protocol_uri

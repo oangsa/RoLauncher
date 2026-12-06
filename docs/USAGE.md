@@ -114,7 +114,7 @@ The **Settings → Roblox → Customization** loading screen shows preparation a
 
 - Fresh setup selects **Register RoLauncher for Roblox browser links** by default. Interactive setup lets you clear it. Silent setup uses the selected tasks, including remembered choices on upgrade. `/TASKS=""` omits registration and `/TASKS=browserlauncher` explicitly selects it.
 - In **Settings → Roblox → Client**, enabling browser integration saves the prior registration. Disabling it or uninstalling restores entries RoLauncher still owns.
-- With registration enabled, running setup with the registration task selected repairs missing entries and refreshes the RoLauncher path. Repair can reclaim a verified stock Roblox handler and refuses to replace a third-party handler.
+- Setup skips registration if a third-party app owns either Roblox protocol. With registration enabled, running setup with the task selected repairs missing entries, refreshes the RoLauncher path, or reclaims a verified stock Roblox handler.
 - Check **Settings → Apps → Default apps** in Windows if links open elsewhere. RoLauncher's saved preference tracks its registration request.
 
 ## Roblox FastFlags and graphics
@@ -125,7 +125,7 @@ Under **Settings → Roblox**:
 - Use the **FastFlag editor** to search, add, edit, or import/export JSON validated against Roblox Player's 18-flag allowlist.
 - **Gray sky** and **Pause voxel lighting** expose allowlisted rendering overrides. Their effects depend on the Player version. Choose **Roblox default** to clear an override.
 - Unsupported imported flags stay in a reviewable draft instead of applying silently.
-- Regular sync stops when it detects external edits after the last apply or a conflicting enabled renderer. Import the external settings for review, or choose **Back up & overwrite** to apply your flags and keep unrelated JSON keys. A selected Direct3D 11, Vulkan, or OpenGL renderer removes conflicting enabled preferences for the other renderers. Malformed JSON requires explicit **Back up & replace**.
+- Regular sync stops when it detects external edits after the last apply or a conflicting enabled renderer. Import the external settings for review, or choose **Back up & overwrite** to apply your flags and keep unrelated JSON keys. A selected Direct3D 11, Vulkan, or OpenGL renderer removes conflicting enabled preferences for the other renderers. With malformed JSON, confirming overwrite backs up and replaces the file.
 - Sync saves the original file bytes before merging an existing file on first apply, applying over external changes or renderer conflicts, or replacing malformed JSON. Backup failure stops the write. FastFlags backup restore creates a pre-restore backup and restores saved flags and the sync setting. It restores raw file bytes when the backup has sync off and matches the active installation. A sync-enabled backup reapplies its flags through the merge rules.
 - Settings apply globally to the active Roblox installation at client startup; running clients keep startup flags until restarted.
 
