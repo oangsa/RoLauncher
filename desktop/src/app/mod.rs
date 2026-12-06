@@ -335,8 +335,9 @@ impl RoLauncherApp {
                 TextInputOptions {
                     placeholder: "{\n  \"FIntDebugForceMSAASamples\": \"2\"\n}".into(),
                     multiline: true,
-                    height_px: Some(180.0),
+                    height_px: Some(240.0),
                     monospace: true,
+                    json_syntax: true,
                     max_len: Some(32 * 1024),
                     ..Default::default()
                 },
@@ -489,6 +490,7 @@ impl RoLauncherApp {
                     read_only,
                     multiline,
                     monospace: monospace.unwrap_or(false),
+                    json_syntax: false,
                     max_len: None,
                     height_px: None,
                 },

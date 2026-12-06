@@ -1574,6 +1574,69 @@ async fn run_full_smoke(
         "Roblox FastFlags draft should report unsaved changes.",
     )?;
 
+    // Verify wheel input scrolls the editor while the Roblox page stays in place.
+    let (editor, page_scroll) = this
+        .update(cx, |app, cx| {
+            app.customization.section = RobloxSection::FastFlagEditor;
+            app.fastflags.show_json_editor = true;
+            let editor = app.fastflags.json_editor_input.clone();
+            editor.update(cx, |input, cx| {
+                input.set_text(format!("[\n{}\n0\n]", "  1,\n".repeat(80)), cx);
+            });
+            cx.notify();
+            (editor, app.tab_scroll_handles[&NavTab::Roblox].clone())
+        })
+        .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(2), |cx| {
+        editor.read_with(cx, |editor, _| editor.scroll_viewport().is_some())
+    })
+    .await
+    .map_err(|_| "FastFlag JSON editor did not render.".to_owned())?;
+    win_handle
+        .update(cx, |_, window, cx| {
+            let (bounds, _) = editor.read(cx).scroll_viewport().unwrap();
+            let offset = page_scroll.offset();
+            let y = offset.y + page_scroll.bounds().top() + px(24.0) - bounds.top();
+            page_scroll.set_offset(gpui::point(
+                offset.x,
+                y.max(-page_scroll.max_offset().y).min(px(0.0)),
+            ));
+            window.refresh();
+        })
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(120))
+        .await;
+    let page_offset = page_scroll.offset();
+    win_handle
+        .update(cx, |_, window, cx| {
+            let (bounds, _) = editor.read(cx).scroll_viewport().unwrap();
+            window.dispatch_event(
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: bounds.origin + gpui::point(px(24.0), px(24.0)),
+                    delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -6.0)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(2), |cx| {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .scroll_viewport()
+                .is_some_and(|(_, offset)| offset > px(0.0))
+        })
+    })
+    .await
+    .map_err(|_| "FastFlag JSON editor did not scroll.".to_owned())?;
+    check(
+        page_scroll.offset() == page_offset,
+        "JSON editor wheel input moved the Roblox page.",
+    )?;
+    this.update(cx, |app, cx| app.sync_json_editor_from_draft(cx))
+        .map_err(|e| e.to_string())?;
+
     // Capture screenshot of Settings -> Roblox if requested.
     if let Some(cap_dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR") {
         let cap_dir = PathBuf::from(cap_dir);
