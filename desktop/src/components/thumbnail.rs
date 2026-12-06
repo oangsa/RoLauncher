@@ -26,13 +26,14 @@ pub struct ThumbnailCache {
 }
 
 impl ThumbnailCache {
-    /// Constructs a proxy-free, redirect-disabled HTTPS client for thumbnail downloads.
+    /// Constructs a redirect-disabled HTTPS client for Roblox thumbnail downloads.
     pub fn new() -> Self {
         let client = Client::builder()
-            .no_proxy()
+            .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(6))
-            .timeout(std::time::Duration::from_secs(12))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(25))
+            .user_agent(concat!("RoLauncher/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| Client::new());
 
@@ -59,6 +60,13 @@ impl ThumbnailCache {
             return false;
         };
         host == "thumbnails.roblox.com" || host == "rbxcdn.com" || host.ends_with(".rbxcdn.com")
+    }
+
+    /// Clears a failed cache entry so an explicit retry can re-fetch the thumbnail.
+    pub fn clear_failed(&mut self, url: &str) {
+        if matches!(self.entries.get(url), Some(ThumbnailState::Failed)) {
+            self.entries.remove(url);
+        }
     }
 
     /// Returns cached thumbnail state if already fetched or pending.
@@ -167,4 +175,48 @@ pub fn render_thumbnail_box(
         .text_color(theme.text_muted)
         .child("RBX")
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_only_https_roblox_thumbnail_hosts() {
+        assert!(ThumbnailCache::is_allowed_thumbnail_url(
+            "https://tr.rbxcdn.com/180DAY-test/150/150/Image/Png/noFilter"
+        ));
+        assert!(ThumbnailCache::is_allowed_thumbnail_url(
+            "https://thumbnails.roblox.com/v1/games/icons?universeIds=1"
+        ));
+        assert!(!ThumbnailCache::is_allowed_thumbnail_url(
+            "http://tr.rbxcdn.com/insecure.png"
+        ));
+        assert!(!ThumbnailCache::is_allowed_thumbnail_url(
+            "https://evil.example.com/1.png"
+        ));
+    }
+
+    #[test]
+    fn clear_failed_allows_explicit_retry() {
+        let mut cache = ThumbnailCache::new();
+        let url = "https://tr.rbxcdn.com/test.png".to_string();
+        cache.complete(url.clone(), None);
+        assert!(matches!(cache.get(&url), Some(ThumbnailState::Failed)));
+        cache.clear_failed(&url);
+        assert!(cache.get(&url).is_none());
+    }
+
+    #[test]
+    #[ignore = "Live Roblox CDN thumbnail download check"]
+    fn live_rbxcdn_thumbnail_downloads_and_decodes() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let cache = ThumbnailCache::new();
+        let url = "https://tr.rbxcdn.com/180DAY-a893751234c7af8115cd722e925d3eda/150/150/Image/Png/noFilter";
+        let loaded = rt.block_on(fetch_and_decode(&cache.client, url));
+        assert!(
+            loaded.is_some(),
+            "live CDN thumbnail failed to download or decode"
+        );
+    }
 }

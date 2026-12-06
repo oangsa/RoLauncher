@@ -1,11 +1,15 @@
 //! Accounts workspace page: cookie/browser onboarding, multi-filter search, bulk selection, and 11-column account table.
 
 use crate::app::{RoLauncherApp, on_action};
-use crate::components::menu::{menu_item, popover, popover_box};
+use crate::components::menu::{menu_item, popover, popover_box, settings_dropdown};
 use crate::components::primitives::{
-    ButtonVariant, button, card, checkbox, icon, icon_button, status_badge,
+    ButtonVariant, button, button_surface, card, checkbox, icon, icon_button, status_badge,
+    text_button,
 };
-use crate::domain::filter::{REJOIN_FILTER_OPTIONS, STATUS_FILTER_OPTIONS, matches_account};
+use crate::components::scroll::{scroll_x, scroll_y};
+use crate::domain::filter::{
+    REJOIN_FILTER_OPTIONS, STATUS_FILTER_OPTIONS, matches_workspace_account,
+};
 use crate::domain::models::{
     can_retry, format_account_status, format_destination_kind, format_duration, format_group,
     format_waiting_detail_with_lifecycle, longest_seconds, running_seconds,
@@ -15,6 +19,12 @@ use chrono::Utc;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use std::collections::BTreeSet;
 
+const TABLE_MIN_WIDTH: f32 = 1220.0;
+
+pub(crate) fn expand_table(window: &Window) -> bool {
+    window.viewport_size().height >= px(760.0)
+}
+
 pub fn render(
     app: &mut RoLauncherApp,
     window: &mut Window,
@@ -23,6 +33,7 @@ pub fn render(
     let theme = app.theme(window);
     let density = app.density();
     let busy = app.busy;
+    let expand_table = expand_table(window);
     let open_menu = app.open_menu;
     let network_suspended = app.snapshot.as_ref().is_some_and(|s| s.network_suspended);
     let accounts = app
@@ -46,7 +57,16 @@ pub fn render(
         .iter()
         .filter(|a| {
             let gf = (!group_filter.is_empty()).then_some(group_filter.as_str());
-            matches_account(a, &search_text, &status_filter, &rejoin_filter, gf)
+            app.snapshot.as_ref().is_some_and(|snapshot| {
+                matches_workspace_account(
+                    snapshot,
+                    a,
+                    &search_text,
+                    &status_filter,
+                    &rejoin_filter,
+                    gf,
+                )
+            })
         })
         .cloned()
         .collect();
@@ -74,6 +94,7 @@ pub fn render(
     };
 
     let add_card = card(&theme, &density)
+        .flex_shrink_0()
         .gap(px(12.0))
         .child(
             div()
@@ -404,8 +425,19 @@ pub fn render(
                     "—".to_string()
                 }
             };
-            let err_text =
-                format_waiting_detail_with_lifecycle(acct, lifecycle, network_suspended, now);
+            let monitor_only_session = app
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.has_monitor_only_session(acct));
+            let monitor_only = app
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.is_monitor_only(acct));
+            let err_text = if monitor_only {
+                "Monitor only".into()
+            } else {
+                format_waiting_detail_with_lifecycle(acct, lifecycle, network_suspended, now)
+            };
             let aid_chk = acct.id.clone();
             let aid_row = acct.id.clone();
             let aid_start = acct.id.clone();
@@ -416,6 +448,7 @@ pub fn render(
             let aid_retry = acct.id.clone();
             let alias_del = acct.display_name().to_string();
             let retryable = can_retry(acct);
+            let aid_identity_edit = acct.id.clone();
 
             let row = div()
                 .id(("acct-row", idx))
@@ -480,13 +513,47 @@ pub fn render(
                                  .child(format!("@{}", acct.username)),
                         )
                         .child(div().text_size(px(density.font_caption)).text_color(theme.text_muted)
-                            .truncate().child(format_group(&acct.group).to_owned())),
+                            .truncate().child(format_group(&acct.group).to_owned()))
+                        .child(
+                            div()
+                                .id(("acct-identity-edit-wrap", idx))
+                                .flex()
+                                .items_center()
+                                .self_start()
+                                .pt(px(2.0))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(text_button(
+                                    button_surface(
+                                        ("acct-identity-edit", idx),
+                                        ButtonVariant::Subtle,
+                                        busy,
+                                        true,
+                                        &theme,
+                                        &density,
+                                        on_action(cx, move |this, window, cx| {
+                                            crate::dialogs::account_editor::open_for_account(
+                                                this,
+                                                &aid_identity_edit,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .aria_label("Edit account")
+                                    .h(px(20.0))
+                                    .px(px(6.0))
+                                    .ml(px(-6.0)),
+                                    busy,
+                                    "Edit account",
+                                    density.font_caption,
+                                )),
+                        ),
                 )
                 .child(cell_text(pid_str, 45.0, theme.text_secondary, &density))
                 .child(
                     div().w(px(110.0)).flex().child(status_badge(
-                        &acct.status,
-                        format_account_status(&acct.status),
+                        if monitor_only { "running" } else { &acct.status },
+                        if monitor_only { "Online" } else { format_account_status(&acct.status) },
                         &theme,
                         &density,
                     )),
@@ -545,7 +612,7 @@ pub fn render(
                             icon_button(
                                 ("acct-row-retry", idx), "\u{e777}", "Retry this account",
                                 ButtonVariant::Subtle,
-                                busy,
+                                busy || monitor_only_session,
                                 true,
                                 &theme,
                                 &density,
@@ -557,7 +624,7 @@ pub fn render(
                             icon_button(
                                 ("acct-row-start", idx), "\u{e768}", "Start this account",
                                 ButtonVariant::Subtle,
-                                busy,
+                                busy || monitor_only_session,
                                 true,
                                 &theme,
                                 &density,
@@ -569,7 +636,7 @@ pub fn render(
                         .child(icon_button(
                                 ("acct-row-stop", idx), "\u{e71a}", "Stop this account",
                             ButtonVariant::Subtle,
-                            busy,
+                            busy || (monitor_only && !acct.desired_running),
                             true,
                             &theme,
                             &density,
@@ -580,7 +647,7 @@ pub fn render(
                         .child(icon_button(
                                 ("acct-row-restart", idx), "\u{e777}", "Restart this account",
                             ButtonVariant::Subtle,
-                            busy,
+                            busy || monitor_only_session,
                             true,
                             &theme,
                             &density,
@@ -624,46 +691,91 @@ pub fn render(
         }
     }
 
-    let table = div()
-        .id("acct-table-hscroll")
-        .w_full()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
-        .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .w_full()
-                .min_w(px(1220.0))
-                .child(table_header)
-                .child(
-                    div()
-                        .id("acct-table-vscroll")
-                        .min_h(px(170.0))
-                        .max_h(px(340.0))
-                        .overflow_y_scroll()
-                        .restrict_scroll_to_axis()
-                        .child(table_rows),
+    let table = scroll_x(
+        div()
+            .id("acct-table-hscroll")
+            .w_full()
+            .when(expand_table, |table| table.flex_1().min_h(px(220.0)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .w_full()
+                    .min_w(px(TABLE_MIN_WIDTH))
+                    .when(expand_table, |table| table.h_full())
+                    .child(table_header.when(expand_table, |header| header.flex_shrink_0()))
+                    .child(scroll_y(
+                        div()
+                            .id("acct-table-vscroll")
+                            .map(|rows| {
+                                if expand_table {
+                                    rows.min_h(px(0.0)).flex_1()
+                                } else {
+                                    rows.min_h(px(170.0)).max_h(px(340.0))
+                                }
+                            })
+                            .child(table_rows),
+                    )),
+            ),
+    )
+    .with_handle(app.accounts_scroll.clone());
+
+    // Main page gutters and the bordered card reduce the width available to the table.
+    let table_fits = window.viewport_size().width
+        >= px(TABLE_MIN_WIDTH + density.sidebar_width + 56.0 + 2.0 * (density.card_pad + 1.0));
+    let table_hint = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(caption(
+            "Click a row to edit. Use checkboxes for bulk actions.",
+        ))
+        .when(!table_fits && visible_count > 0, |row| {
+            row.child(
+                div().flex().flex_shrink_0().gap(px(4.0)).children(
+                    [
+                        ("acct-scroll-left", "First columns", false),
+                        ("acct-scroll-right", "Show actions", true),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, end)| {
+                        button(
+                            id,
+                            label,
+                            ButtonVariant::Secondary,
+                            false,
+                            true,
+                            &theme,
+                            &density,
+                            on_action(cx, move |this, _, cx| {
+                                let scroll = &this.accounts_scroll;
+                                let x = if end { -scroll.max_offset().x } else { px(0.0) };
+                                scroll.set_offset(gpui::point(x, px(0.0)));
+                                cx.notify();
+                            }),
+                        )
+                    }),
                 ),
-        );
+            )
+        });
 
     div()
         .id("accounts-page-root")
+        .when(expand_table, |page| page.flex_1().min_h_0())
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
         .child(add_card)
         .child(
             card(&theme, &density)
+                .when(expand_table, |card| card.flex_1().min_h_0())
                 .gap(px(density.section_gap))
                 .child(toolbar)
                 .child(filters)
                 .child(selection_toolbar)
-                .child(caption(
-                    "Click a row to edit. Use checkboxes for bulk actions.",
-                ))
+                .child(table_hint)
                 .child(table),
         )
         .into_any_element()
@@ -685,74 +797,40 @@ fn filter_picker<'a>(
     density: &crate::theme::DensityTokens,
     cx: &mut Context<RoLauncherApp>,
 ) -> gpui::Div {
-    let options = std::iter::once(("", placeholder.to_owned()))
-        .chain(options)
+    let options = options.collect::<Vec<_>>();
+    let options = std::iter::once(("", placeholder))
+        .chain(options.iter().map(|(key, label)| (*key, label.as_str())))
         .collect::<Vec<_>>();
-    let label = options
-        .iter()
-        .find(|(key, _)| *key == value)
-        .map(|(_, label)| label.as_str())
-        .unwrap_or(placeholder)
-        .to_owned();
-    let (id, width) = match menu {
-        OpenMenu::AccountStatus => ("acct-status-filter", 162.0),
-        OpenMenu::AccountRejoin => ("acct-rejoin-filter", 162.0),
-        OpenMenu::AccountGroup => ("acct-group-filter", 160.0),
-        _ => unreachable!(),
+    let field = if menu == OpenMenu::AccountGroup {
+        div().w(px(160.0))
+    } else {
+        let width = px(162.0);
+        div().min_w(width).flex_grow(1.0).flex_basis(width)
     };
-    let mut field = div().relative().min_w(px(width));
-    if menu != OpenMenu::AccountGroup {
-        field = field.flex_grow(1.0).flex_basis(px(width));
-    }
-    field
-        .child(
-            div()
-                .id(id)
-                .tab_stop(true)
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(density.control_h))
-                .gap(px(8.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_surface_elevated)
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.bg_surface_hover))
-                .focus(|style| style.border_color(theme.border_focus))
-                .on_click(cx.listener(move |app, _, _, cx| toggle_menu(app, menu, cx)))
-                .child(div().truncate().child(label))
-                .child(icon("\u{e70d}", 10.0)),
+    field.child(
+        settings_dropdown(
+            placeholder,
+            menu,
+            open_menu,
+            &options,
+            value,
+            false,
+            theme,
+            density,
+            cx,
+            move |app, key, _, cx| {
+                let filter = match menu {
+                    OpenMenu::AccountStatus => &mut app.account_status_filter,
+                    OpenMenu::AccountRejoin => &mut app.account_rejoin_filter,
+                    OpenMenu::AccountGroup => &mut app.account_group_filter,
+                    _ => unreachable!(),
+                };
+                *filter = key;
+                app.prune_hidden_selection(cx);
+            },
         )
-        .when(open_menu == Some(menu), |field| {
-            let options = options.into_iter().enumerate().map(|(idx, (key, label))| {
-                let key = key.to_owned();
-                let selected = key == value;
-                menu_item(
-                    ("filter-option", idx),
-                    label,
-                    false,
-                    theme,
-                    density,
-                    cx.listener(move |app, _, _, cx| {
-                        let filter = match menu {
-                            OpenMenu::AccountStatus => &mut app.account_status_filter,
-                            OpenMenu::AccountRejoin => &mut app.account_rejoin_filter,
-                            OpenMenu::AccountGroup => &mut app.account_group_filter,
-                            _ => unreachable!(),
-                        };
-                        filter.clone_from(&key);
-                        app.open_menu = None;
-                        app.prune_hidden_selection(cx);
-                        cx.notify();
-                    }),
-                )
-                .when(selected, |row| row.bg(theme.bg_selected))
-            });
-            field.child(popover(false, popover_box(theme).children(options)))
-        })
+        .w_full(),
+    )
 }
 
 fn cell_text(

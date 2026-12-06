@@ -1,4 +1,4 @@
-//! Read-only host and managed-instance resource monitoring service.
+//! Read-only host and Roblox Player resource monitoring service.
 //! Consumes verified `ProcessIdentity` associations without mutating account
 //! lifecycle state or performing privileged process operations.
 
@@ -13,6 +13,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify, broadcast};
+
+mod instances;
+pub use instances::{InstanceAggregates, PlayerInstanceResource, SavedSessionValidity};
 
 pub const ACTIVE_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 pub const HISTORY_CAPACITY: usize = 60;
@@ -142,6 +145,7 @@ pub struct ResourceHistoryPoint {
     pub managed_ram_bytes: u64,
     pub managed_gpu_percent: Option<f64>,
     pub running_instances: usize,
+    pub all_instances: InstanceAggregates,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -162,6 +166,8 @@ pub struct ResourceSnapshot {
     pub system: SystemResources,
     pub aggregates: ManagedAggregates,
     pub accounts: Vec<ManagedInstanceResource>,
+    pub instances: Vec<PlayerInstanceResource>,
+    pub all_instances: InstanceAggregates,
     pub metadata: ResourceMetadata,
 }
 
@@ -224,6 +230,7 @@ struct MonitorState {
     active_leases: usize,
     paused: bool,
     shutdown: bool,
+    instances: instances::InstanceRegistry,
 }
 
 struct MonitorInner {
@@ -233,6 +240,8 @@ struct MonitorInner {
     events: broadcast::Sender<ResourceSnapshot>,
     wake: Notify,
     cold_warmup: StdMutex<Duration>,
+    #[cfg(windows)]
+    public_lookup: Option<crate::roblox::Roblox>,
 }
 
 /// Keeps active ~1s sampling running while held (e.g. an open SSE stream or view).
@@ -278,6 +287,8 @@ impl ResourceMonitor {
                 events,
                 wake: Notify::new(),
                 cold_warmup: StdMutex::new(Duration::from_millis(200)),
+                #[cfg(windows)]
+                public_lookup: crate::roblox::Roblox::new().ok(),
             }),
         }
     }
@@ -448,6 +459,19 @@ impl ResourceMonitor {
             .await
     }
 
+    pub(crate) fn record_browser_dispatch(
+        &self,
+        spawned: &crate::bootstrapper::lifecycle::SpawnedPlayer,
+    ) {
+        self.inner
+            .state
+            .write()
+            .unwrap()
+            .instances
+            .browser_dispatch(spawned);
+        self.inner.wake.notify_one();
+    }
+
     async fn collect_under_lock(
         &self,
         accounts: &[Account],
@@ -465,11 +489,7 @@ impl ResourceMonitor {
             .iter()
             .filter_map(|a| a.process.clone())
             .collect();
-        let sample_accounts: Vec<Account> = accounts_owned
-            .iter()
-            .filter(|a| a.process.is_some())
-            .cloned()
-            .collect();
+        let target_count = targets.len();
         let total_accounts = accounts_owned.len();
 
         let started = Instant::now();
@@ -490,26 +510,30 @@ impl ResourceMonitor {
                         private_memory_bytes: None,
                         uptime_seconds: None,
                     };
-                    sample_accounts.len()
+                    target_count
                 ],
                 gpu: NativeGpuReading::Unavailable,
                 unmanaged_processes: None,
                 inaccessible_processes: None,
+                instances: Vec::new(),
             });
         let duration_ms = started.elapsed().as_millis() as u64;
-        self.apply_scan(
-            &sample_accounts,
+        let snapshot = self.apply_scan(
+            &accounts_owned,
             total_accounts,
             &scan,
             Utc::now(),
             Instant::now(),
             duration_ms,
-        )
+        );
+        #[cfg(windows)]
+        self.refresh_instance_identity(&snapshot.instances);
+        snapshot
     }
 
     pub(crate) fn apply_scan(
         &self,
-        sampled_accounts: &[Account],
+        accounts: &[Account],
         total_accounts: usize,
         scan: &NativeResourceScan,
         now_wall: DateTime<Utc>,
@@ -580,7 +604,7 @@ impl ResourceMonitor {
 
         let mut next_baselines: HashMap<(u32, String), ProcessCpuBaseline> = HashMap::new();
         let mut active_account_ids = HashSet::new();
-        let mut rows = Vec::with_capacity(sampled_accounts.len());
+        let mut rows = Vec::with_capacity(accounts.len());
         let mut running_instances = 0usize;
         let mut exited_or_stale_instances = 0usize;
         let mut managed_cpu_percent = 0.0f64;
@@ -591,7 +615,11 @@ impl ResourceMonitor {
         let mut gpu_sum = 0.0f64;
         let mut gpu_count = 0usize;
 
-        for (account, reading) in sampled_accounts.iter().zip(scan.processes.iter()) {
+        for (account, reading) in accounts
+            .iter()
+            .filter(|account| account.process.is_some())
+            .zip(scan.processes.iter())
+        {
             let Some(identity) = account.process.as_ref() else {
                 continue;
             };
@@ -606,32 +634,14 @@ impl ResourceMonitor {
             match reading.status {
                 NativeProcessStatus::Alive => {
                     running_instances += 1;
-                    let cpu_percent = if let Some(cur_100ns) = reading.cpu_100ns {
-                        let prev = state.prev_process_cpu.get(&key).copied();
-                        next_baselines.insert(
-                            key.clone(),
-                            ProcessCpuBaseline {
-                                cpu_100ns: cur_100ns,
-                                at: now_mono,
-                            },
-                        );
-                        prev.and_then(|p| {
-                            let elapsed_secs =
-                                now_mono.saturating_duration_since(p.at).as_secs_f64();
-                            if elapsed_secs > 0.01 && cur_100ns >= p.cpu_100ns {
-                                let delta_100ns = cur_100ns - p.cpu_100ns;
-                                Some(calculate_machine_cpu_percent(
-                                    delta_100ns,
-                                    elapsed_secs,
-                                    logical_processors,
-                                ))
-                            } else {
-                                None
-                            }
-                        })
-                    } else {
-                        None
-                    };
+                    let cpu_percent = instances::process_cpu(
+                        &state.prev_process_cpu,
+                        &mut next_baselines,
+                        &key,
+                        reading.cpu_100ns,
+                        now_mono,
+                        logical_processors,
+                    );
 
                     if let Some(cpu) = cpu_percent {
                         managed_cpu_percent += cpu;
@@ -739,6 +749,51 @@ impl ResourceMonitor {
                 .then_with(|| a.account_id.cmp(&b.account_id))
         });
 
+        #[cfg(windows)]
+        state.instances.resolve_browser_successors(scan, now_mono);
+        let mut observed = HashSet::new();
+        let instances: Vec<_> = scan
+            .instances
+            .iter()
+            .filter_map(|native| {
+                let key = (native.player.pid, native.player.creation_time.clone());
+                if !observed.insert(key.clone()) {
+                    return None;
+                }
+                let owned = rows.iter().find(|row| {
+                    row.pid == Some(key.0)
+                        && row.creation_time.as_ref() == Some(&key.1)
+                        && row.availability == ProcessAvailability::Available
+                });
+                let cpu = if let Some(row) = owned {
+                    row.cpu_percent
+                } else if native.counters.status == NativeProcessStatus::Alive {
+                    instances::process_cpu(
+                        &state.prev_process_cpu,
+                        &mut next_baselines,
+                        &key,
+                        native.counters.cpu_100ns,
+                        now_mono,
+                        logical_processors,
+                    )
+                } else {
+                    None
+                };
+                let gpu = gpu_map
+                    .and_then(|map| map.get(&key.0))
+                    .map(|gpu| round2(gpu.clamp(0.0, 100.0)));
+                Some(
+                    state
+                        .instances
+                        .describe(native, &key, owned, accounts, cpu, gpu),
+                )
+            })
+            .collect();
+        if scan.unmanaged_processes.is_some() {
+            state.instances.retain_observed(&observed);
+        }
+        let all_instances =
+            InstanceAggregates::from_rows(&instances, scan.unmanaged_processes.is_some());
         state.prev_process_cpu = next_baselines;
         state
             .account_history
@@ -817,6 +872,7 @@ impl ResourceMonitor {
             managed_ram_bytes: working_set_bytes,
             managed_gpu_percent,
             running_instances,
+            all_instances: all_instances.clone(),
         });
 
         let snapshot = ResourceSnapshot {
@@ -850,6 +906,8 @@ impl ResourceMonitor {
                 exited_or_stale_instances,
             },
             accounts: rows,
+            instances,
+            all_instances,
             metadata: ResourceMetadata {
                 sampling_mode,
                 last_sample_duration_ms: sample_duration_ms,
@@ -880,6 +938,7 @@ impl ResourceMonitor {
                     return;
                 }
                 let active = state.active_leases > 0
+                    || state.instances.monitoring_browser()
                     || state
                         .last_demand_mono
                         .is_some_and(|t| t.elapsed() < DEMAND_HOLD_WINDOW);

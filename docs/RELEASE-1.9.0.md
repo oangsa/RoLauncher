@@ -21,4 +21,4 @@ The API adds `stopping`; HTTP 202 still accepts an operation without confirming 
 The standard current-user Roblox installation remains required; ambiguous clients stay open.
 No new launch Event, client modifications, or Premium functionality is included.
 
-[Lifecycle findings and validation](INSTANCE-LIFECYCLE-AUDIT.md) · [Diagnostic logs](DIAGNOSTICS.md)
+[Lifecycle validation](VALIDATION.md#upcoming-190-free-instance-lifecycle--2026-11-09) · [Diagnostic logs](DIAGNOSTICS.md)

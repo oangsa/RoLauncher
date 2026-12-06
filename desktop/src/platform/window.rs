@@ -13,6 +13,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::platform::process::to_wide_null;
 
+// GPUI sizes the client area. Reserve space for the visible Windows frame and caption.
+const DEFAULT_CLIENT_WIDTH: f32 = 1100.0 - 2.0;
+const DEFAULT_CLIENT_HEIGHT: f32 = 620.0 - 32.0;
+
 /// Extracts the Win32 `HWND` backing a GPUI `Window`.
 pub fn hwnd_from_window(window: &gpui::Window) -> Option<HWND> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -34,11 +38,11 @@ pub fn initial_window_bounds(cx: &mut App) -> (WindowBounds, gpui::Size<Pixels>)
         })
         .unwrap_or((1920.0, 1080.0));
 
-    let width = 1180.0_f32.min((avail_w - 48.0).max(760.0));
-    let height = 940.0_f32.min((avail_h - 48.0).max(600.0));
-
-    let min_w = 1020.0_f32.min((avail_w - 48.0).max(720.0));
-    let min_h = 740.0_f32.min((avail_h - 48.0).max(560.0));
+    let available = size((avail_w - 48.0).max(1.0), (avail_h - 48.0).max(1.0));
+    let width = DEFAULT_CLIENT_WIDTH.min(available.width);
+    let height = DEFAULT_CLIENT_HEIGHT.min(available.height);
+    let min_w = 840.0_f32.min(width);
+    let min_h = 590.0_f32.min(height);
 
     let bounds = WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx));
     (bounds, size(px(min_w), px(min_h)))

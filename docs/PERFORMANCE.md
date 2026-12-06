@@ -23,8 +23,7 @@ Both desktop shells were measured in Release configuration on Windows 11 x64 (`1
 
 Full-pair supervisor steady-state idle remained `0.0098%` CPU (`23.80 MiB` WS, `2.91 MiB` private).
 
-## Historical and backend baselines
+## Windows Resource Monitor baseline
 
-- Historical headless `0.4.0`: `14.6 MiB` working set, `2.1 MiB` private memory, `0.0%` CPU over `15.24 s` ([sample](idle-benchmark.json)).
 - Phase 1 Windows Resource Monitor debug-test sampler benchmark across disposable `cmd.exe` processes (`5` ticks each, including PDH GPU query setup): `71.09 ms/tick` (`15.44 MiB` WS) at `0` targets, `19.39 ms/tick` (`16.34 MiB` WS) at `10` targets, and `41.68 ms/tick` (`16.51 MiB` WS) at `50` targets.
 - Live multi-client Roblox GPU counters and real client launch/recovery churn remain unmeasured outside controlled fixtures.

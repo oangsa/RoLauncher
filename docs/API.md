@@ -21,7 +21,7 @@
 | Method | Route | Body / behavior |
 | --- | --- | --- |
 | PATCH | `/v1/settings/game` | `{ "server_selection": "smart" / "lowest" / "highest", "join_type": "friend" / "random" }`; both required, saved together, used on subsequent launches. |
-| GET | `/v1/status` | Accounts, saved game profiles, close preference, connectivity suspension, compatibility status |
+| GET | `/v1/status` | Accounts, saved games, `pending_browser_launches` (opaque launch IDs), `browser_launch_pending`, close preference, connectivity, compatibility. `observe_players=true` refreshes monitor-only identity without GPU sampling. |
 | POST | `/v1/login` | Open the isolated browser sign-in window; HTTP 202 means queued |
 | GET | `/v1/accounts` | Safe account/status records |
 | POST | `/v1/accounts` | `{"cookies":["SESSION_VALUE"]}`; per-index import errors |
@@ -54,8 +54,8 @@
 | POST | `/v1/updates/check` | Discover the legacy configured public repository's release in the saved update channel |
 | POST | `/v1/updates/official/check` | Check the official publisher; used by automatic desktop checks |
 | PATCH | `/v1/settings/updates` | Save `{"include_beta":true}` to include beta releases, or `false` for stable releases only (default). The preference appears as `include_beta_updates` in snapshots. |
-| GET | `/v1/settings/discord` | Enabled/configured flags, recovery preference, delivery status, recent activity; no webhook URL |
-| PATCH | `/v1/settings/discord` | Optional `enabled`, `notify_recovery`, `webhook_url`; empty URL removes it (also set `enabled:false`) |
+| GET | `/v1/settings/discord` | Delivery settings, recent activity, and `presence_enabled` |
+| PATCH | `/v1/settings/discord` | Optional `enabled`, `notify_recovery`, `webhook_url`, `presence_enabled` |
 | POST | `/v1/settings/discord/test` | Queue a test to the saved webhook, even with notifications off; HTTP 202 means queued |
 | GET | `/v1/settings/fastflags` | Saved FastFlags, 18-flag allowlist catalog, presets, discovered Roblox installation, sync status, backups |
 | PUT | `/v1/settings/fastflags` | Validate allowlisted flags, save `sync_enabled` + `flags` with `expected_revision` and `conflict_policy`, and sync |
@@ -64,6 +64,25 @@
 | POST | `/v1/settings/fastflags/import-external` | Read and validate the active installation's existing `ClientAppSettings.json` without mutating state |
 | POST | `/v1/settings/fastflags/backups` | Create a manual FastFlag backup including any current `ClientAppSettings.json` bytes |
 | POST | `/v1/settings/fastflags/backups/NAME/restore` | Restore a FastFlag backup (including prior raw disk snapshot when `sync_enabled` was off) |
+| GET / PUT | `/v1/settings/customization` | Inspect or save cosmetic customization config, slot catalog, installed font families, and sync status |
+| POST | `/v1/settings/customization/import-asset` | Validate and import a local cursor, font, emoji, or sound file into managed storage |
+| GET | `/v1/settings/customization/assets/FILE` | Serve SHA-256-verified managed asset bytes for UI preview |
+| GET | `/v1/settings/customization/default-preview/SLOT` | Serve default Roblox cursor PNG bytes (`204` if unavailable) |
+| POST | `/v1/settings/customization/reset` | Back up current customization, clear slots, and restore backed-up Roblox originals |
+| POST | `/v1/settings/customization/backups` | Create a manual customization configuration backup |
+| POST | `/v1/settings/customization/backups/NAME/restore` | Restore a customization backup |
+| POST | `/v1/settings/customization/export` | Export `.rocustom.json` package or standard Roblox `content/` overlay `.zip` |
+| POST | `/v1/settings/customization/import-package` | Validate and import a `.rocustom.json` package into draft |
+| GET / PATCH | `/v1/settings/bootstrapper` | View Roblox installation state or set installation mode and options |
+| POST | `/v1/settings/bootstrapper/check` | Check for updates after any active installation work completes |
+| POST | `/v1/settings/bootstrapper/install`, `/repair`, `/reinstall` | Start the requested operation or report that Roblox installation work is already in progress |
+| GET | `/v1/settings/bootstrapper/progress` | Current operation phase, cancellation availability, and outcome |
+
+Fresh profiles default to `managed`. Existing databases and restored backups without an installation mode use `existing_official`. Explicit `existing_official`, `managed`, and `external` selections are preserved.
+
+`protocol_registration_enabled` is the saved preference. `protocol_registration_owned` reports whether the Roblox class registrations match RoLauncher. Windows Default apps controls the effective browser handler.
+
+On Windows, a standalone `PATCH /v1/settings/bootstrapper` with `{"restore_protocol_registration":true}` explicitly restores an enabled Roblox browser integration when the updater is idle. It preserves registrations belonging to other applications.
 
 ## Records and operations
 
@@ -73,6 +92,7 @@
 - `status: "stopping"` means Stop was accepted while an owned process or cancelled launch remains unresolved; the operation stays queued.
 - `stopped` requires confirmed exit and resolved cancelled launches; denied or failed closes report a failed operation and preserve client evidence.
 - Target edits apply at the next launch. Start/Stop are idempotent; conflicting pending Restart is rejected.
+- Managed launches report FastFlag or Client Customization synchronization errors before submitting a Player process.
 
 ```powershell
 $headers = @{ Authorization = 'Bearer YOUR_TOKEN' }
@@ -89,6 +109,11 @@ Invoke-RestMethod 'http://127.0.0.1:38471/v1/accounts/USER_ID/start' -Method Pos
 - GPU utilization is best-effort via Windows PDH engine counters and reports `unavailable` when unsupported.
 - Per-instance metrics require verified `ProcessIdentity` (PID and creation time); exited, inaccessible, or mismatched processes report explicit availability states and never grant close authority.
 - Endpoints omit cookies, launch tickets, targets, private links, and tokens.
+
+### Discord settings
+
+- Rich Presence defaults on and uses local Discord desktop IPC. It shares the latest confirmed Roblox experience in the Windows session with its name, available artwork, and join time.
+- Removing a webhook requires an empty `webhook_url` with `enabled: false`. The API omits the saved webhook URL.
 
 ### Discord bot settings
 

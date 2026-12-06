@@ -1,11 +1,13 @@
 //! Accessible modal dialog shell with scrim backdrop, Escape dismissal, and scrollable body.
 
 use crate::components::primitives::{ButtonVariant, button};
+use crate::components::scroll::scroll_y;
 use crate::theme::{AppTheme, DensityTokens};
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, KeyDownEvent, MouseButton, SharedString,
-    StatefulInteractiveElement, Window, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, ElementId, InteractiveElement, KeyDownEvent,
+    MouseButton, SharedString, StatefulInteractiveElement, Window, div, prelude::*, px,
 };
+use std::time::Duration;
 
 /// Wraps modal body and footer elements inside a centered overlay with scrim and `Esc` dismissal.
 #[allow(clippy::too_many_arguments)]
@@ -21,6 +23,7 @@ pub fn modal_frame(
     body: AnyElement,
     footer: AnyElement,
 ) -> AnyElement {
+    let title: SharedString = title.into();
     let on_close = std::sync::Arc::new(on_close);
     let close_scrim = on_close.clone();
     let close_key = on_close.clone();
@@ -29,7 +32,7 @@ pub fn modal_frame(
     let header = div()
         .flex()
         .flex_row()
-        .items_start()
+        .items_center()
         .justify_between()
         .gap(px(12.0))
         .pb(px(10.0))
@@ -46,7 +49,7 @@ pub fn modal_frame(
                         .text_size(px(density.font_section))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
-                        .child(title.into()),
+                        .child(title.clone()),
                 )
                 .when_some(subtitle, |col, sub| {
                     col.child(
@@ -70,6 +73,8 @@ pub fn modal_frame(
 
     let dialog = div()
         .id("modal-card")
+        .role(gpui::Role::Dialog)
+        .aria_label(title)
         .flex()
         .flex_col()
         .w_full()
@@ -85,15 +90,14 @@ pub fn modal_frame(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(header)
-        .child(
+        .child(scroll_y(
             div()
                 .id("modal-scroll-body")
                 .flex_1()
                 .min_h(px(40.0))
-                .overflow_y_scroll()
                 .pr(px(4.0))
                 .child(body),
-        )
+        ))
         .child(
             div()
                 .pt(px(10.0))
@@ -101,11 +105,23 @@ pub fn modal_frame(
                 .border_color(theme.border_subtle)
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_end()
                 .gap(px(8.0))
                 .child(footer),
         );
+    let dialog = if crate::platform::appearance::animations_enabled() {
+        dialog
+            .with_animation(
+                "dialog-enter",
+                Animation::new(Duration::from_millis(140)),
+                |dialog, progress| dialog.opacity(0.75 + 0.25 * progress),
+            )
+            .into_any_element()
+    } else {
+        dialog.into_any_element()
+    };
 
     div()
         .id(id)

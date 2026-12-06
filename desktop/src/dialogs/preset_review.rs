@@ -3,6 +3,7 @@
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::modal::modal_frame;
 use crate::components::primitives::{ButtonVariant, button};
+use crate::components::scroll::scroll_y;
 use crate::domain::models::format_fallback_policy;
 use crate::state::ActiveModal;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
@@ -34,8 +35,7 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .max_h(px(300.0))
-        .overflow_y_scroll();
+        .max_h(px(300.0));
 
     for entry in &preset.entries {
         let missing = !existing_ids.contains(&entry.account_id);
@@ -110,7 +110,7 @@ pub fn render(
                     preset.name
                 )),
         )
-        .child(entries_list)
+        .child(scroll_y(entries_list))
         .into_any_element();
 
     let footer = div()

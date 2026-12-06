@@ -371,6 +371,11 @@ pub struct Database {
     pub include_beta_updates: bool,
     #[serde(default)]
     pub fastflags: crate::fastflags::SavedFastFlags,
+    #[serde(default)]
+    pub customization: crate::customization::SavedCustomization,
+    // Upgrades and restored backups retain the partial or missing legacy client selection.
+    #[serde(default = "crate::bootstrapper::SavedBootstrapperConfig::legacy")]
+    pub bootstrapper: crate::bootstrapper::SavedBootstrapperConfig,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RetiredLaunch {

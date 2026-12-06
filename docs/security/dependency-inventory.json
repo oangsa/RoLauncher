@@ -6,8 +6,8 @@
   },
   "advisory_status": "findings",
   "inputs": {
-    "Cargo.lock": "1da9db930f1135991b41c25cf1d4a76419f0449e6e0ee9c4951dc3485dfa6a62",
-    "Cargo.toml": "f58ac7cf4d72c17fb34f2c7fa6c307dbaf4dd2c834ea6c248d0978bb93a720db",
+    "Cargo.lock": "31bf022bad3f8a2a07565fab4ade608c2039c65682796bfd516dee12c4673a00",
+    "Cargo.toml": "0d6ec00697a5bbc493fdb2fd37f0e6f1e0a7a3095cd4967fb5b064f9b9f461d1",
     "desktop/Cargo.toml": "643602e34ce4609bac8f2ea780b038f3cfdbefbfeada9ea9411744fbb37aab7c"
   },
   "limits": [
@@ -3421,7 +3421,7 @@
           "target": null
         }
       ],
-      "direct": false,
+      "direct": true,
       "exposure": {
         "x86_64-pc-windows-gnu": "runtime-candidate",
         "x86_64-pc-windows-msvc": "runtime-candidate"
@@ -4969,7 +4969,7 @@
           "target": null
         }
       ],
-      "direct": false,
+      "direct": true,
       "exposure": {
         "x86_64-pc-windows-gnu": "runtime-candidate",
         "x86_64-pc-windows-msvc": "runtime-candidate"
@@ -16305,6 +16305,18 @@
         },
         {
           "kind": "normal",
+          "name": "crc32fast",
+          "requirement": "^1.5",
+          "target": null
+        },
+        {
+          "kind": "normal",
+          "name": "flate2",
+          "requirement": "^1.1",
+          "target": null
+        },
+        {
+          "kind": "normal",
           "name": "futures-util",
           "requirement": "^0.3",
           "target": null
@@ -16434,7 +16446,7 @@
       ],
       "repository": null,
       "source": "workspace",
-      "version": "2.1.0-dev.e7f854efc113"
+      "version": "2.1.0-dev.353a6c4b350d"
     },
     {
       "advisories": [],

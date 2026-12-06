@@ -1,13 +1,14 @@
-//! Create / edit saved Roblox game destination dialog with metadata lookup.
+//! Create / edit saved Roblox game destination dialog with automatic game details.
 
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::modal::modal_frame;
-use crate::components::primitives::{ButtonVariant, button};
+use crate::components::primitives::{ButtonVariant, button, form_field};
 use crate::components::thumbnail::render_thumbnail_box;
 use crate::domain::drafts::EditorDraft;
-use crate::domain::models::GameProfile;
+use crate::domain::models::{GameLookupResponse, GameProfile};
 use crate::state::{ActiveModal, GameEditorModal};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use std::time::Duration;
 
 /// Opens the Saved Game dialog for creating a new game (`existing = None`) or editing one.
 pub fn open(
@@ -30,13 +31,32 @@ pub fn open(
         .and_then(|g| g.target.private_server_link.clone())
         .unwrap_or_default();
 
-    let name_input = app.new_text_input("Game profile name", false, false, false, None, cx);
+    let name_input = app.new_text_input(
+        "Defaults to the Roblox game name",
+        false,
+        false,
+        false,
+        None,
+        cx,
+    );
     name_input.update(cx, |ti, cx| {
         ti.set_text(name, cx);
-        ti.focus_and_select_all(window, cx);
+        if existing.is_some() {
+            ti.focus_and_select_all(window, cx);
+        }
     });
     let place_input = app.new_text_input("Place ID", false, false, false, None, cx);
-    place_input.update(cx, |ti, cx| ti.set_text(place.clone(), cx));
+    let owner = cx.entity().downgrade();
+    place_input.update(cx, |ti, cx| {
+        ti.set_text(place.clone(), cx);
+        if existing.is_none() {
+            ti.focus_and_select_all(window, cx);
+        }
+        ti.set_on_change(move |text, _, cx| {
+            let place = place_id(text);
+            let _ = owner.update(cx, |app, cx| request_preview(app, place, cx));
+        });
+    });
     let job_input = app.new_text_input("Optional Job UUID", false, false, false, Some(true), cx);
     job_input.update(cx, |ti, cx| ti.set_text(job, cx));
     let private_input = app.new_text_input(
@@ -49,12 +69,13 @@ pub fn open(
     );
     private_input.update(cx, |ti, cx| ti.set_text(priv_link, cx));
 
-    let lookup = place
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .and_then(|pid| app.game_cache.resolved.get(&pid).cloned());
-
+    if let Some(url) = place_id(&place)
+        .and_then(|id| app.game_cache.resolved.get(&id))
+        .and_then(|metadata| metadata.thumbnail_url.as_deref())
+    {
+        app.thumbnails.clear_failed(url);
+    }
+    app.open_menu = None;
     app.modal = ActiveModal::GameEditor(GameEditorModal {
         id,
         is_new: existing.is_none(),
@@ -62,9 +83,57 @@ pub fn open(
         place_input,
         job_input,
         private_input,
-        lookup,
+        preview_place: None,
+        preview_task: None,
+        preview_failed: false,
         error: None,
     });
+    request_preview(app, place_id(&place), cx);
+}
+
+fn place_id(text: &str) -> Option<u64> {
+    let text = text.trim();
+    text.parse()
+        .ok()
+        .filter(|&place| place > 0 && text.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn request_preview(app: &mut RoLauncherApp, place: Option<u64>, cx: &mut Context<RoLauncherApp>) {
+    let ActiveModal::GameEditor(editor) = &mut app.modal else {
+        return;
+    };
+    if app.saving || editor.preview_place == place {
+        return;
+    }
+    editor.preview_place = place;
+    editor.preview_task = None;
+    editor.preview_failed = false;
+    editor.error = None;
+    if let Some(place) = place.filter(|place| !app.game_cache.resolved.contains_key(place)) {
+        let api = app.api.clone();
+        editor.preview_task = Some(cx.spawn(async move |this, cx| {
+            // Wait for a pause in typing before requesting details for a place ID.
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let metadata = api.game_details(place).await.ok();
+            let _ = this.update(cx, |app, cx| {
+                if let ActiveModal::GameEditor(editor) = &mut app.modal
+                    && editor.preview_place == Some(place)
+                {
+                    editor.preview_failed = metadata.is_none();
+                }
+                if let Some(metadata) = &metadata {
+                    app.game_cache.resolved.insert(place, metadata.clone());
+                    if let Some(url) = &metadata.thumbnail_url {
+                        app.ensure_thumbnail_loaded(url.clone(), cx);
+                    }
+                }
+                cx.notify();
+            });
+            metadata
+        }));
+    }
     cx.notify();
 }
 
@@ -83,11 +152,20 @@ pub fn render(
 
     let is_new = ge.is_new;
     let error = ge.error.clone();
-    let lookup = ge.lookup.clone();
+    let place = place_id(ge.place_input.read(cx).text());
+    let lookup = place
+        .and_then(|place| app.game_cache.resolved.get(&place))
+        .cloned();
+    let preview_failed = ge.preview_place == place && ge.preview_failed;
     let name_el = ge.name_input.clone();
     let place_el = ge.place_input.clone();
     let job_el = ge.job_input.clone();
     let priv_el = ge.private_input.clone();
+    if let Some(url) = lookup.as_ref().and_then(|l| l.thumbnail_url.as_ref())
+        && app.thumbnails.get(url).is_none()
+    {
+        app.ensure_thumbnail_loaded(url.clone(), cx);
+    }
 
     let preview = div()
         .flex()
@@ -106,54 +184,26 @@ pub fn render(
             &theme,
         ))
         .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(density.font_body))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_primary)
-                        .child(
-                            lookup
-                                .as_ref()
-                                .map(|l| l.name.clone())
-                                .unwrap_or_else(|| "Enter Place ID and look up metadata".into()),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .text_color(theme.text_muted)
-                        .child("Name autofills if empty when Place ID is resolved."),
-                ),
-        )
-        .child(button(
-            "game-ed-lookup",
-            "Look up",
-            ButtonVariant::Secondary,
-            busy,
-            true,
-            &theme,
-            &density,
-            on_action(cx, |this, _w, cx| {
-                let place_txt = if let ActiveModal::GameEditor(ge) = &this.modal {
-                    ge.place_input.read(cx).text().trim().to_string()
-                } else {
-                    return;
-                };
-                if let Ok(pid) = place_txt.parse::<u64>()
-                    && pid > 0
-                {
-                    this.fetch_game_preview_for_modal(pid, cx);
-                } else if let ActiveModal::GameEditor(ge) = &mut this.modal {
-                    ge.error = Some("Enter a positive Place ID first.".into());
-                    cx.notify();
-                }
-            }),
-        ));
+            div().flex_1().flex().flex_col().gap(px(2.0)).child(
+                div()
+                    .text_size(px(density.font_body))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_primary)
+                    .child(
+                        lookup
+                            .as_ref()
+                            .map(|metadata| metadata.name.clone())
+                            .unwrap_or_else(|| match (place, preview_failed) {
+                                (None, _) => "Enter a Place ID to load game details.".into(),
+                                (_, true) => {
+                                    "Game details unavailable. You can still save this place."
+                                        .into()
+                                }
+                                _ => "Loading game details…".into(),
+                            }),
+                    ),
+            ),
+        );
 
     let body = div()
         .flex()
@@ -172,12 +222,25 @@ pub fn render(
                     .child(err),
             )
         })
+        .child(form_field("Place ID", None, place_el, &theme, &density))
         .child(preview)
-        .child(labeled_box("Saved game name", name_el, &theme, &density))
-        .child(labeled_box("Place ID", place_el, &theme, &density))
-        .child(labeled_box("Optional Job UUID", job_el, &theme, &density))
-        .child(labeled_box(
-            "Optional private server link",
+        .child(form_field(
+            "Saved game name (optional)",
+            None,
+            name_el,
+            &theme,
+            &density,
+        ))
+        .child(form_field(
+            "Job UUID (optional)",
+            None,
+            job_el,
+            &theme,
+            &density,
+        ))
+        .child(form_field(
+            "Private server link (optional)",
+            None,
             priv_el,
             &theme,
             &density,
@@ -197,8 +260,7 @@ pub fn render(
             &theme,
             &density,
             on_action(cx, |this, _w, cx| {
-                this.modal = ActiveModal::None;
-                cx.notify();
+                this.close_modal_clearing_secrets(cx);
             }),
         ))
         .child(button(
@@ -228,39 +290,18 @@ pub fn render(
         &theme,
         &density,
         on_action(cx, |this, _w, cx| {
-            this.modal = ActiveModal::None;
-            cx.notify();
+            this.close_modal_clearing_secrets(cx);
         }),
         body,
         footer,
     )
 }
 
-fn labeled_box(
-    label: &str,
-    el: impl IntoElement,
-    theme: &crate::theme::AppTheme,
-    density: &crate::theme::DensityTokens,
-) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(px(density.font_caption))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_secondary)
-                .child(label.to_string()),
-        )
-        .child(el)
-}
-
 /// Validates and converts modal inputs into a backend-ready [`GameProfile`].
 pub fn build_game_profile(ge: &GameEditorModal, cx: &gpui::App) -> Result<GameProfile, String> {
     let name = ge.name_input.read(cx).text().trim().to_string();
-    if name.is_empty() || name.len() > 100 || name.chars().any(char::is_control) {
-        return Err("Enter a saved game name (1–100 characters, no control chars).".into());
+    if name.len() > 100 || name.chars().any(char::is_control) {
+        return Err("Use up to 100 bytes and no control characters in the saved game name.".into());
     }
     let draft = EditorDraft {
         alias: String::new(),
@@ -269,17 +310,30 @@ pub fn build_game_profile(ge: &GameEditorModal, cx: &gpui::App) -> Result<GamePr
         private: ge.private_input.read(cx).text().to_string(),
     };
     let target = draft.try_target().map_err(str::to_string)?;
-    let game_name = ge
-        .lookup
-        .as_ref()
-        .map(|l| l.name.clone())
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| format!("Place {}", target.place_id));
     Ok(GameProfile {
         id: ge.id.clone(),
         name,
-        game_name,
+        game_name: format!("Place {}", target.place_id),
         target,
-        thumbnail_url: ge.lookup.as_ref().and_then(|l| l.thumbnail_url.clone()),
+        thumbnail_url: None,
     })
+}
+
+/// Applies resolved metadata and fills an empty display name.
+pub fn apply_metadata(profile: &mut GameProfile, metadata: Option<GameLookupResponse>) {
+    if let Some(metadata) = metadata {
+        let name = metadata.name.trim();
+        if !name.is_empty() {
+            profile.game_name = name.to_owned();
+        }
+        profile.thumbnail_url = metadata.thumbnail_url;
+    }
+    if profile.name.is_empty() {
+        profile.name =
+            if profile.game_name.len() <= 100 && !profile.game_name.chars().any(char::is_control) {
+                profile.game_name.clone()
+            } else {
+                format!("Place {}", profile.target.place_id)
+            };
+    }
 }

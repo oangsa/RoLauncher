@@ -71,6 +71,7 @@ impl ReqwestUpdateTransport {
     /// Constructs a new strict HTTPS transport with no ambient proxies or automatic redirects.
     pub fn new() -> Result<Self, String> {
         let client = Client::builder()
+            .use_rustls_tls()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(20))

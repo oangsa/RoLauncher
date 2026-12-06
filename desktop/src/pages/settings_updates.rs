@@ -2,7 +2,10 @@
 
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::chart::progress_bar;
-use crate::components::primitives::{ButtonVariant, badge, button, card, checkbox, section_title};
+use crate::components::menu::info_tip;
+use crate::components::primitives::{
+    ButtonVariant, badge, button, card, section_title, settings_checkbox,
+};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 /// Renders the Updates settings page.
@@ -62,40 +65,35 @@ pub fn render(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(section_title(
-                    "Official updates",
-                    Some("Checks at startup and every 6 hours. Download, then Relaunch to install. Data is backed up; games stay open.".into()),
-                    &theme,
-                    &density,
-                ))
-                .child(badge(
-                    format!("v{}", app.bootstrap.version),
-                    theme.text_secondary,
-                    theme.bg_badge,
-                    theme.border_subtle,
-                    &density,
-                )),
+                .child(section_title("Official updates", None, &theme, &density))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(badge(
+                            format!("v{}", app.bootstrap.version),
+                            theme.text_secondary,
+                            theme.bg_badge,
+                            theme.border_subtle,
+                            &density,
+                        ))
+                        .child(info_tip(
+                            ("update-official", 0),
+                            "Checks at startup and every 6 hours. Download, then Relaunch to install. Data is backed up; games stay open.",
+                            app.open_menu,
+                            &theme,
+                            &density,
+                            cx,
+                        )),
+                ),
         )
-        .child(checkbox(
-            "updates-beta-check",
-            include_beta,
-            Some("Include beta updates".into()),
-            disable_check,
-            &theme,
-            &density,
-            on_action(cx, move |this, _w, cx| {
-                this.set_beta_updates(!include_beta, cx);
-            }),
+        .child(settings_checkbox(
+            "updates-beta-check", "Include beta updates",
+            format!("Receive test releases verified against {repo_label}."),
+            None, include_beta, disable_check, &theme, &density,
+            on_action(cx, move |this, _, cx| this.set_beta_updates(!include_beta, cx)),
         ))
-        .child(
-            div()
-                .pl(px(24.0))
-                .text_size(px(density.font_caption))
-                .text_color(theme.text_muted)
-                .child(format!(
-                    "Receive features still being tested. Verified against official GitHub releases ({repo_label})."
-                )),
-        )
         .child(
             div()
                 .flex()
@@ -156,12 +154,14 @@ pub fn render(
                     .child(progress_bar(app.update_download_pct, &theme)),
             )
         })
-        .child(
-            div()
-                .text_size(px(density.font_body))
-                .text_color(theme.text_secondary)
-                .child(app.update_status_text.clone()),
-        );
+        .when(!app.update_status_text.is_empty(), |c| {
+            c.child(
+                div()
+                    .text_size(px(density.font_body))
+                    .text_color(theme.text_secondary)
+                    .child(app.update_status_text.clone()),
+            )
+        });
 
     div()
         .flex()

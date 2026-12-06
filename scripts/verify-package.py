@@ -87,12 +87,13 @@ if args.smoke_shell:
                               available=False, release_url=f"https://github.com/oangsa/RoLauncher/releases/tag/v{version}",
                               download_url="", checksums_url="", installer_url=""))
         def do_GET(self):
-            requests.append(self.path)
-            if self.path == "/v1/status":
+            route = self.path.partition("?")[0]
+            requests.append(route)
+            if route == "/v1/status":
                 body = dict(accounts=[], profiles=[], update_repository="", network_suspended=False, compatibility="Isolated release fixture")
-            elif self.path == "/v1/settings/discord":
+            elif route == "/v1/settings/discord":
                 body = dict(enabled=False, configured=False, notify_recovery=True, delivery_status="Fixture only", recent=[])
-            elif self.path in ("/v1/backups", "/v1/activity"):
+            elif route in ("/v1/backups", "/v1/activity"):
                 body = []
             else:
                 body = {}
@@ -118,6 +119,34 @@ if args.smoke_shell:
         server.shutdown()
     import shutil
     import tempfile
+    import ctypes
+
+    # Exercise the real Supervisor-to-desktop bootstrap with an OS-assigned port.
+    with tempfile.TemporaryDirectory(prefix="rolauncher-release-bridge-") as temporary:
+        bridge_dir = Path(temporary)
+        (bridge_dir / "accounts.json").write_text(json.dumps(dict(
+            accounts=[], encrypted_api_token="", multi_instance_enabled=False,
+        )), encoding="utf-8")
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        title = f"RoLauncher {version}"
+        assert not user32.FindWindowW(None, title), "Close the existing release shell before package smoke"
+        bridge = subprocess.Popen([str(dist / name / "RoLauncher.exe"), "--data-dir", temporary, "--port", "0"])
+        try:
+            deadline = time.monotonic() + 20
+            window = user32.FindWindowW(None, title)
+            while not window and bridge.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+                window = user32.FindWindowW(None, title)
+            assert window and bridge.poll() is None, "Packaged desktop did not open using the bound port"
+            assert int((bridge_dir / "supervisor-port.txt").read_text()) > 0
+            print("Packaged Supervisor started GPUI with an OS-assigned loopback port.")
+        finally:
+            if bridge.poll() is None:
+                subprocess.run(["taskkill", "/pid", str(bridge.pid), "/t", "/f"], capture_output=True)
+                bridge.wait(timeout=10)
+
     diag_dir = Path(tempfile.mkdtemp(prefix="rolauncher-release-diag-"))
     try:
         subprocess.run(
