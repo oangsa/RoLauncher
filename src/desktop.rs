@@ -43,9 +43,10 @@ fn run_shell(engine: Engine, port: u16, shell: &std::path::Path) -> Result<(), S
         return Err("Unable to initialize desktop connection".into());
     }
     drop(input);
-    let status = child
-        .wait()
-        .map_err(|_| "Unable to wait for the desktop shell")?;
+    engine.set_desktop_running(true);
+    let status = child.wait();
+    engine.set_desktop_running(false);
+    let status = status.map_err(|_| "Unable to wait for the desktop shell")?;
     if status.success() {
         Ok(())
     } else {

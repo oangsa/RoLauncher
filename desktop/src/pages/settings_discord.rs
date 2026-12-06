@@ -77,8 +77,8 @@ pub fn render(
         .child(section_title("Rich Presence", None, &theme, &density))
         .child(settings_checkbox(
             "discord-presence-check",
-            "Show current Roblox experience in Discord",
-            "Shares the experience name, icon when available, and elapsed time for the most recently joined game in this Windows session.",
+            "Show RoLauncher and Roblox activity in Discord",
+            "Shows RoLauncher while the desktop app is open and switches to your most recently joined Roblox experience during play.",
             None,
             presence_enabled,
             busy || !ready,

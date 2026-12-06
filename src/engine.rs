@@ -211,6 +211,8 @@ struct Inner {
     wake: Notify,
     events: broadcast::Sender<Snapshot>,
     shutdown: AtomicBool,
+    #[cfg(windows)]
+    desktop_running: AtomicBool,
     launch_allowed: Arc<AtomicBool>,
     probe_requested: AtomicBool,
     bot_generation: AtomicU64,
@@ -1027,6 +1029,8 @@ impl Engine {
             wake: Notify::new(),
             events,
             shutdown: AtomicBool::new(false),
+            #[cfg(windows)]
+            desktop_running: AtomicBool::new(false),
             bot_generation: AtomicU64::new(u64::from(bot_running)),
             launch_allowed,
             probe_requested: AtomicBool::new(false),
@@ -1244,6 +1248,16 @@ impl Engine {
     #[cfg(windows)]
     pub(crate) fn discord_presence_enabled(&self) -> bool {
         self.0.discord.presence_enabled()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn desktop_running(&self) -> bool {
+        self.0.desktop_running.load(Ordering::Relaxed)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_desktop_running(&self, running: bool) {
+        self.0.desktop_running.store(running, Ordering::Relaxed);
     }
     pub(crate) fn bot_settings(&self) -> crate::discord_bot::SavedBot {
         self.0

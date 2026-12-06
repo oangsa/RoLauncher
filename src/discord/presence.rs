@@ -1,4 +1,4 @@
-//! Publishes same-session Roblox Player activity to the local Discord desktop client.
+//! Publishes RoLauncher and same-session Roblox Player activity to Discord.
 
 // Rust guideline compliant 2026-10-09
 use crate::{engine::Engine, logs::Tail, platform, roblox::Roblox};
@@ -7,19 +7,23 @@ use std::{collections::HashMap, io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::windows::named_pipe::{ClientOptions, NamedPipeClient},
+    task::JoinSet,
     time::{Instant, MissedTickBehavior, interval, timeout},
 };
 
 // The public Roblox Discord application also used by Froststrap for Player presence.
 const ROBLOX_APPLICATION_ID: &str = "363445589247131668";
+const ROLAUNCHER_APPLICATION_ID: &str = "1578977374056353874";
+// Discord's image proxy needs a public URL. Pin the artwork to its Git revision.
+const ROLAUNCHER_ACTIVITY_IMAGE: &str = "https://raw.githubusercontent.com/oangsa/RoLauncher/22bf6919aabf3ceb45974553c6d044bd9268b387/assets/RoLauncher.png";
 const DISPLAY_DETAILS: u8 = 2;
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const IPC_TIMEOUT: Duration = Duration::from_secs(2);
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(20);
 const LOOKUP_RETRY: Duration = Duration::from_secs(30);
-// Allow an in-flight public lookup, one poll and a clear request before shutdown.
+// Allow one poll and a clear request before shutdown. Dropping the lookup set
+// cancels any in-flight public requests.
 pub(super) const SHUTDOWN_TIMEOUT: Duration = POLL_INTERVAL
-    .saturating_add(LOOKUP_TIMEOUT)
     .saturating_add(IPC_TIMEOUT)
     .saturating_add(Duration::from_secs(1));
 // Discord frames start with a little-endian opcode and a 32-bit payload length.
@@ -40,10 +44,18 @@ pub(crate) async fn run(engine: Engine) {
         if engine.is_shutdown() {
             return;
         }
-        if engine.discord_presence_enabled()
-            && let Ok(Ok(pipe)) = timeout(IPC_TIMEOUT, connect(ROBLOX_APPLICATION_ID)).await
-        {
-            let _ = publish(&engine, &roblox, pipe, &mut tails).await;
+        if !engine.discord_presence_enabled() {
+            continue;
+        }
+        refresh_player_logs(&mut tails).await;
+        let Some(app_id) = application_id(
+            current_experience(&tails).is_some(),
+            engine.desktop_running(),
+        ) else {
+            continue;
+        };
+        if let Ok(Ok(pipe)) = timeout(IPC_TIMEOUT, connect(app_id)).await {
+            let _ = publish(&engine, &roblox, pipe, &mut tails, app_id).await;
         }
     }
 }
@@ -85,19 +97,52 @@ async fn send_handshake(writer: &mut (impl AsyncWrite + Unpin), app_id: &str) ->
 
 type PlayerLogs = HashMap<(u32, String), Tail>;
 
+fn application_id(in_game: bool, desktop_running: bool) -> Option<&'static str> {
+    if in_game {
+        Some(ROBLOX_APPLICATION_ID)
+    } else if desktop_running {
+        Some(ROLAUNCHER_APPLICATION_ID)
+    } else {
+        None
+    }
+}
+
+fn current_experience(tails: &PlayerLogs) -> Option<(u64, i64)> {
+    tails
+        .values()
+        .filter_map(|tail| tail.instance_evidence.experience)
+        .max_by_key(|&(place, started)| (started, place))
+}
+
+async fn refresh_player_logs(tails: &mut PlayerLogs) {
+    let previous = std::mem::take(tails);
+    *tails = tokio::task::spawn_blocking(move || read_player_logs(previous))
+        .await
+        .unwrap_or_default();
+}
+
 async fn publish(
     engine: &Engine,
     roblox: &Roblox,
     pipe: NamedPipeClient,
     tails: &mut PlayerLogs,
+    app_id: &str,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = tokio::io::split(pipe);
     let mut ticks = interval(POLL_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut published = None;
     let mut selected = None;
-    let mut activity = None;
+    let mut activity: Option<Value> = None;
+    let mut fallback = None;
     let mut retry_at = Instant::now();
+    let mut lookups = JoinSet::new();
+    let launcher_activity = json!({
+        "name": "RoLauncher",
+        "details": "Managing Roblox sessions",
+        "assets": { "large_image": ROLAUNCHER_ACTIVITY_IMAGE, "large_text": "RoLauncher" },
+        "buttons": [{ "label": "Get RoLauncher", "url": "https://github.com/oangsa/RoLauncher/releases/latest" }],
+    });
     loop {
         // Keep the same read alive across ticks. Cancelling a partial read would lose frame bytes.
         let frame = read_frame(&mut reader);
@@ -113,30 +158,56 @@ async fn publish(
                         return Ok(());
                     }
 
-                    let previous = std::mem::take(tails);
-                    *tails = tokio::task::spawn_blocking(move || read_player_logs(previous))
-                        .await.unwrap_or_default();
-                    let current = tails.values().filter_map(|tail| tail.instance_evidence.experience)
-                        .max_by_key(|&(place, started)| (started, place));
+                    refresh_player_logs(tails).await;
+                    let current = current_experience(tails);
+                    if application_id(current.is_some(), engine.desktop_running()) != Some(app_id) {
+                        if published.is_some() {
+                            update_activity(&mut writer, None).await?;
+                        }
+                        return Ok(());
+                    }
                     if current != selected {
+                        lookups.abort_all();
                         selected = current;
                         activity = None;
+                        fallback = current.map(|(place, started)| {
+                            experience_activity(place, started, "Playing an experience", None)
+                        });
                         retry_at = Instant::now();
                     }
-                    if let Some((place, started)) = selected
-                        && activity.is_none() && Instant::now() >= retry_at
-                    {
-                        if let Ok(Ok((name, icon))) = timeout(LOOKUP_TIMEOUT, roblox.game_details_public(place)).await {
-                            activity = Some(experience_activity(place, started, &name, icon.as_deref()));
+                    while let Some(result) = lookups.try_join_next() {
+                        if let Ok((experience, Some(details))) = result
+                            && selected == Some(experience)
+                        {
+                            activity = Some(details);
                         }
+                    }
+                    if let Some(experience) = selected
+                        && lookups.is_empty()
+                        && activity.as_ref().is_none_or(|activity| activity["assets"].is_null())
+                        && Instant::now() >= retry_at
+                    {
+                        let roblox = roblox.clone();
+                        lookups.spawn(async move {
+                            let (place, started) = experience;
+                            let activity = timeout(LOOKUP_TIMEOUT, roblox.game_details_public(place))
+                                .await.ok().and_then(Result::ok).map(|(name, icon)| {
+                                    experience_activity(place, started, &name, icon.as_deref())
+                                });
+                            (experience, activity)
+                        });
                         retry_at = Instant::now() + LOOKUP_RETRY;
                     }
-                    if engine.is_shutdown() || !engine.discord_presence_enabled() {
-                        activity = None;
-                    }
-                    if activity != published {
-                        update_activity(&mut writer, activity.as_ref()).await?;
-                        published.clone_from(&activity);
+                    let next = if engine.is_shutdown() || !engine.discord_presence_enabled() {
+                        None
+                    } else if app_id == ROLAUNCHER_APPLICATION_ID {
+                        Some(&launcher_activity)
+                    } else {
+                        activity.as_ref().or(fallback.as_ref())
+                    };
+                    if next != published.as_ref() {
+                        update_activity(&mut writer, next).await?;
+                        published = next.cloned();
                     }
                 }
             }
@@ -181,9 +252,13 @@ fn experience_activity(place: u64, started: i64, name: &str, icon: Option<&str>)
     let name: String = name.chars().take(128).collect();
     let mut activity = json!({
         "details": name,
+        "state": "Via RoLauncher",
         "status_display_type": DISPLAY_DETAILS,
         "timestamps": { "start": started },
-        "buttons": [{ "label": "See game page", "url": format!("https://www.roblox.com/games/{place}") }],
+        "buttons": [
+            { "label": "See game page", "url": format!("https://www.roblox.com/games/{place}") },
+            { "label": "Get RoLauncher", "url": "https://github.com/oangsa/RoLauncher/releases/latest" },
+        ],
     });
     if let Some(icon) = icon {
         activity["assets"] = json!({ "large_image": icon, "large_text": name });
@@ -230,6 +305,14 @@ async fn write_frame(
 mod tests {
     use super::*;
 
+    #[test]
+    fn game_presence_takes_priority_over_the_open_launcher() {
+        assert_eq!(application_id(true, true), Some(ROBLOX_APPLICATION_ID));
+        assert_eq!(application_id(true, false), Some(ROBLOX_APPLICATION_ID));
+        assert_eq!(application_id(false, true), Some(ROLAUNCHER_APPLICATION_ID));
+        assert_eq!(application_id(false, false), None);
+    }
+
     #[tokio::test]
     async fn rejects_oversized_ipc_frames() {
         let (mut client, mut discord) = tokio::io::duplex(64);
@@ -275,9 +358,13 @@ mod tests {
                 command["args"]["activity"],
                 current.map_or(Value::Null, |_| json!({
                     "details": "Test game",
+                    "state": "Via RoLauncher",
                     "status_display_type": 2,
                     "timestamps": { "start": 1_800_000_000 },
-                    "buttons": [{"label": "See game page", "url": "https://www.roblox.com/games/42"}],
+                    "buttons": [
+                        {"label": "See game page", "url": "https://www.roblox.com/games/42"},
+                        {"label": "Get RoLauncher", "url": "https://github.com/oangsa/RoLauncher/releases/latest"},
+                    ],
                     "assets": {"large_image": "https://t7.rbxcdn.com/icon", "large_text": "Test game"},
                 }))
             );
