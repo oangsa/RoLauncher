@@ -60,19 +60,8 @@ pub fn render(
             .into_any_element();
     }
 
-    // Leave room for the thumbnail, long place IDs, and the Delete button in each column.
-    let card_width = 376.0;
-    let gap = 12.0;
-    let available = window.viewport_size().width - px(density.sidebar_width + 56.0);
-    let columns = if available >= px(3.0 * card_width + 2.0 * gap) {
-        3
-    } else if available >= px(2.0 * card_width + gap) {
-        2
-    } else {
-        1
-    };
     let mut pending_thumbnails = Vec::new();
-    let mut grid = div().w_full().grid().grid_cols(columns).gap(px(gap));
+    let mut cards = div().w_full().flex().flex_wrap().gap(px(12.0));
     for (idx, game) in games.iter().enumerate() {
         let used_count = accounts
             .iter()
@@ -95,6 +84,9 @@ pub fn render(
 
         let gcard = card(&theme, &density)
             .id(("game-card", idx))
+            .flex_basis(px(280.0))
+            .flex_grow(1.0)
+            .max_w_full()
             .min_w(px(0.0))
             .flex_row()
             .items_center()
@@ -175,7 +167,7 @@ pub fn render(
                         }),
                     )),
             );
-        grid = grid.child(gcard);
+        cards = cards.child(gcard);
     }
     for url in pending_thumbnails {
         app.ensure_thumbnail_loaded(url, cx);
@@ -186,6 +178,6 @@ pub fn render(
         .flex_col()
         .gap(px(density.section_gap))
         .child(header_bar)
-        .child(grid)
+        .child(cards)
         .into_any_element()
 }
