@@ -2947,6 +2947,12 @@ pub(super) mod tests {
             std::env::temp_dir().join(format!("bs-engine-mode-{}", uuid::Uuid::new_v4()));
         let store = Store::new(data_dir.clone()).unwrap();
         let engine = Engine::open(store, "fixture".into()).unwrap();
+        engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                install_mode: Some(InstallMode::ExistingOfficial),
+                ..Default::default()
+            })
+            .unwrap();
 
         let layout = ManagedLayout::from_data_dir(&data_dir);
         let ver_dir = layout.version_dir("version-managed001");
@@ -3297,7 +3303,7 @@ pub(super) mod tests {
 
         let store = Store::new(data_dir.clone()).unwrap();
         let engine = Engine::open(store, "p1-01".into()).unwrap();
-        engine.set_fastflag_test_override(off_root.clone(), Some(shared_guid.into()));
+        engine.set_official_installation_fixture(off_root.clone(), Some(shared_guid.into()));
         engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
             test_auth_ok,
         )));
@@ -3695,7 +3701,7 @@ pub(super) mod tests {
 
         let store = Store::new(data_dir.clone()).unwrap();
         let engine = Engine::open(store, "p1-03".into()).unwrap();
-        engine.set_fastflag_test_override(off_root.clone(), Some("version-off03".into()));
+        engine.set_official_installation_fixture(off_root.clone(), Some("version-off03".into()));
         engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
             test_auth_ok,
         )));
@@ -5110,6 +5116,12 @@ pub(super) mod tests {
         // 3. Engine integration + Official <-> Managed mode transitions sharing same live version GUID.
         let store = Store::new(data_dir.clone()).unwrap();
         let engine = Engine::open(store, "live non-disruptive acceptance".into()).unwrap();
+        engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                install_mode: Some(InstallMode::ExistingOfficial),
+                ..Default::default()
+            })
+            .unwrap();
         let layout = ManagedLayout::from_data_dir(&data_dir);
         let ver_dir = layout.version_dir(&target_info.client_version_upload);
         let exe_path = ver_dir.join("RobloxPlayerBeta.exe");

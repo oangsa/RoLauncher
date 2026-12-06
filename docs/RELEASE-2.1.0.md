@@ -4,7 +4,7 @@
 
 ## User-visible changes
 
-- **Settings → Roblox**: Added **Client** bootstrapper & client manager (managed/official install modes, Authenticode/MD5 verification, automatic updates, repair, download cache, and opt-in protocol handling), native Graphics Settings presets, allowlist-validated FastFlag editor, and progressive-disclosure JSON import/export.
+- **Settings → Roblox**: Added **Client** bootstrapper & client manager (Managed mode by default, Authenticode/MD5 verification, automatic updates, repair, download cache, and browser registration selected by default in setup), native Graphics Settings presets, allowlist-validated FastFlag editor, and progressive-disclosure JSON import/export.
 - **Allowlist safety**: Enforced Roblox Player's 18-flag local allowlist, type/range checks, duplicate-key rejection, and reviewable quarantine for unsupported imported flags.
 - **Opt-in ClientSettings sync**: Added opt-in atomic `ClientAppSettings.json` synchronization with unrelated-key preservation, external-edit detection, automatic backups, and pre-launch sync across Roblox updates.
 - **Backup, restore, and reset**: Added FastFlag snapshots (including prior on-disk `ClientAppSettings.json` restoration) and one-click reset to Roblox defaults.

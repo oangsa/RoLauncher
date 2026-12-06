@@ -109,6 +109,32 @@ impl Engine {
     }
 
     #[cfg(test)]
+    pub fn set_official_installation_fixture(
+        &self,
+        versions_root: PathBuf,
+        registry_hint: Option<String>,
+    ) {
+        let mode = crate::bootstrapper::InstallMode::ExistingOfficial;
+        if self
+            .0
+            .state
+            .lock()
+            .unwrap()
+            .database
+            .bootstrapper
+            .install_mode
+            != mode
+        {
+            self.transaction(|state| {
+                state.database.bootstrapper.install_mode = mode;
+                Ok(())
+            })
+            .unwrap();
+        }
+        self.set_fastflag_test_override(versions_root, registry_hint);
+    }
+
+    #[cfg(test)]
     pub fn set_running_players_for_test(&mut self, count: usize) {
         let inner = std::sync::Arc::get_mut(&mut self.0)
             .expect("set_running_players_for_test requires exclusive Engine handle");
@@ -939,7 +965,7 @@ mod tests {
         std::fs::write(&file, br#"{"ExternalSetting":true}"#).unwrap();
         let engine =
             Engine::open(Store::new(root.join("launcher")).unwrap(), "fixture".into()).unwrap();
-        engine.set_fastflag_test_override(versions, Some("version-a".into()));
+        engine.set_official_installation_fixture(versions, Some("version-a".into()));
         for (revision, msaa) in [(0, "1"), (1, "4")] {
             engine
                 .save_fastflags(SaveFastFlagsRequest {
@@ -976,7 +1002,7 @@ mod tests {
 
         let store = Store::new(data_dir.clone()).unwrap();
         let engine = Engine::open(store, "fixture".into()).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
 
         // 1. Save failure when creating a new ClientAppSettings.json removes the new file.
         engine.fail_next_database_save_for_test();
@@ -1128,7 +1154,7 @@ mod tests {
         // 6. Pre-launch Sync failure on new version-b (no prior file) removes newly created file.
         let ver_b = create_player_dir(&versions_dir, "version-b");
         let settings_b = ver_b.join("ClientSettings").join("ClientAppSettings.json");
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-b".into()));
 
         engine.fail_next_database_save_for_test();
         engine.sync_fastflags_before_launch();
@@ -1176,7 +1202,7 @@ mod tests {
 
         let store = Store::new(data_dir.clone()).unwrap();
         let engine = Engine::open(store, "fixture".into()).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
 
         let v1 = engine
             .save_fastflags(SaveFastFlagsRequest {

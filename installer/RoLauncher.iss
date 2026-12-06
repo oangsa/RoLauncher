@@ -46,7 +46,7 @@ UsePreviousAppDir=yes
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 #ifndef TestInstaller
-Name: browserlauncher; Description: "Use RoLauncher as default Roblox launcher"; Flags: unchecked
+Name: browserlauncher; Description: "Use RoLauncher as default Roblox launcher"
 #endif
 
 [Files]

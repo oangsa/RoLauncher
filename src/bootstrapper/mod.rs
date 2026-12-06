@@ -37,8 +37,8 @@ pub use protocol::ProtocolBackup;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallMode {
-    #[default]
     ExistingOfficial,
+    #[default]
     Managed,
     External,
 }
@@ -96,7 +96,7 @@ fn default_concurrency() -> usize {
 impl Default for SavedBootstrapperConfig {
     fn default() -> Self {
         Self {
-            install_mode: InstallMode::ExistingOfficial,
+            install_mode: InstallMode::default(),
             external_player_path: None,
             apply_external_configuration: false,
             channel: default_channel(),

@@ -4,7 +4,7 @@ fn main() {
         winresource::WindowsResource::new()
             .set_icon("assets/RoLauncher.ico")
             .set("ProductName", "RoLauncher")
-            .set("FileDescription", "RoLauncher account launcher")
+            .set("FileDescription", "RoLauncher")
             .set("OriginalFilename", "RoLauncher.exe")
             .set("CompanyName", "oangsa")
             .set_manifest(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

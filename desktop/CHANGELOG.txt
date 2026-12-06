@@ -8,7 +8,7 @@
 - Added asset validation, visual cursor/font/emoji previews, Windows MP3 preview playback, .rocustom.json packages, overlay .zip export, and per-version backups.
 - Added searchable, sortable, paginated saved-game lookup in Account Editor with draft-only selection and inline Edit account action.
 - Simplified Settings and Resources layouts with trailing contextual help buttons, four-section Roblox settings, and safer pre-launch FastFlag sync.
-- Added native Roblox bootstrapper and client manager (Settings -> Roblox -> Client) with managed/official install modes, Authenticode/MD5 verification, automatic updates, repair, cache management, and opt-in protocol handling.
+- Added native Roblox bootstrapper and client manager (Settings -> Roblox -> Client) with Managed mode by default, Authenticode/MD5 verification, automatic updates, repair, cache management, and browser registration selected by default in setup.
 - Added a Roblox startup screen with a toggle in Customization.
 - Added Gray Sky and Pause Voxel Lighting controls for allowlisted FastFlags.
 - Added optional Discord Rich Presence for Roblox playtime, enabled by default.

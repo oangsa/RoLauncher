@@ -7273,6 +7273,8 @@ mod tests {
         let engine = Engine::open(store, "simulated".into()).unwrap();
         engine
             .transaction(|s| {
+                s.database.bootstrapper.install_mode =
+                    crate::bootstrapper::InstallMode::ExistingOfficial;
                 for i in 0..count {
                     let mut account = Account::new((i + 1).to_string(), format!("account{i}"));
                     account.target = Some(Target {

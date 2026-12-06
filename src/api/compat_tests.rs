@@ -413,7 +413,7 @@ async fn fastflags_api_persists_validates_detects_running_clients_and_restores_b
         .unwrap();
 
     let mut engine = Engine::open(store, "fixture".into()).unwrap();
-    engine.set_fastflag_test_override(versions_path.clone(), Some("version-a".into()));
+    engine.set_official_installation_fixture(versions_path.clone(), Some("version-a".into()));
     engine.set_running_players_for_test(2);
     let app = api::router(engine.clone());
 
@@ -600,7 +600,7 @@ async fn fastflags_api_persists_validates_detects_running_clients_and_restores_b
     let ver_b = versions_path.join("version-b");
     std::fs::create_dir_all(&ver_b).unwrap();
     std::fs::write(ver_b.join("RobloxPlayerBeta.exe"), b"player-b").unwrap();
-    reopened.set_fastflag_test_override(versions_path.clone(), Some("version-b".into()));
+    reopened.set_official_installation_fixture(versions_path.clone(), Some("version-b".into()));
 
     let after_reopen = reopened.fastflags_view();
     assert!(after_reopen.sync_enabled);
@@ -672,7 +672,7 @@ async fn customization_api_imports_saves_detects_running_clients_exports_and_res
 
     let store = Store::new(data_path.clone()).unwrap();
     let mut engine = Engine::open(store, "fixture".into()).unwrap();
-    engine.set_fastflag_test_override(versions_path.clone(), Some("version-a".into()));
+    engine.set_official_installation_fixture(versions_path.clone(), Some("version-a".into()));
     engine.set_running_players_for_test(1);
     let app = api::router(engine.clone());
 
@@ -913,7 +913,7 @@ async fn customization_api_rejects_cross_slot_substitution_inconsistent_metadata
 
     let store = Store::new(data_path.clone()).unwrap();
     let engine = Engine::open(store, "fixture".into()).unwrap();
-    engine.set_fastflag_test_override(versions_path.clone(), Some("version-a".into()));
+    engine.set_official_installation_fixture(versions_path.clone(), Some("version-a".into()));
     let app = api::router(engine.clone());
 
     let import_slot = |slot_id: &str, path: &std::path::Path| {
@@ -1176,6 +1176,14 @@ async fn bootstrapper_settings_api_requires_authentication_and_persists_mode() {
         .await
         .unwrap();
     assert_eq!(get_res.status(), StatusCode::OK);
+    let defaults: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_res.into_body(), 131072)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(defaults["install_mode"], "managed");
+    assert_eq!(defaults["auto_update"], true);
 
     let patch_res = app
         .clone()
@@ -1187,7 +1195,7 @@ async fn bootstrapper_settings_api_requires_authentication_and_persists_mode() {
                 .header("content-type", "application/json")
                 .body(Body::from(
                     serde_json::json!({
-                        "install_mode": "managed",
+                        "install_mode": "existing_official",
                         "auto_update": false,
                         "max_download_concurrency": 6
                     })
@@ -1204,7 +1212,7 @@ async fn bootstrapper_settings_api_requires_authentication_and_persists_mode() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(patched["install_mode"], "managed");
+    assert_eq!(patched["install_mode"], "existing_official");
     assert_eq!(patched["auto_update"], false);
     assert_eq!(patched["max_download_concurrency"], 6);
 

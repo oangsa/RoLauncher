@@ -688,7 +688,7 @@ mod tests {
 
         let store = Store::new(data_dir.clone()).unwrap();
         let engine = Engine::open(store, "fixture".into()).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
 
         // Coexist with FastFlags
         engine
@@ -789,7 +789,7 @@ mod tests {
         let ver_b = create_roblox_dir(&versions_dir, "version-b");
         let arrow_b = ver_b.join("content/textures/Cursors/KeyboardMouse/ArrowCursor.png");
         let orig_b = std::fs::read(&arrow_b).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-b".into()));
 
         engine.fail_next_database_save_for_test();
         engine.sync_customization_before_launch();
@@ -892,7 +892,7 @@ mod tests {
         std::fs::write(&custom_font_path, &custom_font).unwrap();
 
         let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
 
         let imp_cursor = engine
             .import_customization_asset(ImportAssetRequest {
@@ -940,7 +940,7 @@ mod tests {
         // 2. Restart Engine: startup recovery must restore existing files and remove newly created CustomFont.ttf.
         let reopened =
             Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        reopened.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        reopened.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow);
         assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder);
         assert!(!custom_font_a.exists());
@@ -974,7 +974,7 @@ mod tests {
         let reopened_after_reset_crash =
             Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
         reopened_after_reset_crash
-            .set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+            .set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         assert!(custom_font_a.is_file());
         assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
         assert!(!pending_marker.exists());
@@ -1009,7 +1009,8 @@ mod tests {
 
         let blocked_engine =
             Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        blocked_engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        blocked_engine
+            .set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         assert!(pending_marker.exists());
         let blocked_view = blocked_engine.customization_view();
         assert_eq!(
@@ -1040,7 +1041,8 @@ mod tests {
         std::fs::write(&exe_a, exe_bytes).unwrap();
         let recovered_engine =
             Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        recovered_engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        recovered_engine
+            .set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         assert!(!pending_marker.exists());
         assert!(!custom_font_a.exists());
         assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder);
@@ -1102,7 +1104,7 @@ mod tests {
         ]);
 
         // 1. Apply customization in version-a.
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         let v1 = engine
             .save_customization(SaveCustomizationRequest {
                 sync_enabled: true,
@@ -1116,7 +1118,7 @@ mod tests {
         assert!(font_a.is_file());
 
         // 2. Activate version-b and synchronize.
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-b".into()));
         engine.sync_customization_before_launch();
         assert_eq!(std::fs::read(&arrow_b).unwrap(), custom_arrow);
         assert!(font_b.is_file());
@@ -1138,7 +1140,7 @@ mod tests {
         assert!(!font_b.exists());
 
         // 5. Reactivate version-a and confirm stale customization is not retained.
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         engine.sync_customization_before_launch();
         assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow_a);
         assert!(!font_a.exists());
@@ -1155,7 +1157,7 @@ mod tests {
                 conflict_policy: CustomizationConflictPolicy::RequireClean,
             })
             .unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-b".into()));
         engine.sync_customization_before_launch();
         assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
         assert_eq!(std::fs::read(&arrow_b).unwrap(), custom_arrow);
@@ -1189,7 +1191,7 @@ mod tests {
 
         // Restore version-a availability, reactivate version-a, and verify pre-launch reconciliation cleans it up.
         std::fs::write(&exe_a, exe_a_bytes).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         engine.sync_customization_before_launch();
         assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow_a);
         assert_eq!(std::fs::read(&builder_a).unwrap(), orig_builder_a);
@@ -1228,7 +1230,7 @@ mod tests {
         std::fs::write(&custom_png_2, &custom_bytes_2).unwrap();
 
         let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
 
         let imp1 = engine
             .import_customization_asset(ImportAssetRequest {
@@ -1308,7 +1310,7 @@ mod tests {
         std::fs::write(&custom_png_path, &custom_arrow).unwrap();
 
         let engine = Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
 
         let imp_cursor = engine
             .import_customization_asset(ImportAssetRequest {
@@ -1343,7 +1345,7 @@ mod tests {
 
         let recovered =
             Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        recovered.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        recovered.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         assert!(!pending_marker.exists());
         assert_eq!(std::fs::read(&arrow_a).unwrap(), orig_arrow);
 
@@ -1388,7 +1390,7 @@ mod tests {
 
         let reopened =
             Engine::open(Store::new(data_dir.clone()).unwrap(), "fixture".into()).unwrap();
-        reopened.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        reopened.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         assert!(!pending_marker.exists());
         assert_eq!(std::fs::read(&arrow_a).unwrap(), custom_arrow);
 
@@ -1449,7 +1451,7 @@ mod tests {
             .unwrap();
 
         // 1. Apply cursor_arrow + font_custom in version-a.
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         engine
             .save_customization(SaveCustomizationRequest {
                 sync_enabled: true,
@@ -1470,7 +1472,7 @@ mod tests {
                 path: custom_mp3_path.to_string_lossy().into_owned(),
             })
             .unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-b".into()));
         engine
             .save_customization(SaveCustomizationRequest {
                 sync_enabled: true,
@@ -1482,7 +1484,7 @@ mod tests {
             .unwrap();
 
         // 3. Reactivate version-a: status must detect stale customization and launch sync must reconcile it.
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-a".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-a".into()));
         assert_eq!(
             engine.customization_view().sync_status.kind,
             crate::customization::CustomizationSyncStatusKind::VersionUpdateDetected
@@ -1521,7 +1523,7 @@ mod tests {
                 conflict_policy: CustomizationConflictPolicy::RequireClean,
             })
             .unwrap();
-        engine.set_fastflag_test_override(versions_dir.clone(), Some("version-b".into()));
+        engine.set_official_installation_fixture(versions_dir.clone(), Some("version-b".into()));
         engine.sync_customization_before_launch();
 
         let external_a = make_png(8, 8, [77, 88, 99, 255]);
