@@ -235,8 +235,10 @@ impl ApiClient {
     }
 
     /// Fetches the complete runtime snapshot (`GET /v1/status`).
-    pub async fn status(&self) -> Result<Snapshot, String> {
-        self.send_json::<(), Snapshot>(Method::GET, &["status"], &[], None, None)
+    pub async fn status(&self, observe_players: bool) -> Result<Snapshot, String> {
+        let query = [("observe_players", "true")];
+        let query = if observe_players { &query[..] } else { &[] };
+        self.send_json::<(), Snapshot>(Method::GET, &["status"], query, None, None)
             .await
     }
 

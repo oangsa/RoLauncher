@@ -12,7 +12,7 @@ use crate::domain::drafts::EditorDraft;
 use crate::domain::fastflags::{
     FastFlagsView, ImportValidationResponse, SaveFastFlagsRequest, format_flags_json,
 };
-use crate::domain::filter::matches_account;
+use crate::domain::filter::matches_workspace_account;
 use crate::domain::models::{LaunchProfile, ResourceSnapshotResponse, Snapshot, can_retry};
 use crate::domain::resources::merge_history;
 use crate::platform::audio;
@@ -112,8 +112,9 @@ impl RoLauncherApp {
         self.refresh_in_flight = true;
         let api = self.api.clone();
         let on_dashboard = self.active_tab == NavTab::Dashboard;
+        let observe_players = self.active_tab == NavTab::Accounts;
         cx.spawn(async move |this, cx| {
-            let status_res = api.status().await;
+            let status_res = api.status(observe_players).await;
             let discord_res = api.discord_settings().await;
             let activity_res = if include_activity_on_dashboard && on_dashboard {
                 Some(api.activity(None).await)
@@ -375,7 +376,7 @@ impl RoLauncherApp {
         let visible_ids: HashSet<&str> = snap
             .accounts
             .iter()
-            .filter(|a| matches_account(a, query, status, rejoin, group_opt))
+            .filter(|a| matches_workspace_account(snap, a, query, status, rejoin, group_opt))
             .map(|a| a.id.as_str())
             .collect();
         let before = self.selected_account_ids.len();
@@ -399,7 +400,7 @@ impl RoLauncherApp {
         let visible_ids: Vec<String> = snap
             .accounts
             .iter()
-            .filter(|a| matches_account(a, &query, &status, &rejoin, group_opt))
+            .filter(|a| matches_workspace_account(snap, a, &query, &status, &rejoin, group_opt))
             .map(|a| a.id.clone())
             .collect();
         self.selected_account_ids.clear();
@@ -657,10 +658,26 @@ impl RoLauncherApp {
 
     fn dispatch_account_commands(
         &mut self,
-        ids: Vec<String>,
+        mut ids: Vec<String>,
         action: &str,
         cx: &mut Context<Self>,
     ) {
+        if let Some(snapshot) = &self.snapshot {
+            ids.retain(|id| {
+                !snapshot.accounts.iter().any(|account| {
+                    account.id == *id
+                        && (if action == "stop" {
+                            snapshot.is_monitor_only(account) && !account.desired_running
+                        } else {
+                            snapshot.has_monitor_only_session(account)
+                        })
+                })
+            });
+        }
+        if ids.is_empty() {
+            self.show_info("These Roblox sessions are monitor only.", Some(4), cx);
+            return;
+        }
         self.busy = true;
         cx.notify();
         let api = self.api.clone();
@@ -1082,7 +1099,7 @@ impl RoLauncherApp {
             let Ok(Ok(Some(dest))) = receiver.await else {
                 return;
             };
-            let snap = match api.status().await {
+            let snap = match api.status(false).await {
                 Ok(s) => s,
                 Err(err) => {
                     entity.update(cx, |app, cx| app.show_error(err, cx));

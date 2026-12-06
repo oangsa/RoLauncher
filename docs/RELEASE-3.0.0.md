@@ -9,14 +9,17 @@ Upcoming development release. Changes are relative to [RoLauncher 2.0.4](https:/
 - Added Roblox browser registration to fresh setup with an option to restore the previous registration.
 - Verify directly launched Players sooner and show when they are still connecting.
 - Show all verified Players in Resource Monitor, including unlinked Players and browser sessions.
-- Show recognized browser sessions alongside saved accounts with monitor-only access, saved sign-in status, and protection against duplicate launches.
+- Show recognized browser accounts online in Accounts and prevent duplicate launches while those sessions are monitored.
 - Added graphics presets and allowlisted FastFlag controls, including Gray Sky and Pause Voxel Lighting.
 - Added FastFlag search, validated JSON import and export, and quarantine for unsupported flags.
 - Added opt-in ClientSettings sync with backups, external-edit detection, and restoration.
 - Added opt-in cursor, font, emoji, and sound customization with previews, package import and export, and original-file restoration.
 - Added searchable saved-game lookup and an inline Edit account action.
-- Added an optional Roblox startup window and horizontal Accounts navigation for narrow windows.
-- Improved settings layout and wheel scrolling, with progress and cancellation controls for Roblox client operations.
+- Added an optional movable startup window for each Roblox launch.
+- Fit the Accounts list to the window and add horizontal navigation on narrow windows.
+- Improved settings layout and wheel scrolling, and animated dropdowns with Windows reduced-motion support.
+- Added progress and cancellation controls for Roblox client operations.
+- Require evidence of a failed startup before automatic background cleanup closes a client.
 - Added Discord Rich Presence for Roblox playtime, enabled by default.
 
 ## Upgrade from 2.0.4

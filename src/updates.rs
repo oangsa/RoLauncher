@@ -143,6 +143,7 @@ pub async fn check(repository: &str, include_beta: bool) -> Result<UpdateView, S
     let repository = repository_or_default(repository);
     validate_repository(repository)?;
     let client = reqwest::Client::builder()
+        .use_rustls_tls()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))
         .user_agent(concat!("RoLauncher/", env!("CARGO_PKG_VERSION")))

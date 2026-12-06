@@ -175,7 +175,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
-        if self.path == "/v1/status":
+        if self.path.partition("?")[0] == "/v1/status":
             self.reply(dict(accounts=accounts, profiles=profiles, game_profiles=game_profiles, close_to_tray=close_to_tray, update_repository="", include_beta_updates=include_beta_updates, network_suspended=False, compatibility="UI fixture · real-client validation remains outstanding", **game_settings))
         elif self.path.startswith("/v1/resources/events"):
             snap = _fixture_resources_snapshot()

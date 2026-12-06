@@ -197,6 +197,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub browser_launch_pending: bool,
     #[serde(default)]
+    pub pending_browser_launches: Vec<String>,
+    #[serde(default)]
     pub browser_monitor_accounts: Vec<String>,
     #[serde(default)]
     pub monitor_only_accounts: Vec<String>,
@@ -724,6 +726,17 @@ pub fn longest_seconds(account: &Account, now: DateTime<Utc>) -> u64 {
     account
         .longest_streak_seconds
         .max(running_seconds(account, now))
+}
+
+impl Snapshot {
+    pub fn has_monitor_only_session(&self, account: &Account) -> bool {
+        self.monitor_only_accounts.contains(&account.id)
+            || self.browser_monitor_accounts.contains(&account.id)
+    }
+
+    pub fn is_monitor_only(&self, account: &Account) -> bool {
+        account.process.is_none() && self.has_monitor_only_session(account)
+    }
 }
 
 #[cfg(test)]

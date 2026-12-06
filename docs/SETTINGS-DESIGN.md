@@ -7,6 +7,7 @@ Show the choices people use most in the first pane. Put raw values, imports, bac
 - Adjusted the default window size to 1100 × 620 logical pixels, including the title bar.
 - Use the shared card inset on all four sides. Start headings, row labels, and dividers on the same left edge. Center each dropdown or action against its full label and description, and keep row padding between adjacent rows.
 - Tabs have 34–36 px hit targets and shallow corner radii. Holding a button gently shrinks its label or icon. Releasing it restores its size, with the hit target and background fixed.
+- Dropdowns fade and shift over 120 ms when opened or closed. Selecting an option highlights it during dismissal. Reduced motion makes these changes immediate.
 - Mouse-wheel steps ease in pages, sidebars, menus, dialogs, and tables. Use Shift+wheel for horizontal table scrolling. Precise touchpad deltas apply directly, and Windows reduced motion disables easing and press animation.
 
 ## Copy and help

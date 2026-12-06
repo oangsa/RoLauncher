@@ -656,6 +656,13 @@ mod imp {
         close_startup_background_players_at(
             protected,
             &PathBuf::from(local).join("Roblox").join("Versions"),
+            |identity| {
+                let tails = owned_log_tails(std::slice::from_ref(identity))?;
+                match tails.into_values().next() {
+                    Some(mut tail) => tail.has_abandoned_startup().map_err(|error| error.to_string()),
+                    None => Ok(false),
+                }
+            },
         ).map_err(|error: String| format!("Startup inspection unavailable: {error}. Waiting for launch coordination; visible and managed clients stay open."))
     }
     fn close_startup_candidate(
@@ -663,6 +670,7 @@ mod imp {
         root: &str,
         session: u32,
         force: bool,
+        abandoned: &impl Fn(&ProcessIdentity) -> Result<bool, String>,
     ) -> Result<bool, String> {
         // Keep this exact process handle through inspection and forced termination.
         let handle = process_handle(
@@ -692,7 +700,7 @@ mod imp {
                 "Background client identity changed or cannot be verified; left open".into(),
             );
         }
-        if visible_processes()?.contains(&identity.pid) {
+        if !abandoned(identity)? || visible_processes()?.contains(&identity.pid) {
             return Ok(false);
         }
         if force {
@@ -744,6 +752,7 @@ mod imp {
     fn close_startup_background_players_at(
         protected: &[ProcessIdentity],
         root: &std::path::Path,
+        abandoned: impl Fn(&ProcessIdentity) -> Result<bool, String>,
     ) -> Result<usize, String> {
         let root = root.to_string_lossy().to_lowercase() + "\\";
         let mut session = 0;
@@ -834,7 +843,7 @@ mod imp {
         }
         let mut closing = Vec::new();
         for identity in &candidates {
-            if close_startup_candidate(identity, &root, session, false)? {
+            if close_startup_candidate(identity, &root, session, false, &abandoned)? {
                 closing.push(identity);
             }
         }
@@ -855,7 +864,7 @@ mod imp {
             if !alive_with(identity, |h| {
                 image_path(h)
                     .is_some_and(|path| image_under_root(&path, std::path::Path::new(&root)))
-            })? || close_startup_candidate(identity, &root, session, true)?
+            })? || close_startup_candidate(identity, &root, session, true, &abandoned)?
             {
                 closed += 1;
             }
@@ -1360,8 +1369,15 @@ mod imp {
                 tracker: String::new(),
             }
             .identity(Uuid::nil());
-            let result =
-                close_startup_background_players_at(std::slice::from_ref(&identity), &versions);
+            let leftover_pid = leftover.id();
+            let leftover_birth = process_time(leftover.as_raw_handle() as _).unwrap();
+            let result = close_startup_background_players_at(
+                std::slice::from_ref(&identity),
+                &versions,
+                |candidate| {
+                    Ok(candidate.pid == leftover_pid && candidate.creation_time == leftover_birth)
+                },
+            );
             let protected_alive = protected.try_wait().unwrap().is_none();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while leftover.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {

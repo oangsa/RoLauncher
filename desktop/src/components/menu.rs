@@ -8,11 +8,11 @@ use crate::components::scroll::scroll_y;
 use crate::state::OpenMenu;
 use crate::theme::{AppTheme, DensityTokens};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, SharedString, Window, anchored, container_query,
-    deferred, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, Empty, SharedString, Window, anchored,
+    container_query, deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Trailing help with a hover tooltip and a popover for click or keyboard use.
 pub fn info_tip(
@@ -83,6 +83,14 @@ pub fn settings_dropdown(
         .to_owned();
     let open = !disabled && open_menu == Some(menu);
     let entity = cx.entity();
+    let option_entity = entity.clone();
+    let theme = *theme;
+    let density = *density;
+    let options = options
+        .iter()
+        .map(|&(key, label)| (key.to_owned(), label.to_owned(), key == value))
+        .collect::<Vec<_>>();
+    let on_select = Rc::new(on_select);
     let font_size = density.font_body;
     let chevron_size = density.font_caption;
     div()
@@ -96,8 +104,8 @@ pub fn settings_dropdown(
                 ButtonVariant::Secondary,
                 disabled,
                 false,
-                theme,
-                density,
+                &theme,
+                &density,
                 move |_, cx| {
                     cx.stop_propagation();
                     entity.update(cx, |app, cx| {
@@ -130,50 +138,111 @@ pub fn settings_dropdown(
                     .child(icon("\u{e70d}", chevron_size * scale).flex_shrink_0())
             },
         ))
-        .when(open, |field| {
-            let on_select = Rc::new(on_select);
-            let options_menu =
-                popover_box(theme)
-                    .max_h(px(280.0))
-                    .children(options.iter().enumerate().map(|(index, &(key, label))| {
-                        let selected = key == value;
-                        let key = key.to_owned();
-                        let on_select = Rc::clone(&on_select);
-                        menu_item(
-                            ("dropdown-option", index),
-                            label.to_owned(),
-                            false,
-                            theme,
-                            density,
-                            cx.listener(move |app, _, window, cx| {
-                                cx.stop_propagation();
-                                app.open_menu = None;
-                                cx.notify();
-                                if !selected {
-                                    on_select(app, key.clone(), window, cx);
-                                }
-                            }),
-                        )
-                        .role(gpui::Role::ListBoxOption)
-                        .aria_selected(selected)
-                        .when(selected, |el| {
-                            el.bg(theme.accent_subtle)
-                                .child(icon("\u{e73e}", density.font_caption).flex_shrink_0())
-                        })
-                    }));
-            field.child(
-                container_query(move |size, _, _| {
-                    deferred(anchored().snap_to_window().child(menu_enter(
-                        div().child(scroll_y(options_menu.w(size.width))),
-                    )))
-                })
-                .absolute()
-                .left_0()
-                .top_full()
-                .mt(px(4.0))
-                .h(px(0.0)),
-            )
-        })
+        .child(
+            container_query(move |size, window, cx| {
+                let state = window.use_keyed_state("dropdown-motion", cx, |_, _| DropdownMotion {
+                    open: false,
+                    start: 0.0,
+                    changed_at: Instant::now(),
+                    activated: None,
+                });
+                let now = Instant::now();
+                let reduced_motion = cx.reduce_motion();
+                let (visibility, activated) = state.update(cx, |state, _| {
+                    if state.open != open {
+                        state.start = state.visibility(now);
+                        state.open = open;
+                        state.changed_at = now;
+                        if open {
+                            state.activated = None;
+                        }
+                    }
+                    let visibility = if reduced_motion {
+                        if open { 1.0 } else { 0.0 }
+                    } else {
+                        state.visibility(now)
+                    };
+                    (visibility, state.activated)
+                });
+                if !open && visibility == 0.0 {
+                    return Empty.into_any_element();
+                }
+                if !reduced_motion && (open && visibility < 1.0 || !open && visibility > 0.0) {
+                    window.request_animation_frame();
+                }
+
+                let options_menu = popover_box(&theme).w(size.width).children(
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (key, label, selected))| {
+                            let highlighted = activated.map_or(selected, |active| active == index);
+                            let on_select = Rc::clone(&on_select);
+                            let option_entity = option_entity.clone();
+                            let state = state.clone();
+                            menu_item(
+                                ("dropdown-option", index),
+                                label,
+                                !open,
+                                &theme,
+                                &density,
+                                move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    option_entity.update(cx, |app, cx| {
+                                        if app.open_menu != Some(menu) {
+                                            return;
+                                        }
+                                        state.update(cx, |state, _| state.activated = Some(index));
+                                        app.open_menu = None;
+                                        if !selected {
+                                            on_select(app, key.clone(), window, cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .text_color(theme.text_primary)
+                            .role(gpui::Role::ListBoxOption)
+                            .aria_selected(highlighted)
+                            .when(highlighted, |row| {
+                                row.bg(theme.accent_subtle)
+                                    .child(icon("\u{e73e}", density.font_caption).flex_shrink_0())
+                            })
+                        }),
+                );
+                deferred(
+                    anchored().snap_to_window().child(
+                        div()
+                            .relative()
+                            .top(px(-4.0 * (1.0 - visibility)))
+                            .opacity(visibility)
+                            .child(scroll_y(options_menu)),
+                    ),
+                )
+                .into_any_element()
+            })
+            .absolute()
+            .left_0()
+            .top_full()
+            .mt(px(4.0))
+            .h(px(0.0)),
+        )
+}
+
+struct DropdownMotion {
+    open: bool,
+    start: f32,
+    changed_at: Instant,
+    activated: Option<usize>,
+}
+
+impl DropdownMotion {
+    fn visibility(&self, now: Instant) -> f32 {
+        let progress = (now.duration_since(self.changed_at).as_secs_f32() / 0.12).min(1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        let target = if self.open { 1.0 } else { 0.0 };
+        self.start + (target - self.start) * eased
+    }
 }
 
 pub fn popover(align_right: bool, menu: gpui::Stateful<gpui::Div>) -> impl IntoElement {

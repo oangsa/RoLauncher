@@ -369,6 +369,7 @@ impl Discord {
     pub fn new(saved: SavedDiscord) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel(128);
         let client = reqwest::Client::builder()
+            .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()

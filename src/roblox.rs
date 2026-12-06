@@ -70,6 +70,7 @@ pub struct Roblox {
 impl Roblox {
     pub fn new() -> Result<Self, String> {
         let client = Client::builder()
+            .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(20))
             .user_agent(concat!("RoLauncher/", env!("CARGO_PKG_VERSION")))

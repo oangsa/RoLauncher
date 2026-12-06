@@ -302,6 +302,26 @@ impl Tail {
             file_id: windows_file_id(&File::open(&path)?)?,
         })
     }
+    /// Requires an explicit pre-connection failure in a complete, freshly read log.
+    #[cfg(windows)]
+    pub(crate) fn has_abandoned_startup(&mut self) -> std::io::Result<bool> {
+        // A bounded tail cannot prove that a long-running Player never connected.
+        let length = std::fs::metadata(&self.path)?.len();
+        if self.offset != 0 || length > 256 * 1024 {
+            return Ok(false);
+        }
+        let events = self.read_events()?;
+        Ok(self.offset == length
+            && self.pending.is_empty()
+            && !self.instance_evidence.connected_once
+            && events.last().is_some_and(|event| {
+                matches!(
+                    event.signal,
+                    Signal::ConnectionFailed | Signal::JoinRequestFailed
+                )
+            }))
+    }
+
     pub fn read(&mut self) -> std::io::Result<Vec<Signal>> {
         self.read_events()
             .map(|events| events.into_iter().map(|event| event.signal).collect())
@@ -419,6 +439,29 @@ pub fn timestamp(line: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_cleanup_requires_failure_and_preserves_previously_connected_players() {
+        let path = std::env::temp_dir().join(format!("cleanup-{}.log", uuid::Uuid::new_v4()));
+        let failure = "[FLog::Network] Failed to connect to server: no response\n";
+        let connected = concat!(
+            "[FLog::GameJoinLoadTime] Report game_join_loadtime: userid:7,\n",
+            "[FLog::Network] Connection accepted\n",
+        );
+        for (contents, expected) in [
+            (String::new(), false),
+            (connected.to_owned(), false),
+            (format!("{connected}{failure}"), false),
+            (failure.to_owned(), true),
+            (format!("{}{failure}", "x".repeat(256 * 1024)), false),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            let mut tail = Tail::new(path.clone(), false).unwrap();
+            assert_eq!(tail.has_abandoned_startup().unwrap(), expected);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn player_identity_requires_connection_and_rejects_conflicting_or_spoofed_join_markers() {

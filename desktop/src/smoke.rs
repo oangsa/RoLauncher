@@ -85,7 +85,7 @@ async fn run_bridge_smoke(
         })
         .map_err(|e| format!("bridge read failed: {e}"))?;
 
-    let snap = api.status().await?;
+    let snap = api.status(false).await?;
     check(
         snap.accounts.is_empty(),
         "Bridge fixture has no real accounts.",
@@ -787,17 +787,54 @@ async fn run_full_smoke(
         "Show actions must reach the right edge without a horizontal wheel.",
     )?;
 
+    let window_size = win_handle
+        .update(cx, |_, window, _| {
+            let old_size = window.viewport_size();
+            window.resize(gpui::size(px(1600.0), px(900.0)));
+            window.refresh();
+            old_size
+        })
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(180))
+        .await;
+    let viewport = win_handle
+        .update(cx, |_, window, _| window.viewport_size())
+        .map_err(|e| e.to_string())?;
+    let (page_bounds, scroll_offset, inset) = this
+        .read_with(cx, |app, _| {
+            let page = &app.tab_scroll_handles[&NavTab::Accounts];
+            (
+                page.bounds(),
+                page.offset(),
+                px(2.0 * app.density().card_pad + 1.0),
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    let table_bounds = table_scroll.bounds();
+    let bottom_gap = page_bounds.bottom() - table_bounds.bottom() - inset;
+    check(
+        bottom_gap.abs() <= px(4.0),
+        &format!(
+            "Accounts viewport {viewport:?}, page {page_bounds:?}, table {table_bounds:?}, scroll {scroll_offset:?}, bottom gap {bottom_gap:?}."
+        ),
+    )?;
+    win_handle
+        .update(cx, |_, window, _| window.resize(window_size))
+        .map_err(|e| e.to_string())?;
+
     let active_windows = this
         .update(cx, |app, cx| {
             let mut snap = app.snapshot.clone().expect("fixture snapshot loaded");
             snap.browser_launch_pending = true;
+            snap.pending_browser_launches = vec!["browser-1".into(), "browser-2".into()];
             app.apply_snapshot(snap, cx);
             cx.windows()
         })
         .map_err(|e| e.to_string())?;
     check(
-        active_windows.len() == 2,
-        "Browser launch must open the loading window.",
+        active_windows.len() == 3,
+        "Each pending browser launch must open its own loading window.",
     )?;
     if let Some(dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR")
         && let Some(splash) = active_windows
@@ -824,6 +861,7 @@ async fn run_full_smoke(
         .update(cx, |app, cx| {
             let mut snap = app.snapshot.clone().expect("fixture snapshot loaded");
             snap.browser_launch_pending = false;
+            snap.pending_browser_launches.clear();
             snap.accounts[0].desired_running = true;
             snap.accounts[0].status = "launching".into();
             snap.accounts[0].process = None;
@@ -839,7 +877,7 @@ async fn run_full_smoke(
     let api = this
         .read_with(cx, |app, _| app.api.clone())
         .map_err(|e| e.to_string())?;
-    let idle = api.status().await?;
+    let idle = api.status(false).await?;
     this.update(cx, |app, cx| app.apply_snapshot(idle, cx))
         .map_err(|e| e.to_string())?;
     wait_until(cx, Duration::from_secs(2), |cx| {

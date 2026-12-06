@@ -113,6 +113,7 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "Unable to initialize protocol handoff runtime")?;
                 let res = runtime.block_on(async {
                     let client = reqwest::Client::builder()
+            .use_rustls_tls()
                         .no_proxy()
                         .redirect(reqwest::redirect::Policy::none())
                         .connect_timeout(Duration::from_secs(1))

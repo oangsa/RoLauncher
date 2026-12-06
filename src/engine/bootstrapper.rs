@@ -719,6 +719,7 @@ impl Engine {
 
     fn bootstrapper_http_client(&self) -> Result<reqwest::Client, String> {
         reqwest::Client::builder()
+            .use_rustls_tls()
             .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(120))
             .build()
@@ -2182,9 +2183,16 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn browser_launch_pending(&self) -> bool {
+    pub(crate) fn pending_browser_launches(&self) -> Vec<uuid::Uuid> {
         let coordinator = self.0.launch_coordinator.lock().unwrap();
-        !coordinator.browser_in_flight.is_empty() || coordinator.browser_startup.is_some()
+        let mut launches: Vec<_> = coordinator.browser_in_flight.values().copied().collect();
+        if let Some(startup) = &coordinator.browser_startup
+            && !launches.contains(&startup.launch_id)
+        {
+            launches.push(startup.launch_id);
+        }
+        launches.sort_unstable();
+        launches
     }
 
     /// Executes the full managed/official verification, configuration synchronization, and
@@ -2209,6 +2217,7 @@ impl Engine {
             );
         }
 
+        let launch_id = uuid::Uuid::new_v4();
         let key = {
             let mut coordinator = self.0.launch_coordinator.lock().unwrap();
             let key = coordinator
@@ -2219,7 +2228,7 @@ impl Engine {
                 received_at.saturating_duration_since(*dispatched) < BROWSER_HANDOFF_WINDOW
             });
             if coordinator.browser_dispatches.contains_key(&key)
-                || coordinator.browser_in_flight.contains(&key)
+                || coordinator.browser_in_flight.contains_key(&key)
             {
                 return Ok(());
             }
@@ -2231,7 +2240,7 @@ impl Engine {
                         .into(),
                 );
             }
-            coordinator.browser_in_flight.insert(key);
+            coordinator.browser_in_flight.insert(key, launch_id);
             key
         };
         let _request = BrowserRequest { engine: self, key };
@@ -2373,6 +2382,7 @@ impl Engine {
             let mut coordinator = self.0.launch_coordinator.lock().unwrap();
             coordinator.browser_dispatches.insert(key, now);
             coordinator.browser_startup = Some(super::PendingBrowserStartup {
+                launch_id,
                 pid: spawned.pid,
                 creation_time: spawned.creation_time.clone(),
                 #[cfg(test)]

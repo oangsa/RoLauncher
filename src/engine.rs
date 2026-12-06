@@ -125,6 +125,7 @@ struct DirectLaunchReceipt {
     dispatched_at: Instant,
 }
 struct PendingBrowserStartup {
+    launch_id: Uuid,
     pid: u32,
     creation_time: Option<String>,
     #[cfg(test)]
@@ -143,7 +144,7 @@ struct LaunchCoordinator {
     ambiguous_first_seen: Option<Instant>,
     ambiguous_timeout_logged_for: Option<String>,
     browser_dispatches: HashMap<u64, Instant>,
-    browser_in_flight: std::collections::HashSet<u64>,
+    browser_in_flight: HashMap<u64, Uuid>,
 }
 impl Default for LaunchCoordinator {
     fn default() -> Self {
@@ -158,7 +159,7 @@ impl Default for LaunchCoordinator {
             ambiguous_first_seen: None,
             ambiguous_timeout_logged_for: None,
             browser_dispatches: HashMap::new(),
-            browser_in_flight: std::collections::HashSet::new(),
+            browser_in_flight: HashMap::new(),
         }
     }
 }
@@ -1930,7 +1931,7 @@ impl Engine {
                     .collect::<std::collections::HashSet<_>>()
             };
             #[cfg(not(test))]
-            let scan = platform::observe_all_players();
+            let scan = platform::observe_monitor_players();
             #[cfg(test)]
             let scan = self.0.discovery_hook.as_ref().unwrap()();
             let Ok(scan) = scan else { return Vec::new() };
@@ -1957,7 +1958,7 @@ impl Engine {
                     let tail = tails.remove(&(id.pid, id.creation_time.clone()))?;
                     let user = tail.instance_evidence.verified_user_id()?;
                     #[cfg(not(test))]
-                    let alive = platform::alive(&id);
+                    let alive = platform::monitor_player_alive(&id);
                     #[cfg(test)]
                     let alive = self.0.alive_hook.as_ref().unwrap()(&id);
                     alive.ok()?.then_some((user, id))

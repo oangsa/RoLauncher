@@ -290,6 +290,26 @@ async fn resources_endpoints_enforce_auth_redact_secrets_and_serve_concurrent_re
         assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN, "{uri}");
     }
 
+    assert!(engine.latest_resources(false).is_none());
+    for (uri, should_sample) in [
+        ("/v1/status", false),
+        ("/v1/status?observe_players=true", true),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {}", engine.token()))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(engine.latest_resources(false).is_some(), should_sample);
+    }
+
     // Concurrent readers safely share one snapshot without corrupting or panicking.
     let req_a = app.clone().oneshot(
         Request::builder()

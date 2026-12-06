@@ -21,7 +21,7 @@
 | Method | Route | Body / behavior |
 | --- | --- | --- |
 | PATCH | `/v1/settings/game` | `{ "server_selection": "smart" / "lowest" / "highest", "join_type": "friend" / "random" }`; both required, saved together, used on subsequent launches. |
-| GET | `/v1/status` | Accounts, saved games, `browser_launch_pending`, close preference, connectivity, compatibility |
+| GET | `/v1/status` | Accounts, saved games, `pending_browser_launches` (opaque launch IDs), `browser_launch_pending`, close preference, connectivity, compatibility. `observe_players=true` refreshes monitor-only identity without GPU sampling. |
 | POST | `/v1/login` | Open the isolated browser sign-in window; HTTP 202 means queued |
 | GET | `/v1/accounts` | Safe account/status records |
 | POST | `/v1/accounts` | `{"cookies":["SESSION_VALUE"]}`; per-index import errors |

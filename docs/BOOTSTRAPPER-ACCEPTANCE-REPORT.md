@@ -461,3 +461,47 @@ Source-secret, license, source-policy, versioning, and release governance checks
 | Managed default | **NO-GO** | Clean-host Managed startup and recovery evidence, including the historical TaskScheduler risk. |
 | Production release | **NO-GO** | Remaining 3.0 native, package, and security acceptance gates. |
 | Premium synchronization | **NO-GO** | Accepted Free baseline and separately verified Premium integration. |
+
+## PR #84 targeted closure
+
+### Duplicate launch and startup cleanup
+
+Resource Monitor found signed Players outside registered installation paths. The duplicate-launch guard reapplied the registered-path policy during discovery and liveness checks, so a matching account could appear online without blocking another launch.
+
+Both read-only paths now use same-session publisher verification. The guard still requires a uniquely owned Player log, a verified Roblox User ID, and a fresh check of the process birth time and exit state. Lifecycle ownership uses its existing verification policy.
+
+Automatic background cleanup now requires a uniquely owned, complete log with a failed join before any confirmed connection. It rechecks that evidence before escalation. A missing, ambiguous, truncated, or previously connected log leaves the process open.
+
+### Focused acceptance
+
+The owner-run Managed, Official, and Froststrap passes above remain the record for the prior package. Live Discord IPC returned `READY`, acknowledged `SET_ACTIVITY` under `RoLauncherRPC`, and acknowledged clearing the activity.
+
+The Windows workspace suite passed 529 tests with 17 ignored. The focused native Windows WMI test verified a direct successor after parent exit. The GPUI smoke passed compact scrolling, tall Accounts sizing, and separate windows for concurrent browser starts.
+
+The live localhost Supervisor-to-GPUI bridge, strict Clippy, the isolated installer and update handoff, version checks, and dependency license and source policy passed. See the [PR checks](https://github.com/oangsa/RoLauncher/pull/84/checks) for hosted Windows packaging on the current head.
+
+| Area | Current acceptance requirement |
+|---|---|
+| Browser Play with RoLauncher open and closed | Record both real website launch paths on a suitable Windows host. Fixture coverage exercises protocol dispatch and registration backup, restore, recovery, and external changes. |
+| Linked and unlinked identity, username, and expired sign-in | Record all three with live test accounts. Fixtures exercise exact process birth and log identity, cached sign-in validity, and permission boundaries. |
+| Browser successor | Record a real verified parent-to-child handoff and confirm Browser origin. Fixtures cover unique successor and ambiguous lineage. |
+| Concurrent Stop and Restart | Record overlapping acknowledged operations for distinct owned Players on a suitable host. Fixtures cover dispatch isolation and stale operations. |
+| Installer, browser registration, and updater | Verify default-handler changes and rollback across fresh installation, upgrade, disable, and uninstall. Exercise applicable live updater gates on a suitable host. |
+| Stability | A clean Windows host without the previously reported kernel-level injector was unavailable. The deferred bugcheck investigation and historical TaskScheduler failure remain separately tracked. |
+
+### Windows runtime security
+
+Updated Rustls, WebPKI, trust roots, and URL parsing. The Discord Gateway now uses Windows Schannel via Serenity. Existing RoLauncher HTTPS clients explicitly select patched Rustls.
+
+The RustSec snapshot at `7720381ba9643c278c87f0a39c94c5e129d1522d` reported one remaining vulnerability, [`RUSTSEC-2026-0594`](https://rustsec.org/advisories/RUSTSEC-2026-0594.html). Its nonce reuse requires Unix `fork()` and has no Windows execution path.
+
+The Windows graph excludes `heapless`. Tokio's reported `AsyncFd` issue is Unix-only. The audit also records unmaintained dependencies and a yanked `pin-project-lite` version.
+
+### Release decisions
+
+| Gate | Decision | Remaining evidence |
+|---|---|---|
+| Development merge | **NO-GO** | Current PR checks and focused native browser and concurrent lifecycle acceptance. |
+| Managed default | **NO-GO** | Stable-host clean Managed launch and recovery acceptance. |
+| Production release | **NO-GO** | Stable-host gates, live Discord Gateway connection after the TLS change, and audited current package acceptance. |
+| Premium synchronization | **NO-GO** | Accepted Free baseline and independent Premium integration verification. |

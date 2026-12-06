@@ -7,7 +7,9 @@ use crate::components::primitives::{
     text_button,
 };
 use crate::components::scroll::{scroll_x, scroll_y};
-use crate::domain::filter::{REJOIN_FILTER_OPTIONS, STATUS_FILTER_OPTIONS, matches_account};
+use crate::domain::filter::{
+    REJOIN_FILTER_OPTIONS, STATUS_FILTER_OPTIONS, matches_workspace_account,
+};
 use crate::domain::models::{
     can_retry, format_account_status, format_destination_kind, format_duration, format_group,
     format_waiting_detail_with_lifecycle, longest_seconds, running_seconds,
@@ -19,6 +21,10 @@ use std::collections::BTreeSet;
 
 const TABLE_MIN_WIDTH: f32 = 1220.0;
 
+pub(crate) fn expand_table(window: &Window) -> bool {
+    window.viewport_size().height >= px(760.0)
+}
+
 pub fn render(
     app: &mut RoLauncherApp,
     window: &mut Window,
@@ -27,6 +33,7 @@ pub fn render(
     let theme = app.theme(window);
     let density = app.density();
     let busy = app.busy;
+    let expand_table = expand_table(window);
     let open_menu = app.open_menu;
     let network_suspended = app.snapshot.as_ref().is_some_and(|s| s.network_suspended);
     let accounts = app
@@ -50,7 +57,16 @@ pub fn render(
         .iter()
         .filter(|a| {
             let gf = (!group_filter.is_empty()).then_some(group_filter.as_str());
-            matches_account(a, &search_text, &status_filter, &rejoin_filter, gf)
+            app.snapshot.as_ref().is_some_and(|snapshot| {
+                matches_workspace_account(
+                    snapshot,
+                    a,
+                    &search_text,
+                    &status_filter,
+                    &rejoin_filter,
+                    gf,
+                )
+            })
         })
         .cloned()
         .collect();
@@ -78,6 +94,7 @@ pub fn render(
     };
 
     let add_card = card(&theme, &density)
+        .flex_shrink_0()
         .gap(px(12.0))
         .child(
             div()
@@ -408,21 +425,16 @@ pub fn render(
                     "—".to_string()
                 }
             };
-            let browser_session = app
+            let monitor_only_session = app
                 .snapshot
                 .as_ref()
-                .is_some_and(|snapshot| snapshot.browser_monitor_accounts.contains(&acct.id));
-            let monitor_only_session = browser_session
-                || app
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.monitor_only_accounts.contains(&acct.id));
-            let monitor_only =
-                monitor_only_session && !acct.desired_running && acct.process.is_none();
-            let err_text = if monitor_only && browser_session {
-                "Browser session · Monitor only".into()
-            } else if monitor_only {
-                "Player session · Monitor only".into()
+                .is_some_and(|snapshot| snapshot.has_monitor_only_session(acct));
+            let monitor_only = app
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.is_monitor_only(acct));
+            let err_text = if monitor_only {
+                "Monitor only".into()
             } else {
                 format_waiting_detail_with_lifecycle(acct, lifecycle, network_suspended, now)
             };
@@ -540,8 +552,8 @@ pub fn render(
                 .child(cell_text(pid_str, 45.0, theme.text_secondary, &density))
                 .child(
                     div().w(px(110.0)).flex().child(status_badge(
-                        &acct.status,
-                        format_account_status(&acct.status),
+                        if monitor_only { "running" } else { &acct.status },
+                        if monitor_only { "Online" } else { format_account_status(&acct.status) },
                         &theme,
                         &density,
                     )),
@@ -621,7 +633,7 @@ pub fn render(
                                 }),
                             )
                         }))
-                        .when(!monitor_only, |actions| actions.child(icon_button(
+                        .when(!monitor_only || acct.desired_running, |actions| actions.child(icon_button(
                                 ("acct-row-stop", idx), "\u{e71a}", "Stop this account",
                             ButtonVariant::Subtle,
                             busy,
@@ -680,22 +692,32 @@ pub fn render(
     }
 
     let table = scroll_x(
-        div().id("acct-table-hscroll").w_full().child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .w_full()
-                .min_w(px(TABLE_MIN_WIDTH))
-                .child(table_header)
-                .child(scroll_y(
-                    div()
-                        .id("acct-table-vscroll")
-                        .min_h(px(170.0))
-                        .max_h(px(340.0))
-                        .child(table_rows),
-                )),
-        ),
+        div()
+            .id("acct-table-hscroll")
+            .w_full()
+            .when(expand_table, |table| table.flex_1().min_h(px(220.0)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .w_full()
+                    .min_w(px(TABLE_MIN_WIDTH))
+                    .when(expand_table, |table| table.h_full())
+                    .child(table_header.when(expand_table, |header| header.flex_shrink_0()))
+                    .child(scroll_y(
+                        div()
+                            .id("acct-table-vscroll")
+                            .map(|rows| {
+                                if expand_table {
+                                    rows.min_h(px(0.0)).flex_1()
+                                } else {
+                                    rows.min_h(px(170.0)).max_h(px(340.0))
+                                }
+                            })
+                            .child(table_rows),
+                    )),
+            ),
     )
     .with_handle(app.accounts_scroll.clone());
 
@@ -741,12 +763,14 @@ pub fn render(
 
     div()
         .id("accounts-page-root")
+        .when(expand_table, |page| page.flex_1().min_h_0())
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
         .child(add_card)
         .child(
             card(&theme, &density)
+                .when(expand_table, |card| card.flex_1().min_h_0())
                 .gap(px(density.section_gap))
                 .child(toolbar)
                 .child(filters)

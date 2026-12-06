@@ -35,10 +35,12 @@ async fn monitor_only_account_blocks_commands_profiles_and_recovery_until_verifi
         }
         Ok(scan)
     }));
+    let discovery_phase = observation.clone();
     inner.owned_logs_hook = Some(Arc::new(move |targets| {
         Ok(targets
             .iter()
             .filter(|target| target.creation_time == "100")
+            .filter(|_| discovery_phase.load(Ordering::SeqCst) != 4)
             .map(|target| {
                 (
                     (target.pid, target.creation_time.clone()),
@@ -48,7 +50,9 @@ async fn monitor_only_account_blocks_commands_profiles_and_recovery_until_verifi
             .collect())
     }));
     let liveness = observation.clone();
-    inner.alive_hook = Some(Arc::new(move |_| Ok(liveness.load(Ordering::SeqCst) == 0)));
+    inner.alive_hook = Some(Arc::new(move |_| {
+        Ok(matches!(liveness.load(Ordering::SeqCst), 0 | 2 | 4))
+    }));
 
     let target = engine.snapshot().accounts[0].target.clone().unwrap();
     let generation = engine.snapshot().accounts[0].generation;
@@ -61,11 +65,22 @@ async fn monitor_only_account_blocks_commands_profiles_and_recovery_until_verifi
             account.failures = 2;
         })
         .unwrap();
-    for action in ["start", "retry", "restart"] {
-        assert_eq!(
-            engine.command("1", action).unwrap_err(),
-            MONITOR_ONLY_CONFLICT
-        );
+    for mode in [
+        crate::bootstrapper::InstallMode::Managed,
+        crate::bootstrapper::InstallMode::ExistingOfficial,
+    ] {
+        engine
+            .transaction(|state| {
+                state.database.bootstrapper.install_mode = mode;
+                Ok(())
+            })
+            .unwrap();
+        for action in ["start", "retry", "restart"] {
+            assert_eq!(
+                engine.command("1", action).unwrap_err(),
+                MONITOR_ONLY_CONFLICT
+            );
+        }
     }
     // GPUI bulk commands submit one Start per selected account through this path.
     let outcomes = ["1", "2"].map(|id| engine.command(id, "start"));
@@ -113,6 +128,8 @@ async fn monitor_only_account_blocks_commands_profiles_and_recovery_until_verifi
     observation.store(1, Ordering::SeqCst); // Exited after the process/log observation.
     assert!(engine.check_live_session_conflict("1").is_ok());
     observation.store(2, Ordering::SeqCst); // Same PID without the same birth stamp.
+    assert!(engine.check_live_session_conflict("1").is_ok());
+    observation.store(4, Ordering::SeqCst); // Live image with fresh, unresolved log.
     assert!(engine.check_live_session_conflict("1").is_ok());
     observation.store(3, Ordering::SeqCst);
     assert!(engine.command("1", "restart").is_ok());
@@ -745,7 +762,10 @@ async fn browser_and_desktop_serialize_startup_and_expire_waiting_handoffs() {
 
     let uri = "roblox-player:1+launchmode:play+gameinfo:TEST_FIRST";
     engine.prepare_and_launch_protocol_uri(uri).await.unwrap();
+    let first_pending = engine.pending_browser_launches();
+    assert_eq!(first_pending.len(), 1);
     engine.prepare_and_launch_protocol_uri(uri).await.unwrap();
+    assert_eq!(engine.pending_browser_launches(), first_pending);
     assert_eq!(browser_dispatches.load(Ordering::SeqCst), 1);
     let awaiting = engine.snapshot().accounts[0].clone();
     let desktop_engine = engine.clone();
@@ -817,6 +837,9 @@ async fn browser_and_desktop_serialize_startup_and_expire_waiting_handoffs() {
             result = &mut expiring => panic!("browser passed unverified Browser handoff: {result:?}"),
             _ = tokio::task::yield_now() => {}
         }
+        let simultaneous = engine.pending_browser_launches();
+        assert_eq!(simultaneous.len(), 2);
+        assert!(!simultaneous.contains(&first_pending[0]));
         *clock.lock().unwrap() += Duration::from_secs(121);
         engine.observe_startup_scan(&[], 1, 0, true, false);
         assert!(
@@ -831,6 +854,7 @@ async fn browser_and_desktop_serialize_startup_and_expire_waiting_handoffs() {
         engine.observe_startup_scan(&[], 0, 0, false, false);
         assert!(expiring.await.unwrap_err().contains("Start a fresh launch"));
     }
+    assert!(engine.pending_browser_launches().is_empty());
     assert_eq!(browser_dispatches.load(Ordering::SeqCst), 2);
     assert_eq!(desktop_dispatches.load(Ordering::SeqCst), 1);
     server.abort();

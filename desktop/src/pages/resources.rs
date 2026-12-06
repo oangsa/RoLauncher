@@ -23,7 +23,6 @@ pub fn render(
     let stream_err = app.resource_stream_error.clone();
     let sort_by = app.resource_sort_by.clone();
     let sort_desc = app.resource_sort_desc;
-    let instance_filter = app.resource_instance_filter.clone();
     let history = app.resource_history.clone();
 
     let mut top_bar = div()
@@ -328,59 +327,27 @@ pub fn render(
         ));
 
     let all_instances = res.all_instances.as_ref();
-    let filter_bar = all_instances.map(|total| {
+    let instance_summary = all_instances.map(|total| {
         div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.0))
-            .child(segmented_control(
-                "res-instance-filter",
-                &[
-                    ("all", "All"),
-                    ("linked", "Linked"),
-                    ("unlinked", "Unlinked"),
-                    ("owned", "RoLauncher-owned"),
-                    ("monitor", "Monitor only"),
-                ],
-                &instance_filter,
-                false,
-                &theme,
-                &density,
-                on_select(cx, |this, val, _w, cx| {
-                    this.resource_instance_filter = val;
-                    cx.notify();
-                }),
-            ))
-            .child(
-                div()
-                    .text_size(px(density.font_caption))
-                    .text_color(theme.text_secondary)
-                    .child(if total.discovery_available {
-                        format!(
-                            "{} observed · {} RAM · CPU {}",
-                            total.observed_instances,
-                            total
-                                .working_set_bytes
-                                .map(format_bytes)
-                                .unwrap_or_else(|| "Unavailable".into()),
-                            format_percent_metric(total.cpu_percent, "available", "Unavailable")
-                        )
-                    } else {
-                        "Instance discovery unavailable".into()
-                    }),
-            )
+            .text_size(px(density.font_caption))
+            .text_color(theme.text_secondary)
+            .child(if total.discovery_available {
+                format!(
+                    "{} observed · {} RAM · CPU {}",
+                    total.observed_instances,
+                    total
+                        .working_set_bytes
+                        .map(format_bytes)
+                        .unwrap_or_else(|| "Unavailable".into()),
+                    format_percent_metric(total.cpu_percent, "available", "Unavailable")
+                )
+            } else {
+                "Instance discovery unavailable".into()
+            })
     });
     let observed = res
         .instances
         .iter()
-        .filter(|instance| match instance_filter.as_str() {
-            "linked" => instance.saved_account_id.is_some(),
-            "unlinked" => instance.saved_account_id.is_none(),
-            "owned" => instance.lifecycle_owned,
-            "monitor" => !instance.lifecycle_owned,
-            _ => true,
-        })
         .map(|instance| {
             let owned = res.accounts.iter().find(|account| {
                 instance.lifecycle_owned
@@ -611,7 +578,7 @@ pub fn render(
 
     page.child(kpi_row)
         .child(charts_row)
-        .children(filter_bar)
+        .children(instance_summary)
         .child(sort_bar)
         .child(
             card(&theme, &density)

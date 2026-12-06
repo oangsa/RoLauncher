@@ -225,11 +225,17 @@ fn external_cleanup_protects_visible_owned_and_changed_processes() {
         0
     );
     let root = versions.to_string_lossy().replace('/', "\\").to_lowercase() + "\\";
+    let tray_id = identity(&tray);
+    let evidence = |candidate: &ProcessIdentity| {
+        Ok(candidate.pid == tray_id.pid && candidate.creation_time == tray_id.creation_time)
+    };
     let mut stale = external_id.clone();
     stale.creation_time = "0".into();
-    assert!(close_startup_candidate(&stale, &root, session, true).is_err());
-    assert!(close_startup_candidate(&external_id, "z:\\other\\", session, true).is_err());
-    assert!(close_startup_candidate(&external_id, &root, session + 1, true).is_err());
+    assert!(!monitor_player_alive(&stale).unwrap());
+    assert!(monitor_player_alive(&external_id).is_err());
+    assert!(close_startup_candidate(&stale, &root, session, true, &evidence).is_err());
+    assert!(close_startup_candidate(&external_id, "z:\\other\\", session, true, &evidence).is_err());
+    assert!(close_startup_candidate(&external_id, &root, session + 1, true, &evidence).is_err());
     assert!(external.try_wait().unwrap().is_none());
     assert!(
         close_startup_background_players(std::slice::from_ref(&managed_id), false, true).is_err()
@@ -240,17 +246,18 @@ fn external_cleanup_protects_visible_owned_and_changed_processes() {
     );
     assert!(external.try_wait().unwrap().is_none());
     assert_eq!(
-        close_startup_background_players_at(&[managed_id], &versions).unwrap(),
-        2
+        close_startup_background_players_at(&[managed_id], &versions, evidence).unwrap(),
+        1
     );
     assert!(visible.try_wait().unwrap().is_none());
     assert!(managed.try_wait().unwrap().is_none());
-    assert!(external.try_wait().unwrap().is_some());
+    assert!(external.try_wait().unwrap().is_none());
+    assert!(tray.try_wait().unwrap().is_some());
     let mut invalid = external_id;
     invalid.pid = 0;
-    assert!(close_startup_candidate(&invalid, &root, session, true).is_err());
+    assert!(close_startup_candidate(&invalid, &root, session, true, &evidence).is_err());
     // Explicit close does not depend on a window, tracker, or launcher ownership.
-    for child in [&visible, &managed] {
+    for child in [&visible, &managed, &external] {
         close_with(&identity(child), true, fixture_image).unwrap();
     }
     for child in [&mut visible, &mut managed, &mut external, &mut tray] {

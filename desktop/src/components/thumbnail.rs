@@ -29,6 +29,7 @@ impl ThumbnailCache {
     /// Constructs a redirect-disabled HTTPS client for Roblox thumbnail downloads.
     pub fn new() -> Self {
         let client = Client::builder()
+            .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(25))

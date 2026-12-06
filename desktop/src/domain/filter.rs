@@ -1,6 +1,6 @@
 //! Account filtering matching the desktop account search, status, rejoin, and group controls.
 
-use crate::domain::models::Account;
+use crate::domain::models::{Account, Snapshot};
 
 /// Rejoin filter options shared across Accounts toolbar and Preset Lookup modal.
 pub const REJOIN_FILTER_OPTIONS: &[(&str, &str)] = &[
@@ -40,6 +40,23 @@ pub fn matches_account(
     let rejoin_matches = rejoin.is_empty() || account.auto_recovery == (rejoin == "on");
     let group_matches = group.is_none_or(|target| account.group == target);
     name_matches && status_matches && rejoin_matches && group_matches
+}
+
+/// Applies the workspace filter to the account's visible status.
+pub fn matches_workspace_account(
+    snapshot: &Snapshot,
+    account: &Account,
+    search: &str,
+    status: &str,
+    rejoin: &str,
+    group: Option<&str>,
+) -> bool {
+    if snapshot.is_monitor_only(account) {
+        (status.is_empty() || status == "running")
+            && matches_account(account, search, "", rejoin, group)
+    } else {
+        matches_account(account, search, status, rejoin, group)
+    }
 }
 
 fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
@@ -85,6 +102,25 @@ mod tests {
             longest_streak_seconds: 0,
             game_profile_id: None,
         }
+    }
+
+    #[test]
+    fn recognized_browser_account_matches_running_filter_without_mutating_lifecycle() {
+        let account = sample("1", "builder", "Main", "stopped", true);
+        let mut snapshot = Snapshot::default();
+        assert!(!matches_workspace_account(
+            &snapshot, &account, "", "running", "", None
+        ));
+
+        snapshot.browser_monitor_accounts.push(account.id.clone());
+        assert!(matches_workspace_account(
+            &snapshot, &account, "", "running", "", None
+        ));
+        assert!(!matches_workspace_account(
+            &snapshot, &account, "", "stopped", "", None
+        ));
+        assert_eq!(account.status, "stopped");
+        assert!(account.process.is_none() && !account.desired_running);
     }
 
     #[test]

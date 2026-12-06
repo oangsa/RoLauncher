@@ -653,3 +653,9 @@ Eight paced dispatches on the owner-authorized host covered Official, Managed, a
 | Dispatch submission to first connection | 14.29 s | 23.63 s | 8 | 0 |
 
 The dispatch-to-ownership tail included Windows process startup. The receipt-to-verification stage stayed below 1 ms in this sample. The mixed-mode trial has a different workload from the earlier matched Official comparison. [Current native acceptance](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#authenticated-native-checks)
+
+### PR #84 duplicate-launch coverage
+
+The duplicate-launch guard now shares Resource Monitor's publisher-verified read-only discovery and rechecks the exact process birth stamp after reading its uniquely owned log. Automatic background cleanup requires a verified startup failure and preserves active and unresolved Players.
+
+[Targeted closure and remaining host acceptance](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-targeted-closure)

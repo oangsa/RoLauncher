@@ -466,19 +466,41 @@ struct StatusView {
     #[serde(flatten)]
     snapshot: Snapshot,
     browser_launch_pending: bool,
+    pending_browser_launches: Vec<Uuid>,
     browser_monitor_accounts: Vec<String>,
     monitor_only_accounts: Vec<String>,
 }
 
-async fn status(State(engine): State<Engine>) -> Json<StatusView> {
-    let observed = engine
-        .latest_resources(false)
+#[derive(Deserialize)]
+struct StatusQuery {
+    #[serde(default)]
+    observe_players: bool,
+}
+
+async fn status(
+    State(engine): State<Engine>,
+    Query(query): Query<StatusQuery>,
+) -> Json<StatusView> {
+    // Account rows need fresh process identity even while the resource charts are closed.
+    let resources = if query.observe_players {
+        Some(
+            engine
+                .resources_snapshot(false, 0, false, false, false)
+                .await
+                .snapshot,
+        )
+    } else {
+        engine.latest_resources(false)
+    };
+    let observed = resources
         .filter(|snapshot| !snapshot.stale)
         .map(|snapshot| snapshot.instances)
         .unwrap_or_default();
+    let pending_browser_launches = engine.pending_browser_launches();
     Json(StatusView {
         snapshot: engine.snapshot(),
-        browser_launch_pending: engine.browser_launch_pending(),
+        browser_launch_pending: !pending_browser_launches.is_empty(),
+        pending_browser_launches,
         browser_monitor_accounts: observed
             .iter()
             .filter(|instance| instance.is_browser_monitor_only())

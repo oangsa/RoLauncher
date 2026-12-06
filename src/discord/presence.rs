@@ -10,6 +10,7 @@ use tokio::{
     time::{MissedTickBehavior, interval, timeout},
 };
 
+const DEFAULT_APPLICATION_ID: &str = "1578977374056353874";
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const IPC_TIMEOUT: Duration = Duration::from_secs(2);
 // Bound the Supervisor's wait to one poll plus a clear request and scheduling margin.
@@ -25,12 +26,10 @@ const PONG: u32 = 4;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 pub(crate) async fn run(engine: Engine) {
-    let Some(app_id) = option_env!("ROLAUNCHER_DISCORD_APPLICATION_ID")
+    let app_id = option_env!("ROLAUNCHER_DISCORD_APPLICATION_ID")
         .map(str::trim)
         .filter(|id| id.parse::<u64>().is_ok_and(|id| id > 0))
-    else {
-        return;
-    };
+        .unwrap_or(DEFAULT_APPLICATION_ID);
     let mut ticks = interval(POLL_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -127,7 +126,7 @@ fn active_since() -> Option<u64> {
     // Windows process times use 100 ns units since 1601. Discord takes Unix seconds.
     const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
     const TICKS_PER_SECOND: u64 = 10_000_000;
-    crate::platform::observe_all_players()
+    crate::platform::observe_monitor_players()
         .ok()?
         .players
         .iter()
@@ -171,9 +170,11 @@ async fn write_frame(
     opcode: u32,
     payload: &[u8],
 ) -> io::Result<()> {
-    writer.write_u32_le(opcode).await?;
-    writer.write_u32_le(payload.len() as u32).await?;
-    writer.write_all(payload).await
+    let mut frame = Vec::with_capacity(8 + payload.len());
+    frame.extend(opcode.to_le_bytes());
+    frame.extend((payload.len() as u32).to_le_bytes());
+    frame.extend(payload);
+    writer.write_all(&frame).await
 }
 
 #[cfg(test)]

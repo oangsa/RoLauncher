@@ -7,8 +7,8 @@ use crate::platform::appearance::{
 };
 use crate::theme::AppTheme;
 use gpui::{
-    Animation, AnimationExt, Bounds, Context, FontWeight, IntoElement, Render, Styled, Window,
-    WindowBounds, WindowKind, WindowOptions, div, prelude::*, px, size,
+    Animation, AnimationExt, Bounds, Context, FontWeight, IntoElement, Render, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use std::{path::Path, time::Duration};
 
@@ -43,76 +43,110 @@ impl RoLauncherApp {
     }
 
     pub(super) fn sync_launch_screen(&mut self, cx: &mut Context<Self>) {
-        let message = self.snapshot.as_ref().and_then(|snapshot| {
-            if snapshot.browser_launch_pending {
-                return Some("Starting Roblox");
-            }
-            snapshot
-                .accounts
-                .iter()
-                .find(|account| {
-                    account.desired_running
-                        && account.status == "launching"
-                        && account.process.is_none()
-                })
-                .map(|account| {
-                    if snapshot
-                        .account_lifecycle
-                        .get(&account.id)
-                        .is_some_and(|status| status.phase == "waiting_for_ownership")
-                    {
-                        "Starting Roblox"
-                    } else {
-                        "Preparing Roblox"
-                    }
-                })
-        });
         if self.exiting.load(std::sync::atomic::Ordering::Acquire) || !self.launch_screen_enabled {
             self.close_launch_screen(cx);
             return;
         }
-        let Some(message) = message else {
-            self.close_launch_screen(cx);
-            return;
-        };
-        if let Some(handle) = self.launch_screen {
-            let _ = handle.update(cx, |screen, _, cx| {
-                if screen.message != message {
-                    screen.message = message;
-                    cx.notify();
+
+        let mut launches = Vec::new();
+        if let Some(snapshot) = &self.snapshot {
+            launches.extend(snapshot.accounts.iter().filter_map(|account| {
+                if !account.desired_running || account.process.is_some() {
+                    return None;
                 }
-            });
-        } else {
+                let message = match account.status.as_str() {
+                    "queued" if !snapshot.network_suspended => "Waiting to start Roblox",
+                    "launching" => {
+                        if snapshot
+                            .account_lifecycle
+                            .get(&account.id)
+                            .is_some_and(|status| status.phase == "waiting_for_ownership")
+                        {
+                            "Starting Roblox"
+                        } else {
+                            "Preparing Roblox"
+                        }
+                    }
+                    _ => return None,
+                };
+                Some((
+                    LaunchScreenKey::Account(account.id.clone()),
+                    account.display_name().to_owned(),
+                    message,
+                ))
+            }));
+            launches.extend(snapshot.pending_browser_launches.iter().map(|id| {
+                (
+                    LaunchScreenKey::Browser(id.clone()),
+                    "Browser launch".to_owned(),
+                    "Starting Roblox",
+                )
+            }));
+            if snapshot.browser_launch_pending && snapshot.pending_browser_launches.is_empty() {
+                launches.push((
+                    LaunchScreenKey::Browser(String::new()),
+                    "Browser launch".to_owned(),
+                    "Starting Roblox",
+                ));
+            }
+        }
+
+        self.launch_screens.retain(|key, handle| {
+            if launches.iter().any(|(pending, _, _)| pending == key) {
+                return true;
+            }
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            false
+        });
+
+        for (key, title, message) in launches {
+            if let Some(handle) = self.launch_screens.get(&key) {
+                let _ = handle.update(cx, |screen, _, cx| {
+                    if screen.message != message {
+                        screen.message = message;
+                        cx.notify();
+                    }
+                });
+                continue;
+            }
             let appearance = self.prefs.appearance;
+            let mut bounds = Bounds::centered(None, size(px(WIDTH), px(146.0)), cx);
+            let offset = px(24.0 * (self.launch_screens.len() % 8) as f32);
+            bounds.origin.x += offset;
+            bounds.origin.y += offset;
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(WIDTH), px(146.0)),
-                    cx,
-                ))),
-                titlebar: None,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(format!("RoLauncher - {title}").into()),
+                    ..Default::default()
+                }),
                 focus: false,
-                kind: WindowKind::PopUp,
                 is_resizable: false,
                 is_minimizable: false,
                 ..Default::default()
             };
-            self.launch_screen = cx
-                .open_window(options, |_, cx| {
-                    cx.new(|_| LaunchScreen {
-                        appearance,
-                        message,
-                    })
+            if let Ok(handle) = cx.open_window(options, |_, cx| {
+                cx.new(|_| LaunchScreen {
+                    appearance,
+                    message,
                 })
-                .ok();
+            }) {
+                self.launch_screens.insert(key, handle);
+            }
         }
     }
 
     pub(super) fn close_launch_screen(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.launch_screen.take() {
+        for (_, handle) in self.launch_screens.drain() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
+}
+
+#[derive(Debug, Eq, Hash, PartialEq)]
+pub(super) enum LaunchScreenKey {
+    Account(String),
+    Browser(String),
 }
 
 #[derive(Debug)]

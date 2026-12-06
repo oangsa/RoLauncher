@@ -99,7 +99,8 @@ pub struct RoLauncherApp {
     pub tab_scroll_handles: HashMap<NavTab, ScrollHandle>,
     pub accounts_scroll: ScrollHandle,
     pub launch_screen_enabled: bool,
-    launch_screen: Option<gpui::WindowHandle<launch_screen::LaunchScreen>>,
+    launch_screens:
+        HashMap<launch_screen::LaunchScreenKey, gpui::WindowHandle<launch_screen::LaunchScreen>>,
     pub modal: ActiveModal,
     pub lookup: crate::lookup::LookupHost,
     pub open_menu: Option<OpenMenu>,
@@ -123,7 +124,6 @@ pub struct RoLauncherApp {
     pub resource_snapshot: Option<ResourceSnapshotResponse>,
     pub resource_history: Vec<ResourceHistoryPoint>,
     pub resource_sort_by: String,
-    pub resource_instance_filter: String,
     pub resource_sort_desc: bool,
     pub resource_stream_error: Option<String>,
     pub resource_stop_tx: Option<tokio::sync::watch::Sender<bool>>,
@@ -401,7 +401,7 @@ impl RoLauncherApp {
             tab_scroll_handles,
             accounts_scroll: ScrollHandle::new(),
             launch_screen_enabled: launch_screen::load_enabled(&data_dir),
-            launch_screen: None,
+            launch_screens: HashMap::new(),
             modal: ActiveModal::None,
             lookup: crate::lookup::LookupHost::default(),
             open_menu: None,
@@ -425,7 +425,6 @@ impl RoLauncherApp {
             resource_snapshot: None,
             resource_history: Vec::new(),
             resource_sort_by: "cpu".to_string(),
-            resource_instance_filter: "all".into(),
             resource_sort_desc: true,
             resource_stream_error: None,
             resource_stop_tx: None,
@@ -1020,10 +1019,51 @@ impl Render for RoLauncherApp {
             )
         });
 
+        let expand_accounts =
+            active_tab == NavTab::Accounts && pages::accounts::expand_table(window);
         let page_content = pages::render_active_page(self, window, cx);
         let modal_overlay = dialogs::render_active_modal(self, window, cx);
         crate::lookup::ensure_focus(self, window, cx);
         let lookup_overlay = crate::lookup::render(self, window, cx);
+
+        let page_body = div()
+            .flex()
+            .flex_col()
+            .px(px(workspace_pad))
+            .pb(px(workspace_pad))
+            .child(
+                div()
+                    .relative()
+                    .top(px(slide_y))
+                    .opacity(opacity)
+                    .when(expand_accounts, |page| {
+                        page.flex_1().min_h_0().flex().flex_col()
+                    })
+                    .child(page_content),
+            );
+        let page_scroll = div()
+            .id(("main-page-scroll", active_tab as usize))
+            .flex_1()
+            .min_h(px(0.0));
+        let page_viewport = if expand_accounts {
+            // An unbounded scroll child cannot resolve its height from a percentage.
+            gpui::container_query(move |size, _, _| {
+                scroll_y(
+                    page_scroll
+                        .w(size.width)
+                        .h(size.height)
+                        .child(page_body.h(size.height)),
+                )
+                .with_handle(scroll_handle)
+            })
+            .flex_1()
+            .min_h(px(0.0))
+            .into_any_element()
+        } else {
+            scroll_y(page_scroll.child(page_body))
+                .with_handle(scroll_handle)
+                .into_any_element()
+        };
 
         let main_col = div()
             .flex_1()
@@ -1092,30 +1132,7 @@ impl Render for RoLauncherApp {
                         .child(feedback),
                 )
             })
-            .child(
-                scroll_y(
-                    div()
-                        .id(("main-page-scroll", active_tab as usize))
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .px(px(workspace_pad))
-                                .pb(px(workspace_pad))
-                                .gap(px(density.section_gap))
-                                .child(
-                                    div()
-                                        .relative()
-                                        .top(px(slide_y))
-                                        .opacity(opacity)
-                                        .child(page_content),
-                                ),
-                        ),
-                )
-                .with_handle(scroll_handle),
-            );
+            .child(page_viewport);
 
         div()
             .id("rolauncher-shell")

@@ -21,6 +21,16 @@ struct ImageStamp {
     size: u64,
 }
 
+/// Enumerates same-session Players under the Resource Monitor image policy.
+pub(crate) fn observe_monitor_players() -> Result<ProcessScan, String> {
+    native_players(signed_monitor_image)
+}
+
+/// Rechecks the exact process birth time, session, publisher and exit state.
+pub(crate) fn monitor_player_alive(identity: &ProcessIdentity) -> Result<bool, String> {
+    alive_with(identity, signed_monitor_image)
+}
+
 fn signed_monitor_image(handle: HANDLE) -> bool {
     struct CachedImage {
         stamp: ImageStamp,
@@ -42,6 +52,11 @@ fn signed_monitor_image(handle: HANDLE) -> bool {
     let Some(path) = image_path(handle).and_then(|path| path.canonicalize().ok()) else {
         return false;
     };
+    if !path.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("RobloxPlayerBeta.exe")
+    }) {
+        return false;
+    }
     let Some(before) = stamp(&path) else {
         return false;
     };
@@ -453,7 +468,7 @@ fn sample_resources_with(
     targets: &[ProcessIdentity],
     collect_gpu: bool,
     verify: impl Fn(HANDLE) -> bool + Copy,
-    verify_observed: impl Fn(HANDLE) -> bool + Copy,
+    observe: impl FnOnce() -> Result<ProcessScan, String>,
 ) -> NativeResourceScan {
     let mut sys_info: SYSTEM_INFO = unsafe { zeroed() };
     unsafe {
@@ -492,7 +507,7 @@ fn sample_resources_with(
         .map(|id| sample_process_with(id, now_100ns, verify))
         .collect();
 
-    let (instances, unmanaged_processes, inaccessible_processes) = match native_players(verify_observed) {
+    let (instances, unmanaged_processes, inaccessible_processes) = match observe() {
         Ok(mut scan) => {
             let managed: HashMap<(u32, &str), &NativeProcessCounters> = targets
                 .iter()
@@ -560,7 +575,7 @@ fn sample_resources_with(
 }
 
 pub fn sample_native_resources(targets: &[ProcessIdentity], collect_gpu: bool) -> NativeResourceScan {
-    sample_resources_with(targets, collect_gpu, valid_player_image, signed_monitor_image)
+    sample_resources_with(targets, collect_gpu, valid_player_image, observe_monitor_players)
 }
 
 pub fn reset_native_resources() {
@@ -572,7 +587,7 @@ pub(crate) fn sample_native_resources_fixture(
     targets: &[ProcessIdentity],
     collect_gpu: bool,
 ) -> NativeResourceScan {
-    sample_resources_with(targets, collect_gpu, fixture_image, fixture_image)
+    sample_resources_with(targets, collect_gpu, fixture_image, || native_players(fixture_image))
 }
 
 #[cfg(test)]
