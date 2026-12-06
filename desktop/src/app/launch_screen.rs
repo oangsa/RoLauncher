@@ -5,7 +5,7 @@ use super::RoLauncherApp;
 use crate::platform::appearance::{
     AppearancePreference, animations_enabled, os_high_contrast_enabled,
 };
-use crate::theme::AppTheme;
+use crate::theme::{APP_FONT_FAMILY, AppTheme};
 use gpui::{
     Animation, AnimationExt, Bounds, Context, FontWeight, IntoElement, Render, Styled, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
@@ -171,7 +171,7 @@ impl Render for LaunchScreen {
             .border_1()
             .border_color(theme.border_strong)
             .bg(theme.bg_dialog)
-            .font_family("Segoe UI Variable Text")
+            .font_family(APP_FONT_FAMILY)
             .child(
                 div()
                     .text_size(px(13.0))

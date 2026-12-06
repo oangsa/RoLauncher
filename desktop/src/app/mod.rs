@@ -28,7 +28,7 @@ use crate::state::{
     RobloxBootstrapperState, RobloxCustomizationState, RobloxFastFlagsState, RobloxSection,
     UiPreferences,
 };
-use crate::theme::{AppTheme, DensityTokens};
+use crate::theme::{APP_FONT_FAMILY, AppTheme, DensityTokens};
 use crate::updater::downloader::{CachedInstaller, update_cache_dir};
 use crate::updater::handoff::consume_recent_handoff_results;
 use gpui::{
@@ -1144,7 +1144,7 @@ impl Render for RoLauncherApp {
             .size_full()
             .bg(theme.bg_app)
             .text_color(theme.text_primary)
-            .font_family("Segoe UI Variable Text")
+            .font_family(APP_FONT_FAMILY)
             .text_size(px(density.font_body))
             .on_action(cx.listener(Self::on_select_all_action))
             .on_action(cx.listener(Self::on_focus_search_action))

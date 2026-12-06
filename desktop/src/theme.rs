@@ -3,6 +3,8 @@
 use crate::platform::appearance::AppearancePreference;
 use gpui::{Hsla, WindowAppearance, hsla, rgb};
 
+pub(crate) const APP_FONT_FAMILY: &str = "Geist";
+
 /// Semantic color palette resolved from theme preference, OS appearance, and high-contrast mode.
 #[derive(Debug, Clone, Copy)]
 pub struct AppTheme {

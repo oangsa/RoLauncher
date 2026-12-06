@@ -19,4 +19,6 @@ Distribute the complete Rust supervisor and GPUI desktop source, `Cargo.toml`, `
 
 The Windows executable installer is built with Inno Setup by Jordan Russell and Martijn Laan (https://jrsoftware.org/). Its unchanged license and copyright notice are included in licenses/inno-setup.txt. Inno Setup is a separate build tool and retains its own license.
 
-Historical Linux previews bundled unmodified Inter 4.1 static faces by The Inter Project Authors, Copyright (c) 2016, under the SIL Open Font License 1.1. The historical license remains in `licenses/inter-OFL.txt`. Windows uses installed system fonts.
+The Windows desktop app embeds unmodified Geist Sans static faces from Vercel's `geist` 1.9.2 package under the SIL Open Font License 1.1. The copyright and license are included in `licenses/geist-OFL.txt`.
+
+Historical Linux previews bundled unmodified Inter 4.1 static faces by The Inter Project Authors, Copyright (c) 2016, under the SIL Open Font License 1.1. The historical license remains in `licenses/inter-OFL.txt`.
