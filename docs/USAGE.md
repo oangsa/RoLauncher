@@ -112,7 +112,7 @@ The **Settings → Roblox → Customization** loading screen shows preparation a
 
 ## Browser registration
 
-- Fresh setup selects **Register RoLauncher for Roblox browser links** by default. Interactive setup lets you clear it. Silent setup uses the selected tasks, including remembered choices on upgrade. `/TASKS=""` omits registration and `/TASKS=browserlauncher` explicitly selects it.
+- Fresh setup selects **Register RoLauncher for Roblox browser links** by default. Upgrades leave the task unchecked and retain the existing registration. Interactive setup lets you change the selection. For silent setup, use `/MERGETASKS=!browserlauncher` to skip registration or `/MERGETASKS=browserlauncher` to select it.
 - In **Settings → Roblox → Client**, enabling browser integration saves the prior registration. Disabling it or uninstalling restores entries RoLauncher still owns.
 - Setup skips registration if a third-party app owns either Roblox protocol. With registration enabled, running setup with the task selected repairs missing entries, refreshes the RoLauncher path, or reclaims a verified stock Roblox handler.
 - Check **Settings → Apps → Default apps** in Windows if links open elsewhere. RoLauncher's saved preference tracks its registration request.
