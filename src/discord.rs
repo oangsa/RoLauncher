@@ -8,6 +8,9 @@ use zeroize::Zeroizing;
 #[cfg(windows)]
 pub(crate) mod presence;
 
+#[cfg(windows)]
+pub const PRESENCE_SHUTDOWN_TIMEOUT: std::time::Duration = presence::SHUTDOWN_TIMEOUT;
+
 pub(crate) fn escape(value: &str, limit: usize) -> String {
     value
         .chars()

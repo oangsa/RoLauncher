@@ -503,7 +503,7 @@ pub fn render(
                 .child(checkbox(
                     "client-protocol-reg",
                     view.protocol_registration_enabled,
-                    Some("Use RoLauncher as default Roblox launcher".into()),
+                    Some("Register RoLauncher for Roblox browser links".into()),
                     !loaded || busy || in_progress,
                     &theme,
                     &density,
@@ -524,7 +524,7 @@ pub fn render(
                 ))
                 .child(info_tip(
                     ("client-protocol-tip", 0),
-                    "Open Roblox browser links through RoLauncher. Turning this off restores the previous registration where RoLauncher still owns it.",
+                    "Register RoLauncher for Roblox browser links. Windows Default apps controls which application opens links. Turning this off restores the prior registration where RoLauncher still owns it.",
                     app.open_menu,
                     &theme,
                     &density,

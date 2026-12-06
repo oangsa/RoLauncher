@@ -51,7 +51,10 @@ impl RoLauncherApp {
                         && account.process.is_none()
                 })
         });
-        if !self.launch_screen_enabled || !pending {
+        if self.exiting.load(std::sync::atomic::Ordering::Acquire)
+            || !self.launch_screen_enabled
+            || !pending
+        {
             self.close_launch_screen(cx);
         } else if self.launch_screen.is_none() {
             let appearance = self.prefs.appearance;

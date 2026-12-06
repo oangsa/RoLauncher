@@ -78,6 +78,10 @@
 | POST | `/v1/settings/bootstrapper/install`, `/repair`, `/reinstall` | Start the requested operation or report that Roblox installation work is already in progress |
 | GET | `/v1/settings/bootstrapper/progress` | Current operation phase, cancellation availability, and outcome |
 
+Fresh profiles default to `managed`. Existing databases and restored backups without an installation mode use `existing_official`. Explicit `existing_official`, `managed`, and `external` selections are preserved.
+
+`protocol_registration_enabled` is the saved preference. `protocol_registration_owned` reports whether the Roblox class registrations match RoLauncher. Windows Default apps controls the effective browser handler.
+
 On Windows, a standalone `PATCH /v1/settings/bootstrapper` with `{"restore_protocol_registration":true}` explicitly restores an enabled Roblox browser integration when the updater is idle. It preserves registrations belonging to other applications.
 
 ## Records and operations
@@ -108,7 +112,7 @@ Invoke-RestMethod 'http://127.0.0.1:38471/v1/accounts/USER_ID/start' -Method Pos
 
 ### Discord settings
 
-- Rich Presence defaults on and uses local Discord desktop IPC. The build supplies the RoLauncher Application ID.
+- Rich Presence defaults on and uses local Discord desktop IPC. The build supplies the RoLauncher Application ID. Presence publishes a Roblox activity label and the oldest detected same-session Player start time.
 - Removing a webhook requires an empty `webhook_url` with `enabled: false`. The API omits the saved webhook URL.
 
 ### Discord bot settings

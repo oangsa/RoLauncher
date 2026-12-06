@@ -357,7 +357,7 @@ fn run() -> Result<(), String> {
         let _ = std::fs::remove_file(&port_tmp_path);
         None
     };
-    engine.spawn();
+    let presence = engine.spawn();
     let api_engine = engine.clone();
     runtime.spawn(async move {
         if let Err(e) = rolauncher::api::serve_on(api_engine.clone(), listener).await {
@@ -383,6 +383,13 @@ fn run() -> Result<(), String> {
     };
     engine.shutdown();
     rolauncher::login::wait_closed();
+    if let Some(presence) = presence {
+        runtime.block_on(async {
+            // Give Rich Presence one poll and one bounded IPC write to clear activity.
+            let _ = tokio::time::timeout(rolauncher::discord::PRESENCE_SHUTDOWN_TIMEOUT, presence)
+                .await;
+        });
+    }
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     drop(multi);
     ui_result

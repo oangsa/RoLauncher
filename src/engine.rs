@@ -1923,7 +1923,7 @@ impl Engine {
             Ok(())
         });
     }
-    pub fn spawn(&self) {
+    pub fn spawn(&self) -> Option<tokio::task::JoinHandle<()>> {
         let engine = self.clone();
         tokio::spawn(async move {
             crate::discord_bot::run(engine).await;
@@ -1933,9 +1933,10 @@ impl Engine {
             engine.0.discord.run(Some(engine.clone())).await;
         });
         #[cfg(windows)]
-        if !cfg!(test) {
-            tokio::spawn(crate::discord::presence::run(self.clone()));
-        }
+        let presence =
+            (!cfg!(test)).then(|| tokio::spawn(crate::discord::presence::run(self.clone())));
+        #[cfg(not(windows))]
+        let presence = None;
         let engine = self.clone();
         tokio::spawn(async move {
             engine.launch_loop().await;
@@ -1949,6 +1950,7 @@ impl Engine {
             engine.connectivity_loop().await;
         });
         self.0.resources.spawn(self.clone());
+        presence
     }
     async fn launch_loop(&self) {
         let mut pending: HashMap<String, (Uuid, tokio::task::JoinHandle<()>)> = HashMap::new();

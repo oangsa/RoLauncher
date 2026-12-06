@@ -102,11 +102,19 @@ Under **Settings → General → Game joining**:
 2. For Froststrap, Bloxstrap, or another existing installation, choose **External installation** and select its installed `RobloxPlayerBeta.exe` from the deployment folder.
 3. Enable **Apply RoLauncher configuration** only if that installation should receive your enabled FastFlags and cosmetics.
 
+Fresh profiles start with **RoLauncher Managed**. Upgrades keep an explicit selection. A database that predates installation modes uses **Official Roblox** until you choose another mode.
+
 RoLauncher verifies the external Player and its deployment before launching it. Update external installations through their own launcher, then select the new executable if the installation path changes. Windows browser defaults are separate.
 
 Turning off **Apply RoLauncher configuration** stops future writes. To undo earlier overrides, restore the matching backups in **Advanced FastFlags** or **Customization** before turning it off.
 
-The **Settings → Roblox → Customization** loading screen shows startup progress for launches routed through RoLauncher. Turn off **Show RoLauncher loading screen** to hide it.
+The **Settings → Roblox → Customization** loading screen shows preparation and initial handoff. It closes when the Supervisor finds the Player or the launch leaves startup. Check **Accounts** for experience connection, recovery, and errors.
+
+## Browser registration
+
+- Fresh interactive setup preselects **Register RoLauncher for Roblox browser links**. Clear it to keep the current registration. Silent updates skip this task.
+- In **Settings → Roblox → Client**, enabling browser integration saves the prior registration. Disabling it or uninstalling restores entries RoLauncher still owns.
+- Check **Settings → Apps → Default apps** in Windows if links open elsewhere. RoLauncher's saved preference tracks its registration request.
 
 ## Roblox FastFlags and graphics
 
@@ -139,7 +147,7 @@ Use `--data-dir FOLDER` for a custom folder.
 - Updates check at startup and every six hours; manual checks live in **Settings → Updates**.
 - **Download → Relaunch** verifies the installer, backs up data, installs, and reopens. Roblox stays open.
 - **Include beta updates** defaults off. Versions 1.0.0/1.1.0 must first install a later stable version to gain this option.
-- **Rich Presence** is enabled by default and shares Roblox playtime with the Discord desktop app. Use **Settings → Discord** to turn it off.
+- **Rich Presence** defaults on. It shares a Roblox activity label and elapsed time based on the oldest detected Player in the Windows session, including launches outside RoLauncher. Turn it off in **Settings → Discord**.
 - For alerts, save a text-channel webhook in **Settings → Discord**, enable notifications, then **Send test**.
 - Saved webhooks show dots: untouched keeps the URL, a new URL replaces it, and **Remove webhook** clears it.
 - Delivery is best effort; **Recent activity** also shows alerts locally. Bot commands include `/action`, `/status-register`, `/resources`, and `/resources-register` ([1.5.0 notes](RELEASE-1.5.0.md#bot-setup)).

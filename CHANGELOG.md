@@ -1,20 +1,17 @@
 # Changelog
 
-## [2.1.0] — Unreleased
+## [3.0.0] — Unreleased
 
-- Added **Settings → Roblox** with allowlist-backed graphics presets for MSAA, textures, renderer, DPI scaling, fullscreen, FRM quality, mesh detail, and grass.
-- Added an allowlist-aware FastFlag editor with live search, JSON import/export, duplicate/type validation, and reviewable quarantine for unsupported flags.
-- Added opt-in atomic `ClientAppSettings.json` synchronization that preserves unrelated keys, detects external edits, and syncs across Roblox updates on launch.
-- Added FastFlag backups, prior disk snapshot restoration, reset to Roblox defaults, and clear restart notices without closing running clients.
-- Added **Settings → Roblox → Customization** with opt-in cosmetic overrides for cursors, Shift Lock cursor, game fonts, emoji font, and character/death sounds.
-- Added untrusted asset validation, visual cursor/font/emoji previews, Windows MP3 playback, `.rocustom.json` packages, overlay `.zip` export, and per-version original backups.
-- Added searchable, sortable, paginated saved-game lookup in Account Editor with draft-only selection and inline **Edit account** action.
-- Simplified Settings and Resources layouts with trailing contextual help buttons, four-section Roblox settings, and safer pre-launch FastFlag sync.
-- Added native Roblox bootstrapper and client manager (**Settings → Roblox → Client**) with Managed mode by default, Authenticode/MD5 verification, automatic updates, repair, cache management, and browser registration selected by default in setup.
-- Added a Roblox startup screen with a toggle in Customization.
-- Added Gray Sky and Pause Voxel Lighting controls for allowlisted FastFlags.
-- Added optional Discord Rich Presence for Roblox playtime, enabled by default.
-- Added horizontal navigation so Accounts actions stay reachable on narrow windows.
+- Added a native Roblox bootstrapper with verified downloads, Managed updates, repair, and a download cache.
+- Added Official, Managed, and verified External launch modes. Fresh profiles start in Managed, and upgrades retain their prior selection.
+- Added Roblox browser registration to fresh setup with an option to restore the previous registration.
+- Added graphics presets and allowlisted FastFlag controls, including Gray Sky and Pause Voxel Lighting.
+- Added FastFlag search, validated JSON import and export, and quarantine for unsupported flags.
+- Added opt-in ClientSettings sync with backups, external-edit detection, and restoration.
+- Added opt-in cursor, font, emoji, and sound customization with previews, package import and export, and original-file restoration.
+- Added searchable saved-game lookup and an inline Edit account action.
+- Added an optional Roblox startup window and horizontal Accounts navigation for narrow windows.
+- Added Discord Rich Presence for Roblox playtime, enabled by default.
 
 ## [2.0.4] — 2026-11-23
 

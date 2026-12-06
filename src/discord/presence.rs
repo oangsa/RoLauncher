@@ -12,6 +12,10 @@ use tokio::{
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const IPC_TIMEOUT: Duration = Duration::from_secs(2);
+// Bound the Supervisor's wait to one poll plus a clear request and scheduling margin.
+pub(super) const SHUTDOWN_TIMEOUT: Duration = POLL_INTERVAL
+    .saturating_add(IPC_TIMEOUT)
+    .saturating_add(Duration::from_secs(1));
 // Discord frames start with a little-endian opcode and a 32-bit payload length.
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
@@ -175,6 +179,21 @@ async fn write_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rejects_oversized_ipc_frames() {
+        let (mut client, mut discord) = tokio::io::duplex(64);
+        discord.write_u32_le(FRAME).await.unwrap();
+        discord
+            .write_u32_le(MAX_FRAME_BYTES as u32 + 1)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            read_frame(&mut client).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[tokio::test]
     async fn publishes_and_clears_activity_on_the_local_pipe() {

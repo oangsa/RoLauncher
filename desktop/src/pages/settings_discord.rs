@@ -89,7 +89,7 @@ pub fn render(
             div()
                 .text_size(px(density.font_caption))
                 .text_color(theme.text_secondary)
-                .child("Requires the Discord desktop app."),
+                .child("Shares Roblox activity and elapsed playtime with Discord for Player processes in this Windows session, including games started outside RoLauncher. Requires the Discord desktop app."),
         );
 
     let webhook_card = card(&theme, &density)

@@ -304,6 +304,65 @@ mod tests {
     }
 
     #[test]
+    fn fresh_database_defaults_to_managed_and_upgrades_keep_their_client() {
+        use crate::bootstrapper::InstallMode;
+
+        let root =
+            std::env::temp_dir().join(format!("rolauncher-install-mode-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        assert_eq!(
+            store.load().unwrap().bootstrapper.install_mode,
+            InstallMode::Managed
+        );
+
+        let cases = [
+            (serde_json::Value::Null, InstallMode::ExistingOfficial),
+            (
+                serde_json::json!({"auto_update": false}),
+                InstallMode::ExistingOfficial,
+            ),
+            (
+                serde_json::json!({"install_mode": "existing_official"}),
+                InstallMode::ExistingOfficial,
+            ),
+            (
+                serde_json::json!({"install_mode": "managed"}),
+                InstallMode::Managed,
+            ),
+            (
+                serde_json::json!({"install_mode": "external", "external_player_path": "fixture.exe", "apply_external_configuration": true}),
+                InstallMode::External,
+            ),
+        ];
+        for (bootstrapper, expected) in cases {
+            let mut saved = serde_json::json!({
+                "version": 2,
+                "accounts": [],
+                "encrypted_api_token": "",
+                "close_to_tray": false,
+            });
+            if !bootstrapper.is_null() {
+                saved["bootstrapper"] = bootstrapper.clone();
+            }
+            std::fs::write(root.join("accounts.json"), saved.to_string()).unwrap();
+            let database = store.load().unwrap();
+            assert_eq!(database.bootstrapper.install_mode, expected);
+            assert!(!database.close_to_tray);
+            if bootstrapper["auto_update"] == false {
+                assert!(!database.bootstrapper.auto_update);
+            }
+            if expected == InstallMode::External {
+                assert_eq!(
+                    database.bootstrapper.external_player_path.as_deref(),
+                    Some("fixture.exe")
+                );
+                assert!(database.bootstrapper.apply_external_configuration);
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn backup_names_support_the_new_brand_and_existing_backups() {
         let stem = "20261005T092000123456789-00000000-0000-0000-0000-000000000000";
         assert!(valid_backup_name(&format!("{stem}.rolbackup")));

@@ -55,7 +55,7 @@ pub enum PendingProtocolOperation {
 /// Persistent user configuration for the RoLauncher bootstrapper stored in `Database`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedBootstrapperConfig {
-    #[serde(default)]
+    #[serde(default = "legacy_install_mode")]
     pub install_mode: InstallMode,
     #[serde(default)]
     pub external_player_path: Option<String>,
@@ -81,6 +81,10 @@ pub struct SavedBootstrapperConfig {
     pub(crate) required_update_versions: std::collections::BTreeSet<String>,
 }
 
+fn legacy_install_mode() -> InstallMode {
+    InstallMode::ExistingOfficial
+}
+
 fn default_channel() -> String {
     DEFAULT_CHANNEL.to_string()
 }
@@ -91,6 +95,15 @@ fn default_true() -> bool {
 
 fn default_concurrency() -> usize {
     4
+}
+
+impl SavedBootstrapperConfig {
+    pub(crate) fn legacy() -> Self {
+        Self {
+            install_mode: legacy_install_mode(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for SavedBootstrapperConfig {
