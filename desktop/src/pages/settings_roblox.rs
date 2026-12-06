@@ -1521,14 +1521,10 @@ fn section_content(
     }
     content
         .with_animation(
-            ("roblox-section-slide", section as usize),
+            ("roblox-section-fade", section as usize),
             Animation::new(Duration::from_millis(150))
                 .with_easing(|progress| 1.0 - (1.0 - progress).powi(3)),
-            |content, progress| {
-                content
-                    .left(px(12.0 * (1.0 - progress)))
-                    .opacity(0.8 + 0.2 * progress)
-            },
+            |content, progress| content.opacity(0.8 + 0.2 * progress),
         )
         .into_any_element()
 }
