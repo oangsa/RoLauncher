@@ -75,23 +75,19 @@ pub fn render(
     let presence_enabled = discord.is_none_or(|d| d.presence_enabled);
     let presence_card = card(&theme, &density)
         .child(section_title("Rich Presence", None, &theme, &density))
-        .child(checkbox(
+        .child(settings_checkbox(
             "discord-presence-check",
+            "Show Roblox playtime in Discord",
+            "Shares activity and elapsed playtime with the Discord desktop app for Roblox Player processes in this Windows session, including games started outside RoLauncher.",
+            None,
             presence_enabled,
-            Some("Show Roblox playtime in Discord".into()),
             busy || !ready,
             &theme,
             &density,
             on_action(cx, move |this, _, cx| {
                 this.set_discord_presence(!presence_enabled, cx)
             }),
-        ))
-        .child(
-            div()
-                .text_size(px(density.font_caption))
-                .text_color(theme.text_secondary)
-                .child("Shares Roblox activity and elapsed playtime with Discord for Player processes in this Windows session, including games started outside RoLauncher. Requires the Discord desktop app."),
-        );
+        ));
 
     let webhook_card = card(&theme, &density)
         .child(
