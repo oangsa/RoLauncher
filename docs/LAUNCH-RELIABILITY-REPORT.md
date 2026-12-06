@@ -625,3 +625,17 @@ Candidate Official samples returned one distinct Player row. The optimized journ
 The owner reports no comparable disruption during normal use. The affected host runs third-party kernel-level injection software. Its presence and a possible driver race exposed by rapid startup and termination are unresolved environmental risks. Attribution to RoLauncher or the injector remains unconfirmed. Bugcheck investigation is deferred. [Native gates and test-host requirements](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#windows-host-risk)
 
 The historical Player TaskScheduler fatal remains a separate startup issue. Continue observing it during normal workflows. If it recurs, record the exact fatal marker, Player exit status, verified ownership, and whether bounded recovery completes.
+
+### Supervisor overhead
+
+Measured the packaged `3.0.0-dev.d424dbdc5f54` Supervisor headless with an empty profile. Each phase used 20 one-second samples. The active phase made 20 loopback Resource Monitor requests after one warmup, with zero failures.
+
+| Metric | Idle median / p95 | Resource polling median / p95 |
+|---|---:|---:|
+| CPU share of machine | 0.000% / 0.000% | 0.129% / 0.130% |
+| Working set | 11.219 / 11.219 MiB | 17.027 / 17.656 MiB |
+| Private memory | 2.227 / 2.227 MiB | 7.043 / 7.684 MiB |
+| Resource sampler | — | 9 / 16 ms |
+| Loopback request | — | 1.959 / 3.605 ms |
+
+Active sampling exercised a shared Resource Monitor with no Players. The measurements leave live log discovery, adaptive polling during recovery, and sustained multi-Player costs open. The conflict check skips log discovery when the current process scan has no unowned candidates. It reuses a log cursor only after fresh Windows ownership verification identifies the same file.

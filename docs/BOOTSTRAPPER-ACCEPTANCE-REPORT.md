@@ -406,6 +406,29 @@ All rows below still need evidence from the rebuilt candidate on the clean host.
 | Multi-account and remaining 3.0 gates | Supported overlap, stock updater and handoff, the 60-minute session, and unresolved release/security gates from the consolidated matrix. |
 | TaskScheduler | Observe naturally occurring failures separately. If one occurs, record the Player log marker, exit code, and bounded Supervisor recovery outcome. |
 
+### Deterministic follow-up verification
+
+The Windows workspace suite passed at default concurrency on source commit `c7720d9`. Supervisor 437, device identity 49, desktop 41. Zero failures and 17 ignored. Formatting, strict workspace Clippy, GPUI smoke, the Supervisor-to-GPUI bootstrap bridge, and the isolated installer/update fixture passed.
+
+The new regressions cover command and dispatch conflicts, recovery deferral and fresh exit checks, PID reuse, unique browser successors, saved sign-in status and deduplication, and log rotation. A verified browser handoff keeps Browser origin and manual recovery intent. A Supervisor restart without lineage evidence leaves origin unresolved and can still link the session through fresh Player evidence.
+
+The verified local package is `3.0.0-dev.d424dbdc5f54`, built from `57f9700c5c674a26718ccb4d89bf3567246bc092` plus its development version stamp. Package verification passed for the installer, checksums, matching source, portable files, notices, WebView2 loader, and isolated packaged desktop and Supervisor startup.
+
+| Executable | SHA256 |
+|---|---|
+| `RoLauncher.exe` | `19b206a5225348af0815bbf99c271c46abad119c482fdccc826861fd0527f181` |
+| `RoLauncher.Desktop.exe` | `7f51314896882d483b3fee92a88a6ffc6d504eb652bdee94ebb9bc7f8caf071` |
+
+Source-secret, license, source-policy, versioning, and release governance checks passed. The unchanged lockfile still has the documented RustSec findings. A local offline repeat returned 15 vulnerability records but lacked audit database metadata required by the release policy.
+
+#### F01–F08
+
+| Cases | Passing deterministic run |
+|---|---|
+| F01, F02, F03, F06 | Verified early exit, exact fatal-marker fixture with `0x80000003`, five-attempt cap, and healthy second account isolation. |
+| F04, F05, F08 | Stop before retry, one verified replacement after a version-service timeout, and explicit Official selection after a terminal Managed failure. The Managed installation remains intact. |
+| F07 | Supervisor reopen retains the retry deadline. Stop invalidates the recovery generation across a second reopen. |
+
 ### Gate recommendations
 
 | Gate | Recommendation | Evidence still required |
