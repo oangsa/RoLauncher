@@ -87,12 +87,13 @@ if args.smoke_shell:
                               available=False, release_url=f"https://github.com/oangsa/RoLauncher/releases/tag/v{version}",
                               download_url="", checksums_url="", installer_url=""))
         def do_GET(self):
-            requests.append(self.path)
-            if self.path == "/v1/status":
+            route = self.path.partition("?")[0]
+            requests.append(route)
+            if route == "/v1/status":
                 body = dict(accounts=[], profiles=[], update_repository="", network_suspended=False, compatibility="Isolated release fixture")
-            elif self.path == "/v1/settings/discord":
+            elif route == "/v1/settings/discord":
                 body = dict(enabled=False, configured=False, notify_recovery=True, delivery_status="Fixture only", recent=[])
-            elif self.path in ("/v1/backups", "/v1/activity"):
+            elif route in ("/v1/backups", "/v1/activity"):
                 body = []
             else:
                 body = {}
