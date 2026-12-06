@@ -408,7 +408,7 @@ The table defines the evidence required for the rebuilt candidate. Current authe
 
 ### Authenticated native checks
 
-The owner-authorized trials used the packaged `3.0.0-dev.d424dbdc5f54` Supervisor, two supplied test accounts, and a disposable single-instance profile. Official, Managed, and selected External each connected after one verified dispatch and stopped with no Player remaining. Both accounts connected across the sequential trials. Supported overlap remains open.
+The owner-authorized trials used the packaged `3.0.0-dev.d424dbdc5f54` Supervisor, two supplied test accounts, and a disposable single-instance profile. Official, Managed, and selected External each connected after one verified dispatch and stopped with no Player remaining. Both accounts connected across the sequential trials.
 
 The Official test script misread the account list. The Supervisor journal confirmed connection and exit, and the account database confirmed Stop. The first External settings request combined incompatible fields and was rejected before dispatch. The corrected External selection passed.
 
@@ -416,11 +416,23 @@ Managed Auto Rejoin connected one verified replacement after a controlled exit. 
 
 The normal close and in-game controls did not complete an exit in the test, so recovery used paced, separately verified exits of the owned fixture only. All eight native dispatches connected. No TaskScheduler fatal, new Windows bugcheck, or surviving test Player was observed during these trials.
 
-Browser Play with RoLauncher open and closed remains with the owner. Live successor handoff, linked and unlinked browser recognition, username resolution, expired saved sign-in, and the browser-account conflict matrix still need native evidence. The deterministic tests cover their corresponding Supervisor logic.
+### Owner-run acceptance
+
+The owner reported these results after the packaged `3.0.0-dev.d424dbdc5f54` desktop was opened for manual testing on December 6, 2026.
+
+| Client mode | Concurrent Player launches | Auto Rejoin | Browser Play and recognition of externally started Players | FastFlags applied |
+|---|---|---|---|---|
+| Managed by RoLauncher | Pass | Pass | Pass | Pass |
+| Existing Official | Pass | Pass | Pass | Pass |
+| External (Froststrap) | Pass | Pass | Pass | Pass |
+
+Remaining native evidence includes separate Browser Play results with RoLauncher open and closed, linked and unlinked account recognition, username resolution, expired saved sign-in, the browser-account conflict matrix, and verified successor handoff. Concurrent Stop and Restart isolation still needs a recorded result.
 
 ### Deterministic follow-up verification
 
 The Windows workspace suite passed at default concurrency on source commit `c7720d9`. Supervisor 437, device identity 49, desktop 41. Zero failures and 17 ignored. Formatting, strict workspace Clippy, GPUI smoke, the Supervisor-to-GPUI bootstrap bridge, and the isolated installer/update fixture passed.
+
+GitHub branch-flow, Windows, security, and device identity checks passed on `eb57c30`.
 
 The new regressions cover command and dispatch conflicts, recovery deferral and fresh exit checks, PID reuse, unique browser successors, saved sign-in status and deduplication, and log rotation. A verified browser handoff keeps Browser origin and manual recovery intent. A Supervisor restart without lineage evidence leaves origin unresolved and can still link the session through fresh Player evidence.
 
@@ -445,7 +457,7 @@ Source-secret, license, source-policy, versioning, and release governance checks
 
 | Gate | Recommendation | Evidence still required |
 |---|---|---|
-| Development merge | **NO-GO** | Browser acceptance and remaining native lifecycle gates, including supported overlap and successor handoff. |
+| Development merge | **NO-GO** | Remaining browser account and conflict cases, verified successor handoff, and concurrent lifecycle isolation. |
 | Managed default | **NO-GO** | Clean-host Managed startup and recovery evidence, including the historical TaskScheduler risk. |
 | Production release | **NO-GO** | Remaining 3.0 native, package, and security acceptance gates. |
 | Premium synchronization | **NO-GO** | Accepted Free baseline and separately verified Premium integration. |
