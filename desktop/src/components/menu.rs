@@ -14,6 +14,8 @@ use gpui::{
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+const MENU_MOTION_DURATION: Duration = Duration::from_millis(120);
+
 /// Trailing help with a hover tooltip and a popover for click or keyboard use.
 pub fn info_tip(
     id: (&'static str, usize),
@@ -74,7 +76,7 @@ pub fn settings_dropdown(
     density: &DensityTokens,
     cx: &Context<RoLauncherApp>,
     on_select: impl Fn(&mut RoLauncherApp, String, &mut Window, &mut Context<RoLauncherApp>) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     let current = options
         .iter()
         .find(|(key, _)| *key == value)
@@ -211,13 +213,9 @@ pub fn settings_dropdown(
                         }),
                 );
                 deferred(
-                    anchored().snap_to_window().child(
-                        div()
-                            .relative()
-                            .top(px(-4.0 * (1.0 - visibility)))
-                            .opacity(visibility)
-                            .child(scroll_y(options_menu)),
-                    ),
+                    anchored()
+                        .snap_to_window()
+                        .child(menu_frame(div().child(scroll_y(options_menu)), visibility)),
                 )
                 .into_any_element()
             })
@@ -238,10 +236,11 @@ struct DropdownMotion {
 
 impl DropdownMotion {
     fn visibility(&self, now: Instant) -> f32 {
-        let progress = (now.duration_since(self.changed_at).as_secs_f32() / 0.12).min(1.0);
-        let eased = 1.0 - (1.0 - progress).powi(3);
+        let progress = (now.duration_since(self.changed_at).as_secs_f32()
+            / MENU_MOTION_DURATION.as_secs_f32())
+        .min(1.0);
         let target = if self.open { 1.0 } else { 0.0 };
-        self.start + (target - self.start) * eased
+        self.start + (target - self.start) * ease_menu_motion(progress)
     }
 }
 
@@ -265,13 +264,23 @@ fn menu_enter(menu: gpui::Div) -> AnyElement {
     if crate::platform::appearance::animations_enabled() {
         menu.with_animation(
             "menu-enter",
-            Animation::new(Duration::from_millis(100)),
-            |menu, progress| menu.opacity(0.8 + 0.2 * progress),
+            Animation::new(MENU_MOTION_DURATION).with_easing(ease_menu_motion),
+            menu_frame,
         )
         .into_any_element()
     } else {
         menu.into_any_element()
     }
+}
+
+fn ease_menu_motion(progress: f32) -> f32 {
+    1.0 - (1.0 - progress).powi(3)
+}
+
+fn menu_frame(menu: gpui::Div, visibility: f32) -> gpui::Div {
+    menu.relative()
+        .top(px(-4.0 * (1.0 - visibility)))
+        .opacity(visibility)
 }
 
 pub fn popover_box(theme: &crate::theme::AppTheme) -> gpui::Stateful<gpui::Div> {
@@ -317,7 +326,7 @@ pub fn menu_item(
         } else {
             theme.text_primary
         })
-        .child(label);
+        .child(div().flex_1().min_w_0().child(label));
     if !disabled {
         item = item
             .tab_stop(true)

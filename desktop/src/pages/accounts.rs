@@ -1,7 +1,7 @@
 //! Accounts workspace page: cookie/browser onboarding, multi-filter search, bulk selection, and 11-column account table.
 
 use crate::app::{RoLauncherApp, on_action};
-use crate::components::menu::{menu_item, popover, popover_box};
+use crate::components::menu::{menu_item, popover, popover_box, settings_dropdown};
 use crate::components::primitives::{
     ButtonVariant, button, button_surface, card, checkbox, icon, icon_button, status_badge,
     text_button,
@@ -797,74 +797,40 @@ fn filter_picker<'a>(
     density: &crate::theme::DensityTokens,
     cx: &mut Context<RoLauncherApp>,
 ) -> gpui::Div {
-    let options = std::iter::once(("", placeholder.to_owned()))
-        .chain(options)
+    let options = options.collect::<Vec<_>>();
+    let options = std::iter::once(("", placeholder))
+        .chain(options.iter().map(|(key, label)| (*key, label.as_str())))
         .collect::<Vec<_>>();
-    let label = options
-        .iter()
-        .find(|(key, _)| *key == value)
-        .map(|(_, label)| label.as_str())
-        .unwrap_or(placeholder)
-        .to_owned();
-    let (id, width) = match menu {
-        OpenMenu::AccountStatus => ("acct-status-filter", 162.0),
-        OpenMenu::AccountRejoin => ("acct-rejoin-filter", 162.0),
-        OpenMenu::AccountGroup => ("acct-group-filter", 160.0),
-        _ => unreachable!(),
+    let field = if menu == OpenMenu::AccountGroup {
+        div().w(px(160.0))
+    } else {
+        let width = px(162.0);
+        div().min_w(width).flex_grow(1.0).flex_basis(width)
     };
-    let mut field = div().relative().min_w(px(width));
-    if menu != OpenMenu::AccountGroup {
-        field = field.flex_grow(1.0).flex_basis(px(width));
-    }
-    field
-        .child(
-            div()
-                .id(id)
-                .tab_stop(true)
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(density.control_h))
-                .gap(px(8.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_strong)
-                .bg(theme.bg_surface_elevated)
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.bg_surface_hover))
-                .focus(|style| style.border_color(theme.border_focus))
-                .on_click(cx.listener(move |app, _, _, cx| toggle_menu(app, menu, cx)))
-                .child(div().truncate().child(label))
-                .child(icon("\u{e70d}", 10.0)),
+    field.child(
+        settings_dropdown(
+            placeholder,
+            menu,
+            open_menu,
+            &options,
+            value,
+            false,
+            theme,
+            density,
+            cx,
+            move |app, key, _, cx| {
+                let filter = match menu {
+                    OpenMenu::AccountStatus => &mut app.account_status_filter,
+                    OpenMenu::AccountRejoin => &mut app.account_rejoin_filter,
+                    OpenMenu::AccountGroup => &mut app.account_group_filter,
+                    _ => unreachable!(),
+                };
+                *filter = key;
+                app.prune_hidden_selection(cx);
+            },
         )
-        .when(open_menu == Some(menu), |field| {
-            let options = options.into_iter().enumerate().map(|(idx, (key, label))| {
-                let key = key.to_owned();
-                let selected = key == value;
-                menu_item(
-                    ("filter-option", idx),
-                    label,
-                    false,
-                    theme,
-                    density,
-                    cx.listener(move |app, _, _, cx| {
-                        let filter = match menu {
-                            OpenMenu::AccountStatus => &mut app.account_status_filter,
-                            OpenMenu::AccountRejoin => &mut app.account_rejoin_filter,
-                            OpenMenu::AccountGroup => &mut app.account_group_filter,
-                            _ => unreachable!(),
-                        };
-                        filter.clone_from(&key);
-                        app.open_menu = None;
-                        app.prune_hidden_selection(cx);
-                        cx.notify();
-                    }),
-                )
-                .when(selected, |row| row.bg(theme.bg_selected))
-            });
-            field.child(popover(false, popover_box(theme).children(options)))
-        })
+        .w_full(),
+    )
 }
 
 fn cell_text(

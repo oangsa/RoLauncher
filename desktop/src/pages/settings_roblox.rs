@@ -829,21 +829,31 @@ pub fn render(
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().flex_1().min_w(px(260.0)).child(settings_dropdown(
-                    "Supported FastFlag",
-                    OpenMenu::RobloxAddCatalogFlag,
-                    app.open_menu,
-                    &catalog_refs,
-                    &app.fastflags.selected_catalog_flag,
-                    busy || !loaded || catalog_refs.is_empty(),
-                    &theme,
-                    &density,
-                    cx,
-                    |this, name, _w, cx| {
-                        this.fastflags.selected_catalog_flag = name;
-                        cx.notify();
-                    },
-                )))
+                .child(
+                    div()
+                        .flex_grow(1.0)
+                        .flex_basis(px(440.0))
+                        .min_w_0()
+                        .max_w_full()
+                        .child(
+                            settings_dropdown(
+                                "Supported FastFlag",
+                                OpenMenu::RobloxAddCatalogFlag,
+                                app.open_menu,
+                                &catalog_refs,
+                                &app.fastflags.selected_catalog_flag,
+                                busy || !loaded || catalog_refs.is_empty(),
+                                &theme,
+                                &density,
+                                cx,
+                                |this, name, _w, cx| {
+                                    this.fastflags.selected_catalog_flag = name;
+                                    cx.notify();
+                                },
+                            )
+                            .w_full(),
+                        ),
+                )
                 .child(if is_selected_bool {
                     let selected_flag_name = app.fastflags.selected_catalog_flag.clone();
                     let entity = cx.entity();

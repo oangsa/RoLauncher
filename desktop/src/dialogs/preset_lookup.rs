@@ -1,7 +1,7 @@
 //! Account table and filters for choosing accounts for a preset.
 
 use crate::app::{RoLauncherApp, on_action};
-use crate::components::menu::{menu_item, popover, popover_box};
+use crate::components::menu::settings_dropdown;
 use crate::components::modal::modal_frame;
 use crate::components::primitives::{ButtonVariant, button, icon};
 use crate::components::scroll::{scroll_x, scroll_y};
@@ -157,17 +157,17 @@ pub fn render(
         .child(div().flex().flex_wrap().items_center().gap(px(8.0))
             .child(div().flex_1().min_w(px(180.0)).child(search.clone()))
             .child(div().w(px(180.0)).child(filter_picker(
-                "lookup-group", OpenMenu::LookupGroup, open_menu, group.as_deref(),
+                "Account group", OpenMenu::LookupGroup, open_menu, group.as_deref(),
                 group_options, &theme, &density, cx,
             ))))
         .child(div().flex().flex_wrap().items_center().gap(px(8.0))
             .child(div().flex_1().min_w(px(145.0)).child(filter_picker(
-                "lookup-status", OpenMenu::LookupStatus, open_menu, Some(status.as_str()),
+                "Account status", OpenMenu::LookupStatus, open_menu, Some(status.as_str()),
                 STATUS_FILTER_OPTIONS.iter().map(|&(value, label)| (Some(value), label)),
                 &theme, &density, cx,
             )))
             .child(div().flex_1().min_w(px(160.0)).child(filter_picker(
-                "lookup-rejoin", OpenMenu::LookupRejoin, open_menu, Some(rejoin.as_str()),
+                "Rejoin setting", OpenMenu::LookupRejoin, open_menu, Some(rejoin.as_str()),
                 REJOIN_FILTER_OPTIONS.iter().map(|&(value, label)| (Some(value), label)),
                 &theme, &density, cx,
             )))
@@ -289,7 +289,7 @@ fn columns<T: Into<gpui::SharedString>>(labels: [T; 6]) -> Div {
 
 #[allow(clippy::too_many_arguments)]
 fn filter_picker<'a>(
-    id: &'static str,
+    label: &'static str,
     menu: OpenMenu,
     open_menu: Option<OpenMenu>,
     value: Option<&str>,
@@ -298,82 +298,49 @@ fn filter_picker<'a>(
     density: &DensityTokens,
     cx: &mut Context<RoLauncherApp>,
 ) -> impl IntoElement {
-    let options: Vec<_> = options.collect();
+    let options = options
+        .enumerate()
+        .map(|(index, (key, label))| (index.to_string(), key.map(ToOwned::to_owned), label))
+        .collect::<Vec<_>>();
     let current = options
         .iter()
-        .find(|(key, _)| *key == value)
-        .or_else(|| options.first())
-        .map_or("", |(_, label)| *label)
-        .to_owned();
-    div()
-        .relative()
-        .child(
-            div()
-                .id(id)
-                .tab_stop(true)
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(density.control_h))
-                .gap(px(8.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_input)
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.bg_surface_hover))
-                .focus(|style| style.border_color(theme.border_focus))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    cx.stop_propagation();
-                    app.open_menu = (app.open_menu != Some(menu)).then_some(menu);
-                    cx.notify();
-                }))
-                .child(div().truncate().child(current))
-                .child(icon("\u{e70d}", 10.0)),
-        )
-        .when(open_menu == Some(menu), |field| {
-            field.child(popover(
-                false,
-                popover_box(theme)
-                    .max_h(px(300.0))
-                    .children(
-                        options
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (key, label))| {
-                                let active = key == value;
-                                let key = key.map(ToOwned::to_owned);
-                                menu_item(
-                                    ("lookup-option", index),
-                                    label.to_owned(),
-                                    false,
-                                    theme,
-                                    density,
-                                    cx.listener(move |app, _, _, cx| {
-                                        if let ActiveModal::PresetLookup(lookup) = &mut app.modal {
-                                            match menu {
-                                                OpenMenu::LookupGroup => {
-                                                    lookup.group_filter.clone_from(&key)
-                                                }
-                                                OpenMenu::LookupStatus => {
-                                                    lookup.status_filter =
-                                                        key.clone().unwrap_or_default()
-                                                }
-                                                OpenMenu::LookupRejoin => {
-                                                    lookup.rejoin_filter =
-                                                        key.clone().unwrap_or_default()
-                                                }
-                                                _ => unreachable!(),
-                                            }
-                                        }
-                                        app.open_menu = None;
-                                        cx.notify();
-                                    }),
-                                )
-                                .when(active, |item| item.bg(theme.bg_selected))
-                            }),
-                    ),
-            ))
-        })
+        .find(|(_, key, _)| key.as_deref() == value)
+        .map_or("", |(id, _, _)| id.as_str());
+    let labels = options
+        .iter()
+        .map(|(id, _, label)| (id.as_str(), *label))
+        .collect::<Vec<_>>();
+    let values = options
+        .iter()
+        .map(|(_, key, _)| key.clone())
+        .collect::<Vec<_>>();
+    settings_dropdown(
+        label,
+        menu,
+        open_menu,
+        &labels,
+        current,
+        false,
+        theme,
+        density,
+        cx,
+        move |app, id, _, _| {
+            let Some(key) = id.parse::<usize>().ok().and_then(|index| values.get(index)) else {
+                return;
+            };
+            if let ActiveModal::PresetLookup(lookup) = &mut app.modal {
+                match menu {
+                    OpenMenu::LookupGroup => lookup.group_filter.clone_from(key),
+                    OpenMenu::LookupStatus => {
+                        lookup.status_filter = key.clone().unwrap_or_default()
+                    }
+                    OpenMenu::LookupRejoin => {
+                        lookup.rejoin_filter = key.clone().unwrap_or_default()
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        },
+    )
+    .w_full()
 }
