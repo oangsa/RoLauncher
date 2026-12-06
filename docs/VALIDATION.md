@@ -3,6 +3,19 @@
 Recorded checks below are historical results, not guarantees of live Roblox compatibility.
 Fixtures use isolated data and simulated accounts unless stated otherwise.
 
+## Open Windows acceptance for 3.0
+
+- **Browser Play.** Exercise the Roblox website with RoLauncher open and closed. Record linked and unlinked account recognition, username matching, expired saved sign-in, duplicate-launch handling, and a real successor that keeps Browser origin.
+- **Lifecycle.** Run overlapping Stop and Restart on distinct owned Players. Check Managed startup and recovery on a clean Windows host. Record the TaskScheduler marker, exit status, and recovery outcome if the historical fatal recurs during normal testing.
+- **Installation and Discord.** Verify interactive and silent registration, upgrade, repair, disable, and uninstall, including preservation of third-party handlers. Exercise the live updater gates and Discord Gateway. Verify Rich Presence switching, Roblox name and artwork lookup, disable, and shutdown cleanup with Discord desktop.
+
+### Completed evidence
+
+- The owner confirmed concurrent launches, Auto Rejoin, Browser Play and external Player recognition, and FastFlags on Managed, Official, and Froststrap with `3.0.0-dev.d424dbdc5f54`. [Owner acceptance and recovery trials](https://github.com/oangsa/RoLauncher/blob/cfac92b11e8537b27461208773b81763a85ce508/docs/BOOTSTRAPPER-ACCEPTANCE-REPORT.md#owner-run-acceptance)
+- Prior Windows checks passed 529 tests with 17 ignored, strict Clippy, GPUI smoke, the Supervisor-to-desktop bridge, native WMI successor discovery, isolated installer/update, and packaged shell verification. Discord desktop acknowledged launcher activity and clear. [Targeted regression results](https://github.com/oangsa/RoLauncher/blob/cfac92b11e8537b27461208773b81763a85ce508/docs/BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-targeted-closure) · [Lifecycle evidence](https://github.com/oangsa/RoLauncher/blob/cfac92b11e8537b27461208773b81763a85ce508/docs/LAUNCH-RELIABILITY-REPORT.md#pr-84-duplicate-launch-coverage) · [Hosted Windows run for `1667ea1`](https://github.com/oangsa/RoLauncher/actions/runs/47652954011)
+
+The Windows bugcheck investigation remains deferred. See [FastFlags behavior](USAGE.md#roblox-fastflags-and-graphics) for conflict resolution and restore scope.
+
 ## 2.0.0 GPUI rewrite and Resource Monitor — 2026-11-13
 
 - Validated the native Zed GPUI desktop rewrite (`desktop/`) alongside the authenticated Rust supervisor (`src/`), Resource Monitor (`/v1/resources*` HTTP/SSE), Discord `/resources` and `/resources-register`, and v1.9.2 lifecycle guarantees on Windows 11 x64 (`168` DPI).
@@ -30,8 +43,6 @@ Fixtures use isolated data and simulated accounts unless stated otherwise.
 - Both fetched main and the candidate retain 13 RustSec findings; independent security/code review and real Roblox acceptance remain required.
 - Hosted Linux and source-security checks passed on the implementation SHA; earlier scanner-install failures remain recorded, and final-head Windows checks are tracked in the PR.
 
-[Findings, commands, experiment ledger and limitations](INSTANCE-LIFECYCLE-AUDIT.md) · [Exact-path synchronization manifest](INSTANCE-LIFECYCLE-SYNC.json)
-
 ## Upcoming 1.8.0 recovery and diagnostic logs — 2026-10-24
 
 - Passed: 177 Windows Rust tests, 49 identity example tests, 98 desktop checks, formatting, and Clippy; six Rust tests remain explicitly ignored.
@@ -43,8 +54,6 @@ Fixtures use isolated data and simulated accounts unless stated otherwise.
 - Counterexamples retain Stop/Restart, permission pauses, unique ownership, stale-command rejection, retry deadlines, and another account's state.
 - A combined replay covers redirect, handoff, kick, failed/fresh verification, graceful/force closure, final exit, and eligible retry.
 - No live Roblox client was launched or closed; native Linux and real Roblox handoff/rejoin behavior remain unverified locally.
-
-[Historical comparison, incident evidence, and remaining limits](RECOVERY-AUDIT.md)
 
 ## Upcoming 1.7.6 redirect recovery — 2026-10-23
 

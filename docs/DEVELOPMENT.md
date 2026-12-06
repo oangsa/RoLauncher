@@ -7,7 +7,7 @@
 | Supported platform | Windows 10/11 x64 |
 | Desktop | Rust and Zed GPUI (`desktop/`) |
 | Supervisor and core engine | Rust (`src/`) |
-| Native Roblox bootstrapper | Rust, developed independently in [PR #84](https://github.com/oangsa/RoLauncher/pull/84) |
+| Native Roblox bootstrapper | Rust (`src/bootstrapper/`) |
 | Windows integration | `windows-sys` |
 | Async runtime and HTTP | Tokio and Reqwest |
 | Installer | Inno Setup |

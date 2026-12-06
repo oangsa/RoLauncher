@@ -398,8 +398,71 @@ fn safe_sync_preserves_unrelated_keys_detects_conflicts_and_rolls_back_atomicall
     restore_raw_disk_snapshot(&root, &install, &raw_bytes).unwrap();
     assert_eq!(std::fs::read(&settings_path).unwrap(), b"{broken-json");
 
-    std::fs::remove_dir_all(root).unwrap();
-    std::fs::remove_dir_all(data).unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn sync_resolves_an_external_renderer_conflict_when_overwrite_is_allowed() {
+    let root = temp_dir("ff-renderer-versions");
+    let data = temp_dir("ff-renderer-data");
+    let version = create_player_version(&root, "version-a");
+    let dir = version.join("ClientSettings");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ClientAppSettings.json");
+    let bytes = br#"{"fflagdebuggraphicsprefervulkan":true,"FFlagDebugGraphicsPreferOpenGL":"True","Unrelated":42}"#;
+    std::fs::write(&path, bytes).unwrap();
+    let installation = discover_installations_in(&root, Some("version-a"));
+    let backups = FastFlagBackupStore::new(&data);
+    let previous = SavedFastFlags::default();
+    let mut next = SavedFastFlags {
+        sync_enabled: true,
+        flags: BTreeMap::from([("FFlagDebugGraphicsPreferD3D11".into(), "True".into())]),
+        ..Default::default()
+    };
+    let error = synchronize_client_settings(
+        &root,
+        &installation,
+        &backups,
+        &previous,
+        &mut next,
+        ConflictPolicy::RequireClean,
+    )
+    .unwrap_err();
+    assert!(matches!(error, SyncError::ExternalModification(_)));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(backups.list().unwrap().is_empty());
+
+    for policy in [
+        ConflictPolicy::BackupAndMerge,
+        ConflictPolicy::BackupAndReplace,
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        synchronize_client_settings(&root, &installation, &backups, &previous, &mut next, policy)
+            .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "FFlagDebugGraphicsPreferD3D11": "True",
+                "Unrelated": 42,
+            })
+        );
+    }
+    let created = backups.list().unwrap();
+    assert_eq!(created.len(), 2);
+    for backup in created {
+        let snapshot = backups.read(&backup.name).unwrap().disk_raw_base64.unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(snapshot)
+                .unwrap(),
+            bytes
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data);
 }
 
 #[test]
@@ -504,8 +567,8 @@ fn disabling_sync_preserves_external_keys_even_when_present_in_new_draft() {
     assert_eq!(disk_b["DFIntDebugFRMQualityLevelOverride"], 2);
     assert!(disk_b.get("FIntDebugForceMSAASamples").is_none());
 
-    std::fs::remove_dir_all(root).unwrap();
-    std::fs::remove_dir_all(data).unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data);
 }
 
 #[test]
@@ -620,6 +683,95 @@ fn version_transition_preserves_external_keys_matching_previous_version_managed_
                 && b.disk_version.as_deref() == Some("version-new"))
     );
 
-    std::fs::remove_dir_all(root).unwrap();
-    std::fs::remove_dir_all(data).unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[test]
+fn reconciled_catalog_and_status_distinguish_written_from_verified_and_surface_errors() {
+    assert_eq!(
+        lookup_flag("DFFlagTextureQualityOverrideEnabled")
+            .unwrap()
+            .runtime_status,
+        FlagRuntimeStatus::DeprecatedOrRemoved
+    );
+    assert_eq!(
+        lookup_flag("DFIntTextureQualityOverride")
+            .unwrap()
+            .runtime_status,
+        FlagRuntimeStatus::DeprecatedOrRemoved
+    );
+    assert_eq!(
+        lookup_flag("FFlagDebugGraphicsPreferOpenGL")
+            .unwrap()
+            .runtime_status,
+        FlagRuntimeStatus::IgnoredOnCurrentClient
+    );
+    assert_eq!(
+        lookup_flag("FFlagDebugGraphicsPreferVulkan")
+            .unwrap()
+            .runtime_status,
+        FlagRuntimeStatus::VerifiedEffective
+    );
+
+    let root = std::env::temp_dir().join(format!("ff-status-{}", uuid::Uuid::new_v4()));
+    let data = std::env::temp_dir().join(format!("ff-status-data-{}", uuid::Uuid::new_v4()));
+    let ver_a = root.join("version-a");
+    std::fs::create_dir_all(&ver_a).unwrap();
+    std::fs::write(ver_a.join("RobloxPlayerBeta.exe"), b"player").unwrap();
+
+    let install = discover_installations_in(&root, Some("version-a"));
+    let backups = FastFlagBackupStore::new(&data);
+    let prev = SavedFastFlags::default();
+    let mut saved = SavedFastFlags {
+        sync_enabled: true,
+        flags: BTreeMap::from([
+            ("DFFlagTextureQualityOverrideEnabled".into(), "True".into()),
+            ("DFIntTextureQualityOverride".into(), "1".into()),
+        ]),
+        ..Default::default()
+    };
+    synchronize_client_settings(
+        &root,
+        &install,
+        &backups,
+        &prev,
+        &mut saved,
+        ConflictPolicy::RequireClean,
+    )
+    .unwrap();
+
+    let written = inspect_sync_status_with_runtime(&root, &install, &saved, 0, None, None);
+    assert_eq!(written.kind, SyncStatusKind::WrittenToDisk);
+    assert!(!written.runtime_effect_verified);
+    assert!(written.message.contains("not verified"));
+    assert!(written.effective_flag_warning.is_some());
+
+    let failed =
+        inspect_sync_status_with_runtime(&root, &install, &saved, 0, Some("disk error"), None);
+    assert_eq!(failed.kind, SyncStatusKind::SyncFailed);
+    assert_eq!(failed.last_sync_error.as_deref(), Some("disk error"));
+
+    let mismatch = inspect_sync_status_with_runtime(
+        &root,
+        &install,
+        &saved,
+        0,
+        None,
+        Some("Launched version differs"),
+    );
+    assert_eq!(mismatch.kind, SyncStatusKind::InstallationMismatch);
+    assert_eq!(
+        mismatch.mismatch_reason.as_deref(),
+        Some("Launched version differs")
+    );
+
+    let (_issues, warnings) = validate_cross_flag_rules(&BTreeMap::from([(
+        "FFlagDebugGraphicsPreferOpenGL".into(),
+        "True".into(),
+    )]));
+    assert!(warnings.iter().any(|w| w.contains("OpenGL")));
+
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(data);
 }

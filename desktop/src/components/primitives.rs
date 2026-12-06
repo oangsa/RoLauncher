@@ -2,9 +2,11 @@
 
 use crate::theme::{AppTheme, DensityTokens};
 use gpui::{
-    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, MouseButton, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rems,
+    AnimationExt, AnyElement, App, Div, Element, ElementId, Hsla, IntoElement, MouseButton,
+    RenderOnce, SharedString, SpringAnimation, SpringConfig, Stateful, Window, div, prelude::*, px,
+    rems,
 };
+use std::{cell::Cell, rc::Rc};
 
 /// Visual prominence variant for clickable action buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +15,7 @@ pub enum ButtonVariant {
     Secondary,
     Danger,
     Subtle,
+    Selected,
 }
 
 /// Semantic severity tone for inline alerts and feedback banners.
@@ -36,17 +39,26 @@ pub fn button(
     density: &DensityTokens,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    button_surface(
-        id,
-        variant,
+    let label: SharedString = label.into();
+    text_button(
+        button_surface(
+            id,
+            variant,
+            disabled,
+            compact_override,
+            theme,
+            density,
+            on_press,
+        )
+        .aria_label(label.clone()),
         disabled,
-        compact_override,
-        theme,
-        density,
-        on_press,
+        label,
+        if compact_override {
+            density.font_caption
+        } else {
+            density.font_body
+        },
     )
-    .child(label.into())
-    .into_any_element()
 }
 
 /// Glyph from the Windows navigation font.
@@ -62,7 +74,7 @@ pub fn icon(glyph: &'static str, size: f32) -> Div {
 pub fn icon_button(
     id: impl Into<ElementId>,
     glyph: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     variant: ButtonVariant,
     disabled: bool,
     compact: bool,
@@ -71,45 +83,156 @@ pub fn icon_button(
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = *theme;
-    button_surface(id, variant, disabled, compact, &theme, density, on_press)
-        .w(px(if compact {
-            30.0
+    let label = label.into();
+    let font_size = density.font_caption;
+    press_button(
+        button_surface(id, variant, disabled, compact, &theme, density, on_press)
+            .aria_label(label.clone())
+            .w(px(button_height(density, compact)))
+            .px(px(0.0))
+            .flex_shrink_0()
+            .tooltip(move |_, cx| {
+                cx.new(|_| IconTooltip {
+                    label: label.clone(),
+                    theme,
+                    font_size,
+                })
+                .into()
+            }),
+        disabled,
+        move |scale| icon(glyph, 16.0 * scale),
+    )
+}
+
+pub fn text_button(
+    surface: Stateful<Div>,
+    disabled: bool,
+    label: impl Into<SharedString>,
+    font_size: f32,
+) -> AnyElement {
+    let label = label.into();
+    press_button(surface, disabled, move |scale| {
+        div().text_size(px(font_size * scale)).child(label.clone())
+    })
+}
+
+/// Animates button content while its background and hit target stay in place.
+pub fn press_button(
+    surface: Stateful<Div>,
+    disabled: bool,
+    content: impl Fn(f32) -> Div + 'static,
+) -> AnyElement {
+    if disabled {
+        surface.child(content(1.0)).into_any_element()
+    } else {
+        ButtonPress { surface, content }.into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct ButtonPress<F: Fn(f32) -> Div + 'static> {
+    surface: Stateful<Div>,
+    content: F,
+}
+
+impl<F: Fn(f32) -> Div + 'static> RenderOnce for ButtonPress<F> {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let content = self.content;
+        if cx.reduce_motion() {
+            return self.surface.child(content(1.0));
+        }
+        let id = Element::id(&self.surface).expect("button must have an ID");
+        let interaction = window
+            .use_keyed_state(id, cx, |_, _| Rc::new((Cell::new(false), Cell::new(false))))
+            .read(cx)
+            .clone();
+        let target = if interaction.0.get() {
+            0.94
+        } else if interaction.1.get() {
+            1.035
         } else {
-            button_height(density, false)
-        }))
-        .px(px(0.0))
-        .flex_shrink_0()
-        .tooltip(move |_, cx| cx.new(|_| IconTooltip { label, theme }).into())
-        .child(icon(glyph, 16.0))
-        .into_any_element()
+            1.0
+        };
+        let hold = interaction.clone();
+        let hover = interaction.clone();
+        let release = move |_: &gpui::MouseUpEvent, window: &mut Window, _: &mut App| {
+            if interaction.0.replace(false) {
+                window.refresh();
+            }
+        };
+
+        // Reserve full-size content geometry, then center the animated copy over it.
+        let measure = content(1.0).opacity(0.0);
+        self.surface
+            .on_hover(move |inside, window, _| {
+                if hover.1.replace(*inside) != *inside {
+                    window.refresh();
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                hold.0.set(true);
+                window.refresh();
+            })
+            .capture_any_mouse_up({
+                let release = release.clone();
+                move |event, window, cx| {
+                    if event.button == MouseButton::Left {
+                        release(event, window, cx);
+                    }
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, release)
+            .child(
+                div().relative().flex_1().min_w_0().child(measure).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .with_spring(
+                            "button-content-scale",
+                            SpringAnimation::new(SpringConfig::new(1800.0, 85.0, 1.0))
+                                .to(target)
+                                .with_epsilon(0.001),
+                            move |clip, scale| clip.child(content(scale)),
+                        ),
+                ),
+            )
+    }
 }
 
 struct IconTooltip {
-    label: &'static str,
+    label: SharedString,
     theme: AppTheme,
+    font_size: f32,
 }
 
 impl gpui::Render for IconTooltip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
+            .max_w(px(300.0))
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(4.0))
             .border_1()
             .border_color(self.theme.border_strong)
             .bg(self.theme.bg_dialog)
-            .text_size(px(12.0))
+            .text_size(px(self.font_size))
             .text_color(self.theme.text_primary)
-            .child(self.label)
+            .child(self.label.clone())
     }
 }
 
 fn button_height(density: &DensityTokens, compact: bool) -> f32 {
-    let height = density.control_h - if compact { 6.0 } else { 0.0 };
-    (height * 0.8).round().max(24.0)
+    if compact {
+        density.compact_control_h
+    } else {
+        density.control_h
+    }
 }
 
-fn button_surface(
+pub fn button_surface(
     id: impl Into<ElementId>,
     variant: ButtonVariant,
     disabled: bool,
@@ -143,9 +266,19 @@ fn button_surface(
             theme.text_secondary,
             gpui::transparent_black(),
         ),
+        ButtonVariant::Selected => (
+            theme.accent_subtle,
+            theme.accent_subtle,
+            theme.text_primary,
+            theme.border_focus,
+        ),
     };
 
-    let px_pad = if compact_override { 8.0 } else { 13.0 };
+    let px_pad = if compact_override {
+        8.0
+    } else {
+        density.control_pad
+    };
     let text_size = if compact_override {
         density.font_caption
     } else {
@@ -154,6 +287,7 @@ fn button_surface(
 
     let mut base = div()
         .id(id)
+        .role(gpui::Role::Button)
         .tab_stop(!disabled)
         .flex()
         .items_center()
@@ -162,7 +296,7 @@ fn button_surface(
         .px(px(px_pad))
         .rounded(px(8.0))
         .border_1()
-        .border_color(if disabled {
+        .border_color(if disabled && variant != ButtonVariant::Selected {
             theme.border_subtle
         } else {
             border
@@ -184,6 +318,7 @@ fn button_surface(
         base = base
             .cursor_pointer()
             .hover(move |style| style.bg(bg_hover))
+            .active(|style| style.opacity(0.85))
             .focus(|style| style.border_color(theme.border_focus))
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.prevent_default();
@@ -205,7 +340,7 @@ pub fn card(theme: &AppTheme, density: &DensityTokens) -> Div {
         .flex_col()
         .gap(px(density.item_gap))
         .p(px(density.card_pad))
-        .rounded(px(12.0))
+        .rounded(px(10.0))
         .border_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_surface)
@@ -235,6 +370,122 @@ pub fn section_title(
         );
     }
     wrap
+}
+
+/// Keeps adjacent form fields aligned when one label has a help button.
+pub fn form_field(
+    label: &'static str,
+    help: Option<AnyElement>,
+    input: impl IntoElement,
+    theme: &AppTheme,
+    density: &DensityTokens,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .min_h(px(density.compact_control_h))
+                .text_size(px(density.font_caption))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_secondary)
+                .child(label)
+                .when_some(help, |row, tip| row.child(tip)),
+        )
+        .child(input)
+}
+
+/// Aligns a setting's label and description with its control.
+pub fn settings_row(
+    label: &'static str,
+    description: impl Into<SharedString>,
+    help: Option<AnyElement>,
+    control: impl IntoElement,
+    theme: &AppTheme,
+    density: &DensityTokens,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(density.item_gap))
+        .child(
+            settings_text(label, description.into(), help, theme, density)
+                .min_w(px(180.0))
+                .max_w_full(),
+        )
+        .child(
+            div()
+                .flex()
+                .ml_auto()
+                .max_w_full()
+                .flex_shrink_0()
+                .items_center()
+                .self_center()
+                .child(control),
+        )
+}
+
+fn settings_text(
+    label: &'static str,
+    description: SharedString,
+    help: Option<AnyElement>,
+    theme: &AppTheme,
+    density: &DensityTokens,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_size(px(density.font_body))
+                .line_height(px(density.font_body + 5.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_primary)
+                .child(label)
+                .when_some(help, |row, tip| row.child(tip)),
+        )
+        .when(!description.is_empty(), |label| {
+            label.child(
+                div()
+                    .mt(px(3.0))
+                    .text_size(px(density.font_caption))
+                    .line_height(px(density.font_caption + 4.0))
+                    .text_color(theme.text_secondary)
+                    .child(description),
+            )
+        })
+}
+
+/// Separates adjacent settings with a subtle divider.
+pub fn settings_rows(
+    rows: impl IntoIterator<Item = Div>,
+    theme: &AppTheme,
+    density: &DensityTokens,
+) -> Div {
+    let mut rows = rows.into_iter().peekable();
+    let mut group = div().flex().flex_col();
+    let mut first = true;
+    while let Some(row) = rows.next() {
+        group = group.child(
+            row.when(!first, |row| {
+                row.pt(px(density.row_py))
+                    .border_t_1()
+                    .border_color(theme.border_subtle)
+            })
+            .when(rows.peek().is_some(), |row| row.pb(px(density.row_py))),
+        );
+        first = false;
+    }
+    group
 }
 
 /// Renders a pill badge with custom colors.
@@ -308,6 +559,7 @@ pub fn banner(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(density.font_body))
                 .text_color(fg)
                 .child(message.into()),
@@ -357,7 +609,7 @@ pub fn checkbox(
     theme: &AppTheme,
     density: &DensityTokens,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
+) -> gpui::Stateful<Div> {
     let box_el = div()
         .flex()
         .items_center()
@@ -376,20 +628,29 @@ pub fn checkbox(
             theme.bg_input
         })
         .text_color(theme.accent_fg)
-        .text_size(px(12.0))
+        .text_size(px(density.font_caption))
         .font_weight(gpui::FontWeight::BOLD)
         .child(if checked { "✓" } else { "" });
 
     let mut row = div()
         .id(id)
+        .role(gpui::Role::CheckBox)
+        .aria_toggled(if checked {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .tab_stop(!disabled)
         .flex()
         .flex_row()
         .items_center()
+        .min_h(px(density.compact_control_h))
+        .rounded(px(4.0))
         .gap(px(8.0))
         .child(box_el);
 
     if let Some(lbl) = label {
-        row = row.child(
+        row = row.aria_label(lbl.clone()).child(
             div()
                 .text_size(px(density.font_body))
                 .text_color(if disabled {
@@ -404,16 +665,51 @@ pub fn checkbox(
     if !disabled {
         row = row
             .cursor_pointer()
+            .hover(|style| style.bg(theme.bg_surface_hover))
+            .focus(|style| style.bg(theme.bg_surface_hover))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| on_toggle(window, cx));
     } else {
         row = row.opacity(0.6);
     }
 
-    row.into_any_element()
+    row
 }
 
-/// Renders a horizontal group of mutually exclusive choice pills.
+/// Places a checkbox on the trailing edge of a settings row.
+#[allow(clippy::too_many_arguments)]
+pub fn settings_checkbox(
+    id: &'static str,
+    label: &'static str,
+    description: impl Into<SharedString>,
+    help: Option<AnyElement>,
+    checked: bool,
+    disabled: bool,
+    theme: &AppTheme,
+    density: &DensityTokens,
+    on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    div().child(
+        checkbox(id, checked, None, disabled, theme, density, on_toggle)
+            .aria_label(label)
+            .w_full()
+            .min_h(px(density.control_h))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(6.0))
+            .flex_row_reverse()
+            .gap(px(density.item_gap))
+            .child(settings_text(
+                label,
+                description.into(),
+                help,
+                theme,
+                density,
+            )),
+    )
+}
+
+/// Renders a horizontal group of mutually exclusive choices.
 pub fn segmented_control(
     id_prefix: &'static str,
     options: &[(&str, &str)],
@@ -423,48 +719,114 @@ pub fn segmented_control(
     density: &DensityTokens,
     on_select: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let on_select = std::sync::Arc::new(on_select);
-    let mut wrap = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .self_start()
-        .max_w_full()
-        .items_center()
-        .gap(px(4.0))
-        .p(px(3.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_input);
-
-    for (idx, (value, label)) in options.iter().enumerate() {
-        let active = *value == selected_value;
-        let value = (*value).to_owned();
-        let on_select = on_select.clone();
-        wrap = wrap.child(
-            button_surface(
-                (id_prefix, idx),
-                if active {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Subtle
-                },
-                disabled,
-                false,
-                theme,
-                density,
-                move |window, cx| {
-                    if !active {
-                        on_select(value.clone(), window, cx);
-                    }
-                },
-            )
-            .child((*label).to_owned()),
-        );
+    SegmentedControl {
+        id: id_prefix,
+        options: options
+            .iter()
+            .map(|&(value, label)| (value.to_owned(), SharedString::from(label.to_owned())))
+            .collect(),
+        selected: selected_value.to_owned(),
+        disabled,
+        theme: *theme,
+        density: *density,
+        on_select,
     }
+    .into_any_element()
+}
 
-    wrap.into_any_element()
+#[derive(IntoElement)]
+struct SegmentedControl<F: Fn(String, &mut Window, &mut App) + 'static> {
+    id: &'static str,
+    options: Vec<(String, SharedString)>,
+    selected: String,
+    disabled: bool,
+    theme: AppTheme,
+    density: DensityTokens,
+    on_select: F,
+}
+
+impl<F: Fn(String, &mut Window, &mut App) + 'static> RenderOnce for SegmentedControl<F> {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            options,
+            selected,
+            disabled,
+            theme,
+            density,
+            on_select,
+        } = self;
+        let on_select = Rc::new(on_select);
+        let height = px(density.control_h + 4.0);
+        let padding = px(density.control_pad + 2.0);
+        let gap = px(4.0);
+        let font_size = px(density.font_body);
+        let font = window.text_style().font();
+        let mut row = div().flex().items_center().gap(gap).h(height);
+        for (idx, (value, label)) in options.into_iter().enumerate() {
+            let active = value == selected;
+            let run = gpui::TextRun {
+                len: label.len(),
+                font: font.clone(),
+                color: theme.text_primary,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            // Reserve room for the hover scale and the button's hit target.
+            let width = (window
+                .text_system()
+                .shape_line(label.clone(), font_size, &[run], None)
+                .width
+                * 1.04)
+                .ceil()
+                + padding * 2.0
+                + px(2.0);
+            let on_select = on_select.clone();
+            row = row.child(text_button(
+                button_surface(
+                    (id, idx),
+                    if active {
+                        ButtonVariant::Selected
+                    } else {
+                        ButtonVariant::Subtle
+                    },
+                    disabled,
+                    false,
+                    &theme,
+                    &density,
+                    move |window, cx| {
+                        if !active {
+                            on_select(value.clone(), window, cx);
+                        }
+                    },
+                )
+                .aria_label(label.clone())
+                .aria_selected(active)
+                .h(height)
+                .w(width)
+                .flex_shrink_0()
+                .px(padding)
+                .rounded(px(5.0)),
+                disabled,
+                label,
+                density.font_body,
+            ));
+        }
+        div()
+            .id(id)
+            .role(gpui::Role::Group)
+            .aria_label(id)
+            .self_start()
+            .max_w_full()
+            .overflow_x_scroll()
+            .p(px(3.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_input)
+            .child(row)
+    }
 }
 
 /// Renders a labeled stat card for Overview / Resources summaries.

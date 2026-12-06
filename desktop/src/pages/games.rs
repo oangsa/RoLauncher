@@ -61,7 +61,7 @@ pub fn render(
     }
 
     let mut pending_thumbnails = Vec::new();
-    let mut grid = div().flex().flex_row().flex_wrap().gap(px(12.0));
+    let mut cards = div().w_full().flex().flex_wrap().gap(px(12.0));
     for (idx, game) in games.iter().enumerate() {
         let used_count = accounts
             .iter()
@@ -84,7 +84,12 @@ pub fn render(
 
         let gcard = card(&theme, &density)
             .id(("game-card", idx))
-            .w(px(286.0))
+            .flex_basis(px(280.0))
+            .flex_grow(1.0)
+            .max_w_full()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
             .cursor_pointer()
             .hover(|s| s.bg(theme.bg_surface_hover))
             .on_click(cx.listener(move |this, _ev, window, cx| {
@@ -94,14 +99,16 @@ pub fn render(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .items_center()
                     .gap(px(12.0))
-                    .child(render_thumbnail_box(
+                    .child(div().flex_shrink_0().child(render_thumbnail_box(
                         &app.thumbnails,
                         thumb_url.as_deref(),
-                        60.0,
+                        52.0,
                         &theme,
-                    ))
+                    )))
                     .child(
                         div()
                             .flex_1()
@@ -138,9 +145,7 @@ pub fn render(
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
+                    .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(button(
                         ("game-del", idx),
@@ -162,7 +167,7 @@ pub fn render(
                         }),
                     )),
             );
-        grid = grid.child(gcard);
+        cards = cards.child(gcard);
     }
     for url in pending_thumbnails {
         app.ensure_thumbnail_loaded(url, cx);
@@ -173,6 +178,6 @@ pub fn render(
         .flex_col()
         .gap(px(density.section_gap))
         .child(header_bar)
-        .child(grid)
+        .child(cards)
         .into_any_element()
 }

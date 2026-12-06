@@ -1,10 +1,10 @@
 //! Settings → Roblox page: Basic Graphics Settings, FastFlag Editor, Import/Export, and Backup/Restore.
 
-use crate::app::{RoLauncherApp, on_action};
-use crate::components::menu::settings_dropdown;
+use crate::app::{RoLauncherApp, on_action, on_select};
+use crate::components::menu::{info_tip, settings_dropdown};
 use crate::components::primitives::{
     BannerTone, ButtonVariant, badge, banner, button, card, checkbox, section_title,
-    segmented_control,
+    segmented_control, settings_checkbox, settings_row, settings_rows,
 };
 use crate::domain::fastflags::{
     CatalogEntryView, DpiScalingPreset, FrmQualityPreset, FullscreenPreset, GraphicsPresetsView,
@@ -13,9 +13,12 @@ use crate::domain::fastflags::{
     apply_mesh_preset, apply_msaa_preset, apply_renderer_preset, apply_texture_preset,
     format_flags_json,
 };
-use crate::state::{ActiveModal, ConfirmAction, ConfirmModal, OpenMenu};
-use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px};
+use crate::state::{ActiveModal, ConfirmAction, ConfirmModal, OpenMenu, RobloxSection};
+use gpui::{
+    Animation, AnimationExt, AnyElement, ClipboardItem, Context, Window, div, prelude::*, px,
+};
 use std::collections::HashSet;
+use std::time::Duration;
 
 pub fn render(
     app: &mut RoLauncherApp,
@@ -25,7 +28,55 @@ pub fn render(
     let theme = app.theme(window);
     let density = app.density();
     let busy = app.busy;
+    let section = app.customization.section;
+    let section_bar = div().flex().flex_row().child(segmented_control(
+        "roblox-section-seg",
+        &[
+            ("client", "Client"),
+            ("graphics", "Graphics"),
+            ("fastflags", "Advanced FastFlags"),
+            ("customization", "Customization"),
+        ],
+        section.key(),
+        false,
+        &theme,
+        &density,
+        on_select(cx, |this, key, _w, cx| {
+            let next = RobloxSection::from_key(&key);
+            switch_section(this, next, cx);
+        }),
+    ));
+
+    if section == RobloxSection::Client {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(density.section_gap))
+            .child(section_bar)
+            .child(section_content(
+                section,
+                super::settings_roblox_client::render(app, window, cx),
+                cx.reduce_motion(),
+            ))
+            .into_any_element();
+    }
+
+    if section == RobloxSection::Customization {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(density.section_gap))
+            .child(section_bar)
+            .child(section_content(
+                section,
+                super::settings_roblox_customization::render(app, window, cx),
+                cx.reduce_motion(),
+            ))
+            .into_any_element();
+    }
+
     let loaded = app.fastflags.loaded;
+    let advanced = section == RobloxSection::FastFlagEditor;
     let unsaved = app.fastflags.has_unsaved_changes();
     let has_unsupported = !app.fastflags.unsupported_draft.is_empty();
     let has_issues = !app.fastflags.validation_issues.is_empty();
@@ -37,11 +88,11 @@ pub fn render(
 
     let (status_label, status_fg, status_bg, status_border) =
         match sync_status.map(|s| s.kind.as_str()) {
-            Some("applied") => (
-                "Applied",
-                theme.success,
-                theme.success_bg,
-                theme.success_border,
+            Some("written_to_disk" | "applied") => (
+                "Written to disk",
+                theme.info,
+                theme.info_bg,
+                theme.info_border,
             ),
             Some("restart_required") => (
                 "Restart Roblox",
@@ -54,6 +105,18 @@ pub fn render(
                 theme.warning,
                 theme.warning_bg,
                 theme.warning_border,
+            ),
+            Some("installation_mismatch") => (
+                "Install mismatch",
+                theme.warning,
+                theme.warning_bg,
+                theme.warning_border,
+            ),
+            Some("sync_failed") => (
+                "Sync failed",
+                theme.danger,
+                theme.danger_bg,
+                theme.danger_border,
             ),
             Some("external_modification" | "malformed_external_json") => (
                 "External change",
@@ -68,7 +131,7 @@ pub fn render(
                 theme.border_strong,
             ),
             Some("sync_disabled") => (
-                "Sync off",
+                "Saved only",
                 theme.text_secondary,
                 theme.bg_surface_elevated,
                 theme.border_strong,
@@ -83,21 +146,23 @@ pub fn render(
 
     let active_ver_text = install
         .and_then(|i| i.active_version.as_deref())
-        .map(|v| format!("Active Roblox Player: {v}"))
-        .unwrap_or_else(|| "Active Roblox Player: not detected".to_string());
+        .map(|v| format!("Player: {v}"))
+        .unwrap_or_else(|| "Player unavailable".to_string());
 
     let status_message = sync_status
         .map(|s| s.message.clone())
         .unwrap_or_else(|| "Loading Roblox FastFlag status…".to_string());
 
-    let running_count = sync_status.map(|s| s.running_roblox_count).unwrap_or(0);
     let is_external_conflict = sync_status
         .is_some_and(|s| s.kind == "external_modification" || s.kind == "malformed_external_json");
+    let is_sync_failed = sync_status.is_some_and(|s| s.kind == "sync_failed");
+    let is_install_mismatch = sync_status.is_some_and(|s| s.kind == "installation_mismatch");
+    let flag_warning = sync_status.and_then(|s| s.effective_flag_warning.clone());
 
     let save_label = if app.fastflags.draft_sync_enabled {
-        "Save & apply"
+        "Apply"
     } else {
-        "Save changes"
+        "Save"
     };
     let can_save = loaded && !busy && !has_unsupported && !has_issues;
 
@@ -111,8 +176,8 @@ pub fn render(
                 .justify_between()
                 .gap(px(8.0))
                 .child(section_title(
-                    "ClientSettings synchronization",
-                    Some(format!("{active_ver_text} — {status_message}").into()),
+                    "Sync",
+                    advanced.then(|| active_ver_text.into()),
                     &theme,
                     &density,
                 ))
@@ -140,32 +205,92 @@ pub fn render(
                         )),
                 ),
         )
-        .child(checkbox(
+        .child(settings_checkbox(
             "roblox-ff-sync-toggle",
+            "Sync with Roblox",
+            "Writes supported flags to the active Roblox configuration.",
+            Some(
+                info_tip(
+                    ("roblox-sync", 0),
+                    "Set the frame cap in Roblox Settings › Maximum Framerate.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )
+                .into_any_element(),
+            ),
             app.fastflags.draft_sync_enabled,
-            Some("Apply managed FastFlags to local Roblox ClientAppSettings.json".into()),
             busy || !loaded,
             &theme,
             &density,
-            on_action(cx, |this, _w, cx| {
+            on_action(cx, |this, _, cx| {
                 this.fastflags.draft_sync_enabled = !this.fastflags.draft_sync_enabled;
                 cx.notify();
             }),
         ))
         .child(
             div()
-                .pl(px(24.0))
                 .text_size(px(density.font_caption))
-                .text_color(theme.text_muted)
-                .child("Writes only Roblox-allowlisted flags to the active Player version's ClientSettings folder. Shared across all accounts and instances; running clients must restart to pick up changes. FPS or memory gains are not guaranteed."),
+                .text_color(theme.text_secondary)
+                .child(status_message.clone()),
         );
 
-    if running_count > 0 {
+    if is_sync_failed {
+        let err_text = sync_status
+            .and_then(|s| s.last_sync_error.as_deref())
+            .unwrap_or(&status_message)
+            .to_string();
         status_card = status_card.child(banner(
-            "ff-running-banner",
-            BannerTone::Info,
-            format!("{running_count} Roblox client(s) currently running. RoLauncher will not close them automatically; restart them to apply new FastFlags."),
+            "ff-sync-failed-banner",
+            BannerTone::Danger,
+            err_text,
             None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    if is_install_mismatch {
+        let mismatch_text = sync_status
+            .and_then(|s| s.mismatch_reason.as_deref())
+            .unwrap_or(&status_message)
+            .to_string();
+        status_card = status_card.child(banner(
+            "ff-install-mismatch-banner",
+            BannerTone::Warning,
+            mismatch_text,
+            None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    if let Some(warn) = flag_warning {
+        status_card = status_card.child(banner(
+            "ff-compat-warning-banner",
+            BannerTone::Warning,
+            warn,
+            None,
+            None,
+            &theme,
+            &density,
+        ));
+    }
+
+    if !advanced && (has_unsupported || has_issues) {
+        status_card = status_card.child(banner(
+            "ff-review-draft",
+            BannerTone::Warning,
+            "Review flag errors before saving.",
+            Some((
+                "Open Advanced",
+                Box::new(on_action(cx, |this, _, cx| {
+                    switch_section(this, RobloxSection::FastFlagEditor, cx);
+                })),
+            )),
             None,
             &theme,
             &density,
@@ -176,15 +301,13 @@ pub fn render(
         status_card = status_card.child(banner(
             "ff-external-conflict-banner",
             BannerTone::Warning,
-            "An external or malformed ClientAppSettings.json was detected on disk. Import it to review, or back up & overwrite with RoLauncher's configuration.",
+            "Roblox settings changed outside RoLauncher.",
             Some((
                 "Import external",
-                Box::new({
-                    let entity = cx.entity();
-                    move |_w, cx| {
-                        entity.update(cx, |this, cx| this.import_external_fastflags(cx));
-                    }
-                }),
+                Box::new(on_action(cx, |this, _, cx| {
+                    switch_section(this, RobloxSection::FastFlagEditor, cx);
+                    this.import_external_fastflags(cx);
+                })),
             )),
             None,
             &theme,
@@ -220,7 +343,7 @@ pub fn render(
                     on_action(cx, |this, _w, cx| {
                         this.modal = ActiveModal::Confirm(ConfirmModal {
                             title: "Back up & overwrite ClientAppSettings.json?".into(),
-                            body: "RoLauncher will save a backup of the current disk file, then replace it with your validated configuration.".into(),
+                            body: "RoLauncher backs up the current file before applying your settings.".into(),
                             confirm_label: "Back up & overwrite".into(),
                             dangerous: true,
                             action: ConfirmAction::OverwriteExternalFastFlags,
@@ -231,7 +354,7 @@ pub fn render(
             })
             .child(button(
                 "ff-discard-btn",
-                "Discard draft",
+                "Discard",
                 ButtonVariant::Secondary,
                 busy || !unsaved,
                 false,
@@ -239,16 +362,18 @@ pub fn render(
                 &density,
                 on_action(cx, |this, _w, cx| this.discard_fastflags_draft(cx)),
             ))
-            .child(button(
-                "ff-refresh-btn",
-                "Refresh status",
-                ButtonVariant::Secondary,
-                busy,
-                false,
-                &theme,
-                &density,
-                on_action(cx, |this, _w, cx| this.refresh_fastflags(false, cx)),
-            )),
+            .when(advanced || !loaded, |row| {
+                row.child(button(
+                    "ff-refresh-btn",
+                    "Refresh",
+                    ButtonVariant::Secondary,
+                    busy,
+                    false,
+                    &theme,
+                    &density,
+                    on_action(cx, |this, _w, cx| this.refresh_fastflags(false, cx)),
+                ))
+            }),
     );
 
     let presets = GraphicsPresetsView::from_flags(&app.fastflags.draft_flags);
@@ -284,39 +409,20 @@ pub fn render(
         ]
     };
 
-    let tex_options: &[(&str, &str)] = if presets.texture_quality == TextureQualityPreset::Custom {
-        &[
-            ("default", "Default (Automatic)"),
-            ("lowest_0", "Level 0 (Lowest)"),
-            ("low_1", "Level 1 (Low)"),
-            ("medium_2", "Level 2 (Medium)"),
-            ("high_3", "Level 3 (Highest)"),
-            ("custom", "Custom"),
-        ]
-    } else {
-        &[
-            ("default", "Default (Automatic)"),
-            ("lowest_0", "Level 0 (Lowest)"),
-            ("low_1", "Level 1 (Low)"),
-            ("medium_2", "Level 2 (Medium)"),
-            ("high_3", "Level 3 (Highest)"),
-        ]
-    };
-
-    let renderer_options: &[(&str, &str)] = if presets.renderer == RendererPreset::Custom {
+    let renderer_options: &[(&str, &str)] = if presets.renderer == RendererPreset::Custom
+        || presets.renderer == RendererPreset::OpenGL
+    {
         &[
             ("default", "Default (Automatic)"),
             ("direct3_d11", "Direct3D 11"),
             ("vulkan", "Vulkan"),
-            ("open_gl", "OpenGL"),
-            ("custom", "Custom"),
+            ("custom", "Custom / Legacy"),
         ]
     } else {
         &[
             ("default", "Default (Automatic)"),
             ("direct3_d11", "Direct3D 11"),
             ("vulkan", "Vulkan"),
-            ("open_gl", "OpenGL"),
         ]
     };
 
@@ -382,194 +488,264 @@ pub fn render(
         ]
     };
 
-    let graphics_card = card(&theme, &density)
-        .child(section_title(
-            "Graphics settings",
-            Some("Allowlisted Roblox Player presets. All changes require restarting Roblox to take effect.".into()),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Anti-aliasing (MSAA)",
-            "Controls multisample edge smoothing.",
-            settings_dropdown(
-                OpenMenu::RobloxMsaa,
-                app.open_menu,
-                msaa_options,
-                presets.msaa.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_msaa_preset(&mut this.fastflags.draft_flags, MsaaPreset::from_key(&val));
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Texture quality",
-            "Overrides texture resolution tier (0 = lowest, 3 = highest).",
-            settings_dropdown(
-                OpenMenu::RobloxTexture,
-                app.open_menu,
-                tex_options,
-                presets.texture_quality.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
+    let mut graphics_card =
+        card(&theme, &density).child(section_title("Graphics settings", None, &theme, &density));
+
+    if presets.texture_quality != TextureQualityPreset::Default {
+        graphics_card = graphics_card.child(banner(
+            "ff-legacy-texture-banner",
+            BannerTone::Warning,
+            "Legacy texture quality override flags are removed in Roblox Player 0.749 and have no effect.",
+            Some((
+                "Clear legacy flags",
+                Box::new(on_action(cx, |this, _w, cx| {
                     apply_texture_preset(
                         &mut this.fastflags.draft_flags,
-                        TextureQualityPreset::from_key(&val),
+                        TextureQualityPreset::Default,
                     );
                     this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Rendering backend",
-            "Selects preferred graphics API at Roblox startup.",
-            settings_dropdown(
-                OpenMenu::RobloxRenderer,
-                app.open_menu,
-                renderer_options,
-                presets.renderer.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_renderer_preset(
-                        &mut this.fastflags.draft_flags,
-                        RendererPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Display DPI scaling",
-            "Prevents Windows display scaling from reducing render resolution.",
-            settings_dropdown(
-                OpenMenu::RobloxDpi,
-                app.open_menu,
-                dpi_options,
-                presets.dpi_scaling.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_dpi_preset(
-                        &mut this.fastflags.draft_flags,
-                        DpiScalingPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Fullscreen behavior",
-            "Controls Alt+Enter exclusive Direct3D 11 vs borderless fullscreen.",
-            settings_dropdown(
-                OpenMenu::RobloxFullscreen,
-                app.open_menu,
-                fullscreen_options,
-                presets.fullscreen.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_fullscreen_preset(
-                        &mut this.fastflags.draft_flags,
-                        FullscreenPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Rendering quality override (FRM)",
-            "Locks Roblox frame-rate manager quality level (1–21).",
-            settings_dropdown(
-                OpenMenu::RobloxFrmQuality,
-                app.open_menu,
-                &frm_option_refs,
-                &frm_key,
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_frm_preset(
-                        &mut this.fastflags.draft_flags,
-                        FrmQualityPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Mesh / CSG detail distance",
-            "Sets CSG level-of-detail switching distances in studs.",
-            settings_dropdown(
-                OpenMenu::RobloxMeshDetail,
-                app.open_menu,
-                mesh_options,
-                presets.mesh_detail.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_mesh_preset(
-                        &mut this.fastflags.draft_flags,
-                        MeshDetailPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
-            &theme,
-            &density,
-        ))
-        .child(preset_row(
-            "Terrain grass rendering",
-            "Reduces grass wind animation or hides terrain grass.",
-            settings_dropdown(
-                OpenMenu::RobloxGrass,
-                app.open_menu,
-                grass_options,
-                presets.grass.key(),
-                busy || !loaded,
-                &theme,
-                &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_grass_preset(
-                        &mut this.fastflags.draft_flags,
-                        GrassPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
-            ),
+                })),
+            )),
+            None,
             &theme,
             &density,
         ));
+    }
+
+    let quick_flags = [
+        (
+            OpenMenu::RobloxGraySky,
+            "FFlagDebugSkyGray",
+            "Gray sky",
+            "Replaces skyboxes with flat gray where supported.",
+        ),
+        (
+            OpenMenu::RobloxPauseVoxelLighting,
+            "DFFlagDebugPauseVoxelizer",
+            "Pause voxel lighting",
+            "Pauses lighting grid updates. May leave stale shadows.",
+        ),
+    ]
+    .map(|(menu, name, label, description)| {
+        let selected = app
+            .fastflags
+            .draft_flags
+            .get(name)
+            .map_or("", String::as_str);
+        settings_row(
+            label,
+            description,
+            None,
+            settings_dropdown(
+                label,
+                menu,
+                app.open_menu,
+                &[("", "Roblox default"), ("True", "On"), ("False", "Off")],
+                selected,
+                busy || !loaded || !catalog.iter().any(|entry| entry.name == name),
+                &theme,
+                &density,
+                cx,
+                move |this, value, _, cx| {
+                    if value.is_empty() {
+                        this.remove_draft_flag(name, cx);
+                    } else {
+                        this.set_draft_flag(name.to_owned(), value, cx);
+                    }
+                },
+            ),
+            &theme,
+            &density,
+        )
+    });
+
+    let graphics_card = graphics_card.child(settings_rows(
+        [
+            settings_row(
+                "Anti-aliasing (MSAA)",
+                "Controls multisample edge smoothing.",
+                None,
+                settings_dropdown(
+                    "Anti-aliasing (MSAA)",
+                    OpenMenu::RobloxMsaa,
+                    app.open_menu,
+                    msaa_options,
+                    presets.msaa.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_msaa_preset(
+                            &mut this.fastflags.draft_flags,
+                            MsaaPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
+                &theme,
+                &density,
+            ),
+            settings_row(
+                "Rendering backend",
+                "Selects preferred graphics API at Roblox startup.",
+                None,
+                settings_dropdown(
+                    "Rendering backend",
+                    OpenMenu::RobloxRenderer,
+                    app.open_menu,
+                    renderer_options,
+                    if presets.renderer == RendererPreset::OpenGL {
+                        "custom"
+                    } else {
+                        presets.renderer.key()
+                    },
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_renderer_preset(
+                            &mut this.fastflags.draft_flags,
+                            RendererPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
+                &theme,
+                &density,
+            ),
+            settings_row(
+                "Display scaling",
+                "Prevents Windows display scaling from reducing render resolution.",
+                None,
+                settings_dropdown(
+                    "Display scaling",
+                    OpenMenu::RobloxDpi,
+                    app.open_menu,
+                    dpi_options,
+                    presets.dpi_scaling.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_dpi_preset(
+                            &mut this.fastflags.draft_flags,
+                            DpiScalingPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
+                &theme,
+                &density,
+            ),
+            settings_row(
+                "Fullscreen behavior",
+                "Controls Alt+Enter exclusive Direct3D 11 vs borderless fullscreen.",
+                None,
+                settings_dropdown(
+                    "Fullscreen behavior",
+                    OpenMenu::RobloxFullscreen,
+                    app.open_menu,
+                    fullscreen_options,
+                    presets.fullscreen.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_fullscreen_preset(
+                            &mut this.fastflags.draft_flags,
+                            FullscreenPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
+                &theme,
+                &density,
+            ),
+            settings_row(
+                "Quality override (FRM)",
+                "Locks quality and may affect draw distance.",
+                None,
+                settings_dropdown(
+                    "Quality override (FRM)",
+                    OpenMenu::RobloxFrmQuality,
+                    app.open_menu,
+                    &frm_option_refs,
+                    &frm_key,
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_frm_preset(
+                            &mut this.fastflags.draft_flags,
+                            FrmQualityPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
+                &theme,
+                &density,
+            ),
+            settings_row(
+                "CSG mesh detail",
+                "Sets mesh detail distances in studs.",
+                None,
+                settings_dropdown(
+                    "CSG mesh detail",
+                    OpenMenu::RobloxMeshDetail,
+                    app.open_menu,
+                    mesh_options,
+                    presets.mesh_detail.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_mesh_preset(
+                            &mut this.fastflags.draft_flags,
+                            MeshDetailPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
+                &theme,
+                &density,
+            ),
+            settings_row(
+                "Terrain grass",
+                "Reduces grass wind animation or hides terrain grass.",
+                None,
+                settings_dropdown(
+                    "Terrain grass",
+                    OpenMenu::RobloxGrass,
+                    app.open_menu,
+                    grass_options,
+                    presets.grass.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_grass_preset(
+                            &mut this.fastflags.draft_flags,
+                            GrassPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
+                &theme,
+                &density,
+            ),
+        ]
+        .into_iter()
+        .chain(quick_flags),
+        &theme,
+        &density,
+    ));
 
     // ---- FastFlag Editor Card ----
     let catalog_options: Vec<(String, String)> = catalog
@@ -646,12 +822,7 @@ pub fn render(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(section_title(
-                    "FastFlag editor",
-                    Some("Manage individual allowlisted flags. Unlisted flags are rejected or quarantined for review.".into()),
-                    &theme,
-                    &density,
-                ))
+                .child(section_title("FastFlag editor", None, &theme, &density))
                 .child(badge(
                     format!("{} active", app.fastflags.draft_flags.len()),
                     theme.text_secondary,
@@ -669,22 +840,28 @@ pub fn render(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(260.0))
-                        .child(settings_dropdown(
-                            OpenMenu::RobloxAddCatalogFlag,
-                            app.open_menu,
-                            &catalog_refs,
-                            &app.fastflags.selected_catalog_flag,
-                            busy || !loaded || catalog_refs.is_empty(),
-                            &theme,
-                            &density,
-                            cx,
-                            |this, name, _w, cx| {
-                                this.fastflags.selected_catalog_flag = name;
-                                cx.notify();
-                            },
-                        )),
+                        .flex_grow(1.0)
+                        .flex_basis(px(440.0))
+                        .min_w_0()
+                        .max_w_full()
+                        .child(
+                            settings_dropdown(
+                                "Supported FastFlag",
+                                OpenMenu::RobloxAddCatalogFlag,
+                                app.open_menu,
+                                &catalog_refs,
+                                &app.fastflags.selected_catalog_flag,
+                                busy || !loaded || catalog_refs.is_empty(),
+                                &theme,
+                                &density,
+                                cx,
+                                |this, name, _w, cx| {
+                                    this.fastflags.selected_catalog_flag = name;
+                                    cx.notify();
+                                },
+                            )
+                            .w_full(),
+                        ),
                 )
                 .child(if is_selected_bool {
                     let selected_flag_name = app.fastflags.selected_catalog_flag.clone();
@@ -724,11 +901,19 @@ pub fn render(
                             let Some(entry) = selected_meta.clone() else {
                                 return;
                             };
-                            let raw = this.fastflags.add_value_input.read(cx).text().trim().to_string();
+                            let raw = this
+                                .fastflags
+                                .add_value_input
+                                .read(cx)
+                                .text()
+                                .trim()
+                                .to_string();
                             match validate_scalar_for_entry(&entry, &raw) {
                                 Ok(norm) => {
                                     this.set_draft_flag(entry.name, norm, cx);
-                                    this.fastflags.add_value_input.update(cx, |ti, cx| ti.set_text("", cx));
+                                    this.fastflags
+                                        .add_value_input
+                                        .update(cx, |ti, cx| ti.set_text("", cx));
                                 }
                                 Err(msg) => this.show_error(msg, cx),
                             }
@@ -782,7 +967,7 @@ pub fn render(
                 .border_color(theme.border_subtle)
                 .text_size(px(density.font_body))
                 .text_color(theme.text_muted)
-                .child("No active FastFlags match the current filter. Roblox defaults are used for unset flags."),
+                .child("No matching flags."),
         );
     } else {
         let mut rows = div().flex().flex_col().gap(px(6.0));
@@ -1099,7 +1284,7 @@ pub fn render(
                     .gap(px(8.0))
                     .child(button(
                         "ff-apply-json",
-                        "Validate & load JSON into draft",
+                        "Load JSON",
                         ButtonVariant::Primary,
                         busy,
                         false,
@@ -1109,7 +1294,7 @@ pub fn render(
                     ))
                     .child(button(
                         "ff-sync-json",
-                        "Reset JSON from table",
+                        "Reset JSON",
                         ButtonVariant::Secondary,
                         busy,
                         false,
@@ -1122,12 +1307,22 @@ pub fn render(
 
     // ---- Import / Export / Reset Card ----
     let io_card = card(&theme, &density)
-        .child(section_title(
-            "Import, export & defaults",
-            Some("Import or export ClientAppSettings.json, copy validated JSON, or reset to Roblox defaults.".into()),
-            &theme,
-            &density,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(section_title("Configuration file", None, &theme, &density))
+                .child(info_tip(
+                    ("roblox-io", 0),
+                    "Import or export ClientAppSettings.json, copy validated JSON, or reset to Roblox defaults.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .flex()
@@ -1136,7 +1331,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(button(
                     "ff-import-file",
-                    "Import JSON file…",
+                    "Import JSON…",
                     ButtonVariant::Secondary,
                     busy,
                     false,
@@ -1146,7 +1341,7 @@ pub fn render(
                 ))
                 .child(button(
                     "ff-export-file",
-                    "Export JSON file…",
+                    "Export JSON…",
                     ButtonVariant::Secondary,
                     busy,
                     false,
@@ -1170,7 +1365,7 @@ pub fn render(
                 ))
                 .child(button(
                     "ff-reset-defaults",
-                    "Reset to Roblox defaults…",
+                    "Reset defaults…",
                     ButtonVariant::Danger,
                     busy || !loaded,
                     false,
@@ -1222,12 +1417,22 @@ pub fn render(
     let restore_target = selected_backup.clone();
 
     let backup_card = card(&theme, &density)
-        .child(section_title(
-            "FastFlag backups",
-            Some("Automatic snapshots are created before overwrites and resets. Up to 20 FastFlag backups are retained.".into()),
-            &theme,
-            &density,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(section_title("Backups", None, &theme, &density))
+                .child(info_tip(
+                    ("roblox-backups", 0),
+                    "Automatic snapshots are created before overwrites, saves, and resets. Up to 20 FastFlag backups are retained.",
+                    app.open_menu,
+                    &theme,
+                    &density,
+                    cx,
+                )),
+        )
         .child(
             div()
                 .flex()
@@ -1236,7 +1441,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(button(
                     "ff-backup-create",
-                    "Create backup",
+                    "Back up",
                     ButtonVariant::Primary,
                     busy || !loaded,
                     false,
@@ -1246,7 +1451,7 @@ pub fn render(
                 ))
                 .child(button(
                     "ff-backup-restore",
-                    "Restore backup…",
+                    "Restore…",
                     ButtonVariant::Danger,
                     busy || restore_target.is_none(),
                     false,
@@ -1268,6 +1473,7 @@ pub fn render(
                 )),
         )
         .child(settings_dropdown(
+            "FastFlags backup",
             OpenMenu::RobloxBackup,
             app.open_menu,
             &backup_option_refs,
@@ -1281,43 +1487,61 @@ pub fn render(
             },
         ));
 
+    let mut page = div()
+        .flex()
+        .flex_col()
+        .gap(px(density.section_gap))
+        .child(status_card);
+    if section == RobloxSection::Graphics {
+        page = page.child(graphics_card);
+    } else {
+        page = page.child(editor_card).child(io_card).child(backup_card);
+    }
     div()
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
-        .child(status_card)
-        .child(graphics_card)
-        .child(editor_card)
-        .child(io_card)
-        .child(backup_card)
+        .child(section_bar)
+        .child(section_content(
+            section,
+            page.into_any_element(),
+            cx.reduce_motion(),
+        ))
         .into_any_element()
 }
 
-fn preset_row(
-    label: &'static str,
-    description: &'static str,
-    control: impl IntoElement,
-    theme: &crate::theme::AppTheme,
-    density: &crate::theme::DensityTokens,
-) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(px(density.font_caption))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_secondary)
-                .child(label),
+fn section_content(
+    section: RobloxSection,
+    content: AnyElement,
+    reduced_motion: bool,
+) -> AnyElement {
+    let content = div().relative().min_w_0().child(content);
+    if reduced_motion {
+        return content.into_any_element();
+    }
+    content
+        .with_animation(
+            ("roblox-section-fade", section as usize),
+            Animation::new(Duration::from_millis(150))
+                .with_easing(|progress| 1.0 - (1.0 - progress).powi(3)),
+            |content, progress| content.opacity(0.8 + 0.2 * progress),
         )
-        .child(control)
-        .child(
-            div()
-                .text_size(px(density.font_caption))
-                .text_color(theme.text_muted)
-                .child(description),
-        )
+        .into_any_element()
+}
+
+fn switch_section(app: &mut RoLauncherApp, next: RobloxSection, cx: &mut Context<RoLauncherApp>) {
+    if app.customization.section == next {
+        return;
+    }
+    if app.customization.section == RobloxSection::Customization {
+        app.stop_sound_preview();
+    }
+    app.customization.section = next;
+    app.open_menu = None;
+    if let Some(scroll) = app.tab_scroll_handles.get(&crate::state::NavTab::Roblox) {
+        scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+    }
+    cx.notify();
 }
 
 fn format_entry_constraints(entry: &CatalogEntryView) -> String {

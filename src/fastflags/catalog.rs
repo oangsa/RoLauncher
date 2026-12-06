@@ -29,6 +29,16 @@ pub enum CompatibilitySource {
     OfficialPlayerAllowlist,
 }
 
+/// Empirical compatibility status against the current Roblox Player client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagRuntimeStatus {
+    VerifiedEffective,
+    AllowlistedUnverified,
+    DeprecatedOrRemoved,
+    IgnoredOnCurrentClient,
+}
+
 /// Metadata for a single allowlisted Roblox Player FastFlag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CatalogEntry {
@@ -41,6 +51,8 @@ pub struct CatalogEntry {
     pub caution: Option<&'static str>,
     pub preset_managed: bool,
     pub compatibility: CompatibilitySource,
+    pub runtime_status: FlagRuntimeStatus,
+    pub status_note: Option<&'static str>,
 }
 
 /// Serializable representation of a catalog entry for API/UI consumers.
@@ -58,6 +70,8 @@ pub struct CatalogEntryView {
     pub caution: Option<String>,
     pub preset_managed: bool,
     pub compatibility: CompatibilitySource,
+    pub runtime_status: FlagRuntimeStatus,
+    pub status_note: Option<String>,
 }
 
 impl From<&CatalogEntry> for CatalogEntryView {
@@ -84,6 +98,8 @@ impl From<&CatalogEntry> for CatalogEntryView {
             caution: entry.caution.map(str::to_string),
             preset_managed: entry.preset_managed,
             compatibility: entry.compatibility,
+            runtime_status: entry.runtime_status,
+            status_note: entry.status_note.map(str::to_string),
         }
     }
 }
@@ -94,19 +110,21 @@ const MSAA_ALLOWED: [i64; 4] = [0, 1, 2, 4];
 pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
     CatalogEntry {
         name: "DFFlagTextureQualityOverrideEnabled",
-        label: "Texture quality override enabled",
-        summary: "Enables manual texture mipmap quality override when paired with DFIntTextureQualityOverride.",
+        label: "Texture quality override enabled (removed)",
+        summary: "Legacy texture mipmap override toggle. Removed from current Roblox Player 0.749.",
         category: FlagCategory::Rendering,
         value_type: FlagValueType::Bool,
         restart_required: true,
-        caution: None,
-        preset_managed: true,
+        caution: Some("Removed in Roblox Player 0.749; setting this flag has no effect."),
+        preset_managed: false,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::DeprecatedOrRemoved,
+        status_note: Some("Removed from Roblox Player 0.749 binary and FVariables."),
     },
     CatalogEntry {
         name: "DFIntTextureQualityOverride",
-        label: "Texture quality level",
-        summary: "Selects texture resolution tier (0 = lowest, 3 = highest) when texture override is enabled.",
+        label: "Texture quality level (removed)",
+        summary: "Legacy texture resolution tier (0–3). Removed from current Roblox Player 0.749.",
         category: FlagCategory::Rendering,
         value_type: FlagValueType::Int {
             min: 0,
@@ -114,9 +132,11 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
             allowed: None,
         },
         restart_required: true,
-        caution: None,
-        preset_managed: true,
+        caution: Some("Removed in Roblox Player 0.749; setting this flag has no effect."),
+        preset_managed: false,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::DeprecatedOrRemoved,
+        status_note: Some("Removed from Roblox Player 0.749 binary and FVariables."),
     },
     CatalogEntry {
         name: "FIntDebugForceMSAASamples",
@@ -132,6 +152,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: Some("Loaded by Roblox 0.749; visual MSAA effect varies by experience."),
     },
     CatalogEntry {
         name: "DFFlagDisableDPIScale",
@@ -143,6 +165,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: Some("Loaded by Roblox 0.749; only observable on >100% Windows DPI displays."),
     },
     CatalogEntry {
         name: "FFlagHandleAltEnterFullscreenManually",
@@ -154,6 +178,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: Some("Loaded by Roblox 0.749; applies to D3D11 Alt+Enter mode."),
     },
     CatalogEntry {
         name: "FFlagDebugGraphicsPreferD3D11",
@@ -165,6 +191,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::VerifiedEffective,
+        status_note: Some("Verified on live Roblox Player 0.749 via graphics backend logs."),
     },
     CatalogEntry {
         name: "FFlagDebugGraphicsPreferVulkan",
@@ -176,17 +204,21 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::VerifiedEffective,
+        status_note: Some("Verified on live Roblox Player 0.749 (switches D3D11 to Vulkan)."),
     },
     CatalogEntry {
         name: "FFlagDebugGraphicsPreferOpenGL",
-        label: "Prefer OpenGL renderer",
-        summary: "Requests OpenGL graphics backend at client startup.",
+        label: "Prefer OpenGL renderer (ignored on Windows)",
+        summary: "Requests OpenGL graphics backend; Windows Roblox Player 0.749 falls back to Direct3D 11.",
         category: FlagCategory::Rendering,
         value_type: FlagValueType::Bool,
         restart_required: true,
-        caution: None,
-        preset_managed: true,
+        caution: Some("Ignored on Windows Roblox Player 0.749 (falls back to Direct3D 11)."),
+        preset_managed: false,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::IgnoredOnCurrentClient,
+        status_note: Some("Loaded from JSON on Windows 0.749, but client still initializes D3D11."),
     },
     CatalogEntry {
         name: "DFIntDebugFRMQualityLevelOverride",
@@ -202,6 +234,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: Some("Loaded by Roblox 0.749; quality scaling depends on in-game setting."),
     },
     CatalogEntry {
         name: "DFIntCSGLevelOfDetailSwitchingDistance",
@@ -217,6 +251,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "DFIntCSGLevelOfDetailSwitchingDistanceL12",
@@ -232,6 +268,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "DFIntCSGLevelOfDetailSwitchingDistanceL23",
@@ -247,6 +285,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "DFIntCSGLevelOfDetailSwitchingDistanceL34",
@@ -262,6 +302,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "FIntFRMMinGrassDistance",
@@ -277,6 +319,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "FIntFRMMaxGrassDistance",
@@ -292,6 +336,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "FIntGrassMovementReducedMotionFactor",
@@ -307,6 +353,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: None,
         preset_managed: true,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "FFlagDebugSkyGray",
@@ -318,6 +366,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         caution: Some("Debug rendering flag: replaces skyboxes with flat gray where supported."),
         preset_managed: false,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
     CatalogEntry {
         name: "DFFlagDebugPauseVoxelizer",
@@ -331,6 +381,8 @@ pub const ALLOWLIST_CATALOG: [CatalogEntry; 18] = [
         ),
         preset_managed: false,
         compatibility: CompatibilitySource::OfficialPlayerAllowlist,
+        runtime_status: FlagRuntimeStatus::AllowlistedUnverified,
+        status_note: None,
     },
 ];
 

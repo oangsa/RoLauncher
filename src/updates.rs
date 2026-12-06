@@ -143,6 +143,7 @@ pub async fn check(repository: &str, include_beta: bool) -> Result<UpdateView, S
     let repository = repository_or_default(repository);
     validate_repository(repository)?;
     let client = reqwest::Client::builder()
+        .use_rustls_tls()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))
         .user_agent(concat!("RoLauncher/", env!("CARGO_PKG_VERSION")))
@@ -307,7 +308,9 @@ mod tests {
         assert_eq!(repository_or_default(""), DEFAULT_REPOSITORY);
         assert!(version("1.10.0").unwrap() > version("1.9.9").unwrap());
         assert!(version("1.1.0-beta").is_err());
-        assert!(newer_than_current((1, 4, 0), "1.4.0-dev.123456abcdef").unwrap());
+        assert!(newer_than_current((3, 0, 0), "3.0.0-dev.123456abcdef").unwrap());
+        assert!(newer_than_current((3, 0, 0), "2.0.4").unwrap());
+        assert!(!newer_than_current((2, 0, 4), "3.0.0-dev.123456abcdef").unwrap());
         assert!(!newer_than_current((1, 3, 0), "1.4.0-dev.123456abcdef").unwrap());
         assert!(!newer_than_current((1, 4, 0), "1.4.0").unwrap());
         assert!(newer_than_current((1, 5, 0), "1.4.0-dev.123456abcdef").unwrap());

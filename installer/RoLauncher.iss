@@ -45,6 +45,9 @@ UsePreviousAppDir=yes
 
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
+#ifndef TestInstaller
+Name: browserlauncher; Description: "Register RoLauncher for Roblox browser links"; Flags: checkedonce
+#endif
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -56,9 +59,28 @@ Name: "{userdesktop}\RoLauncher"; Filename: "{app}\RoLauncher.exe"; Tasks: deskt
 #endif
 
 [Run]
+#ifndef TestInstaller
+Filename: "{app}\RoLauncher.exe"; Parameters: "--register-browser-launcher"; Tasks: browserlauncher; Flags: waituntilterminated
+#endif
 Filename: "{app}\RoLauncher.exe"; Description: "Launch RoLauncher"; Flags: nowait postinstall skipifsilent
 
 [Code]
+#ifndef TestInstaller
+function InitializeUninstall(): Boolean;
+var
+  Launcher: String;
+  ExitCode: Integer;
+begin
+  Launcher := ExpandConstant('{app}\RoLauncher.exe');
+  Result := not FileExists(Launcher);
+  if not Result then
+    if Exec(Launcher, '--restore-browser-launcher', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+      Result := ExitCode = 0;
+  if not Result then
+    MsgBox('RoLauncher could not restore the previous browser launcher. Close RoLauncher and retry uninstall.', mbError, MB_OK);
+end;
+#endif
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExistingMS, ExistingLS, NewMS, NewLS: Cardinal;
