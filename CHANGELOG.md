@@ -1,6 +1,6 @@
 # Changelog
 
-## [3.0.0] — Unreleased
+## [3.0.0] — 2026-12-07
 
 - Added a native Roblox bootstrapper with verified downloads, Managed updates, repair, and a download cache.
 - Added Official, Managed, and verified External launch modes. Fresh profiles start in Managed, and upgrades retain their prior selection.
