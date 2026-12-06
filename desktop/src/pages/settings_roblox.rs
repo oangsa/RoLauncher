@@ -14,8 +14,11 @@ use crate::domain::fastflags::{
     format_flags_json,
 };
 use crate::state::{ActiveModal, ConfirmAction, ConfirmModal, OpenMenu, RobloxSection};
-use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px};
+use gpui::{
+    Animation, AnimationExt, AnyElement, ClipboardItem, Context, Window, div, prelude::*, px,
+};
 use std::collections::HashSet;
+use std::time::Duration;
 
 pub fn render(
     app: &mut RoLauncherApp,
@@ -50,7 +53,11 @@ pub fn render(
             .flex_col()
             .gap(px(density.section_gap))
             .child(section_bar)
-            .child(super::settings_roblox_client::render(app, window, cx))
+            .child(section_content(
+                section,
+                super::settings_roblox_client::render(app, window, cx),
+                cx.reduce_motion(),
+            ))
             .into_any_element();
     }
 
@@ -60,8 +67,10 @@ pub fn render(
             .flex_col()
             .gap(px(density.section_gap))
             .child(section_bar)
-            .child(super::settings_roblox_customization::render(
-                app, window, cx,
+            .child(section_content(
+                section,
+                super::settings_roblox_customization::render(app, window, cx),
+                cx.reduce_motion(),
             ))
             .into_any_element();
     }
@@ -1482,14 +1491,46 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
-        .child(section_bar)
         .child(status_card);
     if section == RobloxSection::Graphics {
         page = page.child(graphics_card);
     } else {
         page = page.child(editor_card).child(io_card).child(backup_card);
     }
-    page.into_any_element()
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(density.section_gap))
+        .child(section_bar)
+        .child(section_content(
+            section,
+            page.into_any_element(),
+            cx.reduce_motion(),
+        ))
+        .into_any_element()
+}
+
+fn section_content(
+    section: RobloxSection,
+    content: AnyElement,
+    reduced_motion: bool,
+) -> AnyElement {
+    let content = div().relative().min_w_0().child(content);
+    if reduced_motion {
+        return content.into_any_element();
+    }
+    content
+        .with_animation(
+            ("roblox-section-slide", section as usize),
+            Animation::new(Duration::from_millis(150))
+                .with_easing(|progress| 1.0 - (1.0 - progress).powi(3)),
+            |content, progress| {
+                content
+                    .left(px(12.0 * (1.0 - progress)))
+                    .opacity(0.8 + 0.2 * progress)
+            },
+        )
+        .into_any_element()
 }
 
 fn switch_section(app: &mut RoLauncherApp, next: RobloxSection, cx: &mut Context<RoLauncherApp>) {
