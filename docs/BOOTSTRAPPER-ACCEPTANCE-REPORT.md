@@ -391,11 +391,11 @@ The baseline Supervisor suite in the restricted runner reported 412 passes, 17 f
 
 The owner deferred investigation of the Windows bugchecks and reports no similar disruption during normal use. The affected host has third-party kernel-level injection software, which may have contributed. Rapid Player startup and shutdown may have exposed an existing driver race. Both causes remain hypotheses, and attribution to either RoLauncher or the injector is unconfirmed.
 
-The existing minidumps stay local. Current-build native acceptance requires a stable Windows host without the injector. Use normal Play, Start, Stop, and recovery workflows. Stop native testing on any host that bugchecks and preserve its evidence.
+The existing minidumps stay local. The owner later authorized paced authenticated account checks on the affected host and reserved Browser Play for their own testing. Remaining release acceptance still calls for a stable Windows environment without the injector. Stop native testing on any host that bugchecks and preserve its evidence.
 
 ### Current-build native gates
 
-All rows below still need evidence from the rebuilt candidate on the clean host. Record the source revision, development version, and executable SHA256 before starting.
+The table defines the evidence required for the rebuilt candidate. Current authenticated results are recorded below. Record the source revision, development version, and executable SHA256 before further testing.
 
 | Area | Evidence required |
 |---|---|
@@ -405,6 +405,18 @@ All rows below still need evidence from the rebuilt candidate on the clean host.
 | Saved session and conflicts | A linked account with an expired saved sign-in keeps playing. Duplicate Start, Retry, Restart, bulk Start, profile launch, and recovery are suppressed only for the matching live account. |
 | Multi-account and remaining 3.0 gates | Supported overlap, stock updater and handoff, the 60-minute session, and unresolved release/security gates from the consolidated matrix. |
 | TaskScheduler | Observe naturally occurring failures separately. If one occurs, record the Player log marker, exit code, and bounded Supervisor recovery outcome. |
+
+### Authenticated native checks
+
+The owner-authorized trials used the packaged `3.0.0-dev.d424dbdc5f54` Supervisor, two supplied test accounts, and a disposable single-instance profile. Official, Managed, and selected External each connected after one verified dispatch and stopped with no Player remaining. Both accounts connected across the sequential trials. Supported overlap remains open.
+
+The Official test script misread the account list. The Supervisor journal confirmed connection and exit, and the account database confirmed Stop. The first External settings request combined incompatible fields and was rejected before dispatch. The corrected External selection passed.
+
+Managed Auto Rejoin connected one verified replacement after a controlled exit. Stop during the next recovery backoff left zero new dispatches over 18 seconds. Restart during backoff created a new generation and one connected replacement, then Stop reconciled it.
+
+The normal close and in-game controls did not complete an exit in the test, so recovery used paced, separately verified exits of the owned fixture only. All eight native dispatches connected. No TaskScheduler fatal, new Windows bugcheck, or surviving test Player was observed during these trials.
+
+Browser Play with RoLauncher open and closed remains with the owner. Live successor handoff, linked and unlinked browser recognition, username resolution, expired saved sign-in, and the browser-account conflict matrix still need native evidence. The deterministic tests cover their corresponding Supervisor logic.
 
 ### Deterministic follow-up verification
 
@@ -433,7 +445,7 @@ Source-secret, license, source-policy, versioning, and release governance checks
 
 | Gate | Recommendation | Evidence still required |
 |---|---|---|
-| Development merge | **NO-GO** | Current-build native lifecycle and browser acceptance. |
+| Development merge | **NO-GO** | Browser acceptance and remaining native lifecycle gates, including supported overlap and successor handoff. |
 | Managed default | **NO-GO** | Clean-host Managed startup and recovery evidence, including the historical TaskScheduler risk. |
 | Production release | **NO-GO** | Remaining 3.0 native, package, and security acceptance gates. |
 | Premium synchronization | **NO-GO** | Accepted Free baseline and separately verified Premium integration. |

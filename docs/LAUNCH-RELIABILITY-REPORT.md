@@ -630,12 +630,26 @@ The historical Player TaskScheduler fatal remains a separate startup issue. Cont
 
 Measured the packaged `3.0.0-dev.d424dbdc5f54` Supervisor headless with an empty profile. Each phase used 20 one-second samples. The active phase made 20 loopback Resource Monitor requests after one warmup, with zero failures.
 
-| Metric | Idle median / p95 | Resource polling median / p95 |
-|---|---:|---:|
-| CPU share of machine | 0.000% / 0.000% | 0.129% / 0.130% |
-| Working set | 11.219 / 11.219 MiB | 17.027 / 17.656 MiB |
-| Private memory | 2.227 / 2.227 MiB | 7.043 / 7.684 MiB |
-| Resource sampler | — | 9 / 16 ms |
-| Loopback request | — | 1.959 / 3.605 ms |
+The active native phase sampled one connected Managed Player for 12 seconds. All 12 loopback requests succeeded and returned one owned Player. Memory and CPU figures measure the Supervisor process.
 
-Active sampling exercised a shared Resource Monitor with no Players. The measurements leave live log discovery, adaptive polling during recovery, and sustained multi-Player costs open. The conflict check skips log discovery when the current process scan has no unowned candidates. It reuses a log cursor only after fresh Windows ownership verification identifies the same file.
+| Metric | Idle median / p95 | Polling, empty profile median / p95 | Polling, one owned Player median / p95 |
+|---|---:|---:|---:|
+| CPU share of machine | 0.000% / 0.000% | 0.129% / 0.130% | 0.129% / 0.519% |
+| Working set | 11.219 / 11.219 MiB | 17.027 / 17.656 MiB | 35.250 / 35.922 MiB |
+| Private memory | 2.227 / 2.227 MiB | 7.043 / 7.684 MiB | 12.293 / 12.969 MiB |
+| Resource sampler | — | 9 / 16 ms | 11.5 / 14 ms |
+| Loopback request | — | 1.959 / 3.605 ms | 2.812 / 24.037 ms |
+
+The samples leave adaptive polling during recovery, live monitor-only log discovery, and sustained multi-Player costs open. The conflict check skips log discovery when the current process scan has no unowned candidates. It reuses a log cursor only after fresh Windows ownership verification identifies the same file.
+
+### December 6 authenticated follow-up timing
+
+Eight paced dispatches on the owner-authorized host covered Official, Managed, and External Starts and Managed recovery. All eight verified ownership and connected. The sample included no concurrent Players and no historical TaskScheduler fatal.
+
+| Stage | Median | p95 | Samples | Failures |
+|---|---:|---:|---:|---:|
+| Dispatch submission to verified ownership | 9.01 ms | 442.09 ms | 8 | 0 |
+| Direct spawn receipt to verified ownership | 0.32 ms | 0.69 ms | 8 | 0 |
+| Dispatch submission to first connection | 14.29 s | 23.63 s | 8 | 0 |
+
+The dispatch-to-ownership tail included Windows process startup. The receipt-to-verification stage stayed below 1 ms in this sample. The mixed-mode trial has a different workload from the earlier matched Official comparison. [Current native acceptance](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#authenticated-native-checks)
