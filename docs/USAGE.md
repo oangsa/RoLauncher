@@ -112,8 +112,9 @@ The **Settings → Roblox → Customization** loading screen shows preparation a
 
 ## Browser registration
 
-- Fresh interactive setup preselects **Register RoLauncher for Roblox browser links**. Clear it to keep the current registration. Silent updates skip this task.
+- Fresh setup selects **Register RoLauncher for Roblox browser links** by default. Interactive setup lets you clear it. Silent setup uses the selected tasks, including remembered choices on upgrade. `/TASKS=""` omits registration and `/TASKS=browserlauncher` explicitly selects it.
 - In **Settings → Roblox → Client**, enabling browser integration saves the prior registration. Disabling it or uninstalling restores entries RoLauncher still owns.
+- With registration enabled, running setup with the registration task selected repairs missing entries and refreshes the RoLauncher path. Repair can reclaim a verified stock Roblox handler and refuses to replace a third-party handler.
 - Check **Settings → Apps → Default apps** in Windows if links open elsewhere. RoLauncher's saved preference tracks its registration request.
 
 ## Roblox FastFlags and graphics
@@ -124,7 +125,8 @@ Under **Settings → Roblox**:
 - Use the **FastFlag editor** to search, add, edit, or import/export JSON validated against Roblox Player's 18-flag allowlist.
 - **Gray sky** and **Pause voxel lighting** expose allowlisted rendering overrides. Their effects depend on the Player version. Choose **Roblox default** to clear an override.
 - Unsupported imported flags stay in a reviewable draft instead of applying silently.
-- Enable **Sync to Roblox ClientSettings** to write `ClientAppSettings.json` atomically while preserving unrelated keys and creating backups.
+- Regular sync stops when it detects external edits after the last apply or a conflicting enabled renderer. Import the external settings for review, or choose **Back up & overwrite** to apply your flags and keep unrelated JSON keys. A selected Direct3D 11, Vulkan, or OpenGL renderer removes conflicting enabled preferences for the other renderers. Malformed JSON requires explicit **Back up & replace**.
+- Sync saves the original file bytes before merging an existing file on first apply, applying over external changes or renderer conflicts, or replacing malformed JSON. Backup failure stops the write. FastFlags backup restore creates a pre-restore backup and restores saved flags and the sync setting. It restores raw file bytes when the backup has sync off and matches the active installation. A sync-enabled backup reapplies its flags through the merge rules.
 - Settings apply globally to the active Roblox installation at client startup; running clients keep startup flags until restarted.
 
 ## Backups and data
@@ -147,7 +149,7 @@ Use `--data-dir FOLDER` for a custom folder.
 - Updates check at startup and every six hours; manual checks live in **Settings → Updates**.
 - **Download → Relaunch** verifies the installer, backs up data, installs, and reopens. Roblox stays open.
 - **Include beta updates** defaults off. Versions 1.0.0/1.1.0 must first install a later stable version to gain this option.
-- **Rich Presence** defaults on. Discord shows the most recently joined Roblox experience with its name, available artwork, and elapsed time. Turn it off in **Settings → Discord**.
+- **Rich Presence** defaults on. Discord shows RoLauncher while its desktop is running and switches to the most recently joined Roblox experience, with its name, available artwork, and elapsed time. It starts with a generic activity while looking up experience details. Turn it off in **Settings → Discord** to clear activity. Full RoLauncher shutdown also clears activity.
 - For alerts, save a text-channel webhook in **Settings → Discord**, enable notifications, then **Send test**.
 - Saved webhooks show dots: untouched keeps the URL, a new URL replaces it, and **Remove webhook** clears it.
 - Delivery is best effort; **Recent activity** also shows alerts locally. Bot commands include `/action`, `/status-register`, `/resources`, and `/resources-register` ([1.5.0 notes](RELEASE-1.5.0.md#bot-setup)).
