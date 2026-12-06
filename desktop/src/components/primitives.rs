@@ -15,6 +15,7 @@ pub enum ButtonVariant {
     Secondary,
     Danger,
     Subtle,
+    Selected,
 }
 
 /// Semantic severity tone for inline alerts and feedback banners.
@@ -265,6 +266,12 @@ pub fn button_surface(
             theme.text_secondary,
             gpui::transparent_black(),
         ),
+        ButtonVariant::Selected => (
+            theme.accent_subtle,
+            theme.accent_subtle,
+            theme.text_primary,
+            theme.border_focus,
+        ),
     };
 
     let px_pad = if compact_override {
@@ -289,7 +296,7 @@ pub fn button_surface(
         .px(px(px_pad))
         .rounded(px(8.0))
         .border_1()
-        .border_color(if disabled {
+        .border_color(if disabled && variant != ButtonVariant::Selected {
             theme.border_subtle
         } else {
             border
@@ -739,7 +746,7 @@ struct SegmentedControl<F: Fn(String, &mut Window, &mut App) + 'static> {
 }
 
 impl<F: Fn(String, &mut Window, &mut App) + 'static> RenderOnce for SegmentedControl<F> {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let Self {
             id,
             options,
@@ -753,12 +760,9 @@ impl<F: Fn(String, &mut Window, &mut App) + 'static> RenderOnce for SegmentedCon
         let height = px(density.control_h + 4.0);
         let padding = px(density.control_pad + 2.0);
         let gap = px(4.0);
-        let mut left = px(0.0);
-        let mut selection = None;
         let font_size = px(density.font_body);
         let font = window.text_style().font();
-        let mut row = div().relative().flex().items_center().gap(gap).h(height);
-        let mut buttons = Vec::with_capacity(options.len());
+        let mut row = div().flex().items_center().gap(gap).h(height);
         for (idx, (value, label)) in options.into_iter().enumerate() {
             let active = value == selected;
             let run = gpui::TextRun {
@@ -778,15 +782,15 @@ impl<F: Fn(String, &mut Window, &mut App) + 'static> RenderOnce for SegmentedCon
                 .ceil()
                 + padding * 2.0
                 + px(2.0);
-            if active {
-                selection = Some((left, width));
-            }
-            left += width + gap;
             let on_select = on_select.clone();
-            buttons.push(text_button(
+            row = row.child(text_button(
                 button_surface(
                     (id, idx),
-                    ButtonVariant::Subtle,
+                    if active {
+                        ButtonVariant::Selected
+                    } else {
+                        ButtonVariant::Subtle
+                    },
                     disabled,
                     false,
                     &theme,
@@ -803,45 +807,11 @@ impl<F: Fn(String, &mut Window, &mut App) + 'static> RenderOnce for SegmentedCon
                 .w(width)
                 .flex_shrink_0()
                 .px(padding)
-                .rounded(px(5.0))
-                .when(active && !disabled, |button| {
-                    button.text_color(theme.text_primary)
-                }),
+                .rounded(px(5.0)),
                 disabled,
                 label,
                 density.font_body,
             ));
-        }
-        if let Some((left, width)) = selection {
-            let highlight = div()
-                .absolute()
-                .top_0()
-                .h(height)
-                .rounded(px(5.0))
-                .border_1()
-                .border_color(theme.border_focus)
-                .bg(theme.accent_subtle);
-            let highlight = if cx.reduce_motion() {
-                highlight.left(left).w(width).into_any_element()
-            } else {
-                let spring = || SpringAnimation::new(SpringConfig::new(1600.0, 80.0, 1.0));
-                div()
-                    .absolute()
-                    .top_0()
-                    .h(height)
-                    .child(highlight.left_0().with_spring(
-                        "segmented-highlight-width",
-                        spring().to(width).with_epsilon(0.25),
-                        |highlight, width| highlight.w(width),
-                    ))
-                    .with_spring(
-                        "segmented-highlight-position",
-                        spring().to(left).with_epsilon(0.25),
-                        |position, left| position.left(left),
-                    )
-                    .into_any_element()
-            };
-            row = row.child(highlight);
         }
         div()
             .id(id)
@@ -855,7 +825,7 @@ impl<F: Fn(String, &mut Window, &mut App) + 'static> RenderOnce for SegmentedCon
             .border_1()
             .border_color(theme.border_subtle)
             .bg(theme.bg_input)
-            .child(row.children(buttons))
+            .child(row)
     }
 }
 
