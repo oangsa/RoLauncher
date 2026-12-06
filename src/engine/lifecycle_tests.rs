@@ -7368,6 +7368,10 @@ async fn group_d_six_account_multi_instance_isolation_and_fairness() {
             {
                 break;
             }
+            // An in-flight scan can finish after the first clock advance.
+            // Drive the discovery interval until a fresh scan has reconciled all three.
+            *now_cell.lock().unwrap() += Duration::from_millis(250);
+            engine.0.wake.notify_waiters();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

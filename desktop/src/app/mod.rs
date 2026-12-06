@@ -5,7 +5,10 @@ mod launch_screen;
 
 use crate::api::ApiClient;
 use crate::bootstrap::Bootstrap;
-use crate::components::primitives::{BannerTone, ButtonVariant, banner, button, icon, icon_button};
+use crate::components::primitives::{
+    BannerTone, ButtonVariant, banner, button, icon, icon_button, press_button,
+};
+use crate::components::scroll::scroll_y;
 use crate::components::text_input::{TextInput, TextInputOptions, UiStyleGlobal};
 use crate::components::thumbnail::ThumbnailCache;
 use crate::dialogs;
@@ -29,8 +32,8 @@ use crate::theme::{AppTheme, DensityTokens};
 use crate::updater::downloader::{CachedInstaller, update_cache_dir};
 use crate::updater::handoff::consume_recent_handoff_results;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, ScrollHandle,
-    Window, actions, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyBinding, Render,
+    ScrollHandle, SpringAnimation, SpringConfig, Window, actions, div, prelude::*, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -573,37 +576,39 @@ impl RoLauncherApp {
 
         if animations_enabled() {
             self.tab_anim_progress = 0.0;
-            self.tab_anim_started = Some(Instant::now());
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(16))
-                        .await;
-                    let keep_going = this
-                        .update(cx, |app, cx| {
-                            let Some(started) = app.tab_anim_started else {
-                                app.tab_anim_progress = 1.0;
-                                return false;
-                            };
-                            let elapsed = started.elapsed().as_secs_f32() / 0.14;
-                            if elapsed >= 1.0 {
-                                app.tab_anim_progress = 1.0;
-                                app.tab_anim_started = None;
-                                cx.notify();
-                                false
-                            } else {
-                                app.tab_anim_progress = 1.0 - (1.0 - elapsed).powi(3);
-                                cx.notify();
-                                true
-                            }
-                        })
-                        .unwrap_or(false);
-                    if !keep_going {
-                        break;
+            let already_animating = self.tab_anim_started.replace(Instant::now()).is_some();
+            if !already_animating {
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let keep_going = this
+                            .update(cx, |app, cx| {
+                                let Some(started) = app.tab_anim_started else {
+                                    app.tab_anim_progress = 1.0;
+                                    return false;
+                                };
+                                let elapsed = started.elapsed().as_secs_f32() / 0.18;
+                                if elapsed >= 1.0 {
+                                    app.tab_anim_progress = 1.0;
+                                    app.tab_anim_started = None;
+                                    cx.notify();
+                                    false
+                                } else {
+                                    app.tab_anim_progress = 1.0 - (1.0 - elapsed).powi(3);
+                                    cx.notify();
+                                    true
+                                }
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
                     }
-                }
-            })
-            .detach();
+                })
+                .detach();
+            }
         } else {
             self.tab_anim_progress = 1.0;
             self.tab_anim_started = None;
@@ -710,25 +715,40 @@ impl RoLauncherApp {
         density: &DensityTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut nav = div().flex().flex_col().gap(px(4.0));
+        let row_gap = 3.0;
+        let section_h = 28.0;
+        let tab_h = 36.0;
+        let tab_radius = 7.0;
+        let mut y = 0.0;
+        let mut active_y = 0.0;
+        let mut rows = Vec::new();
         let mut last_section = "";
         for (idx, tab) in NavTab::ALL.iter().copied().enumerate() {
             let section = tab.section();
             if section != last_section {
                 last_section = section;
-                nav = nav.child(
+                y += section_h + row_gap;
+                rows.push(
                     div()
-                        .pt(px(16.0))
-                        .pb(px(8.0))
-                        .px(px(12.0))
+                        .h(px(section_h))
+                        .flex()
+                        .items_end()
+                        .pb(px(5.0))
+                        .px(px(10.0))
                         .text_size(px(density.font_caption))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child(section),
+                        .child(section)
+                        .into_any_element(),
                 );
             }
             let active = self.active_tab == tab;
-            nav = nav.child(
+            if active {
+                active_y = y;
+            }
+            y += tab_h + row_gap;
+            let font_size = density.font_body;
+            rows.push(press_button(
                 div()
                     .id(("nav-tab", idx))
                     .role(gpui::Role::Button)
@@ -738,17 +758,12 @@ impl RoLauncherApp {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
-                    .h(px(density.control_h))
-                    .px(px(13.0))
-                    .rounded(px(12.0))
+                    .h(px(tab_h))
+                    .px(px(10.0))
+                    .rounded(px(tab_radius))
                     .border_1()
-                    .border_color(if active {
-                        theme.border_subtle
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .when(active, |row| row.bg(theme.bg_selected))
+                    .border_color(gpui::transparent_black())
+                    .aria_selected(active)
                     .hover(|row| {
                         if active {
                             row
@@ -758,58 +773,91 @@ impl RoLauncherApp {
                     })
                     .focus(|row| row.border_color(theme.border_focus))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
-                    .when(active, |row| {
-                        row.child(
+                    .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx))),
+                false,
+                move |scale| {
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(9.0))
+                        .child(
                             div()
-                                .absolute()
-                                .left(px(3.0))
-                                .top(gpui::relative(0.5))
-                                .mt(px(-9.0))
-                                .w(px(3.0))
-                                .h(px(18.0))
-                                .rounded(px(2.0))
-                                .bg(theme.nav_marker),
+                                .w(px(20.0))
+                                .flex()
+                                .justify_center()
+                                .child(icon(tab.glyph(), 16.0 * scale)),
                         )
-                    })
-                    .child(
-                        div()
-                            .w(px(20.0))
-                            .flex()
-                            .justify_center()
-                            .child(icon(tab.glyph(), 16.0)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .child(tab.label()),
-                    ),
-            );
+                        .child(
+                            div()
+                                .text_size(px(font_size * scale))
+                                .font_weight(if active {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .child(tab.label()),
+                        )
+                },
+            ));
         }
+        let highlight = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(px(tab_h))
+            .rounded(px(tab_radius))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_selected)
+            .flex()
+            .items_center()
+            .pl(px(3.0))
+            .child(
+                div()
+                    .w(px(3.0))
+                    .h(px(18.0))
+                    .rounded(px(2.0))
+                    .bg(theme.nav_marker),
+            );
+        let highlight = if animations_enabled() {
+            // Critically damped so the highlight settles without overshooting the selected row.
+            highlight
+                .with_spring(
+                    "sidebar-highlight",
+                    SpringAnimation::new(SpringConfig::new(1600.0, 80.0, 1.0))
+                        .to(px(active_y))
+                        .with_epsilon(0.25),
+                    |highlight, y| highlight.top(y),
+                )
+                .into_any_element()
+        } else {
+            highlight.top(px(active_y)).into_any_element()
+        };
+        let nav = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(row_gap))
+            .child(highlight)
+            .children(rows);
 
         div()
             .w(px(density.sidebar_width))
             .flex_shrink_0()
             .h_full()
-            .p(px(12.0))
-            .child(
+            .p(px(density.card_pad))
+            .child(scroll_y(
                 div()
                     .id("sidebar-nav-scroll")
                     .h_full()
-                    .px(px(10.0))
-                    .py(px(12.0))
-                    .rounded(px(16.0))
+                    .p(px(8.0))
+                    .rounded(px(10.0))
                     .border_1()
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_sidebar)
-                    .overflow_y_scroll()
                     .child(nav),
-            )
+            ))
             .into_any_element()
     }
 
@@ -923,6 +971,7 @@ impl Focusable for RoLauncherApp {
 
 impl Render for RoLauncherApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        cx.set_reduce_motion(!animations_enabled());
         let theme = self.theme(window);
         let density = self.density();
         let active_tab = self.active_tab;
@@ -932,6 +981,7 @@ impl Render for RoLauncherApp {
             .or_default()
             .clone();
 
+        let workspace_pad = density.card_pad;
         let anim_p = self.tab_anim_progress.clamp(0.0, 1.0);
         let slide_y = (1.0 - anim_p) * 6.0;
         let opacity = 0.78 + 0.22 * anim_p;
@@ -981,16 +1031,16 @@ impl Render for RoLauncherApp {
             .flex_col()
             .child(
                 div()
-                    .px(px(28.0))
-                    .pt(px(22.0))
-                    .pb(px(14.0))
+                    .px(px(workspace_pad))
+                    .pt(px(density.card_pad))
+                    .pb(px(density.item_gap))
                     .flex()
                     .items_center()
                     .gap(px(16.0))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(28.0))
+                            .text_size(px(density.font_title))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("RoLauncher"),
                     )
@@ -1017,30 +1067,52 @@ impl Render for RoLauncherApp {
                     )),
             )
             .when_some(update_notice, |main, notice| {
-                main.child(div().px(px(28.0)).pb(px(18.0)).child(notice))
+                main.child(
+                    div()
+                        .px(px(workspace_pad))
+                        .pb(px(density.section_gap))
+                        .child(notice),
+                )
             })
             .when_some(coordination_banner, |main, warning| {
-                main.child(div().px(px(28.0)).pb(px(12.0)).child(warning))
+                main.child(
+                    div()
+                        .px(px(workspace_pad))
+                        .pb(px(density.item_gap))
+                        .child(warning),
+                )
             })
             .when_some(feedback_banner, |main, feedback| {
-                main.child(div().px(px(28.0)).pb(px(12.0)).child(feedback))
+                main.child(
+                    div()
+                        .px(px(workspace_pad))
+                        .pb(px(density.item_gap))
+                        .child(feedback),
+                )
             })
             .child(
-                div()
-                    .id("main-page-scroll")
-                    .track_scroll(&scroll_handle)
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .px(px(28.0))
-                    .pb(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(density.section_gap))
-                            .child(div().pt(px(slide_y)).opacity(opacity).child(page_content)),
-                    ),
+                scroll_y(
+                    div()
+                        .id(("main-page-scroll", active_tab as usize))
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .px(px(workspace_pad))
+                                .pb(px(workspace_pad))
+                                .gap(px(density.section_gap))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .top(px(slide_y))
+                                        .opacity(opacity)
+                                        .child(page_content),
+                                ),
+                        ),
+                )
+                .with_handle(scroll_handle),
             );
 
         div()
@@ -1080,6 +1152,7 @@ impl Render for RoLauncherApp {
                             | OpenMenu::RobloxAddCatalogFlag
                             | OpenMenu::RobloxBackup
                             | OpenMenu::RobloxCustomizationBackup
+                            | OpenMenu::RobloxInstallMode
                     )
                 ) {
                     this.open_menu = None;

@@ -178,14 +178,17 @@ impl RoLauncherApp {
 
         // Seed game metadata cache from saved game profiles and trigger missing lookups (max 4 concurrent).
         for gp in &snap.game_profiles {
-            if !gp.game_name.trim().is_empty() {
-                self.game_cache.resolved.insert(
-                    gp.target.place_id,
-                    crate::domain::models::GameLookupResponse {
+            if !gp.game_name.trim().is_empty()
+                && (gp.thumbnail_url.is_some()
+                    || gp.game_name != format!("Place {}", gp.target.place_id))
+            {
+                self.game_cache
+                    .resolved
+                    .entry(gp.target.place_id)
+                    .or_insert_with(|| crate::domain::models::GameLookupResponse {
                         name: gp.game_name.clone(),
                         thumbnail_url: gp.thumbnail_url.clone(),
-                    },
-                );
+                    });
             }
         }
         let missing_places: Vec<u64> = snap
@@ -694,55 +697,6 @@ impl RoLauncherApp {
         .detach();
     }
 
-    /// Looks up live place metadata & thumbnail preview inside GameEditor.
-    pub fn fetch_game_preview_for_modal(
-        &mut self,
-        place_id: u64,
-        seq: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let api = self.api.clone();
-        cx.spawn(async move |this, cx| {
-            let res = api.game_details(place_id).await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(meta) => {
-                    app.game_cache.resolved.insert(place_id, meta.clone());
-                    let mut thumb_to_load = None;
-                    if let ActiveModal::GameEditor(ge) = &mut app.modal
-                        && ge.lookup_seq == seq
-                    {
-                        ge.looking_up = false;
-                        if ge.name_input.read(cx).text().trim().is_empty() {
-                            ge.name_input
-                                .update(cx, |ti, cx| ti.set_text(meta.name.clone(), cx));
-                        }
-                        ge.lookup_status =
-                            Some(format!("Resolved Place {place_id} · {}", meta.name));
-                        thumb_to_load = meta.thumbnail_url.clone();
-                        ge.lookup = Some(meta);
-                        ge.error = None;
-                    }
-                    if let Some(url) = thumb_to_load {
-                        app.thumbnails.clear_failed(&url);
-                        app.ensure_thumbnail_loaded(url, cx);
-                    }
-                    cx.notify();
-                }
-                Err(err) => {
-                    if let ActiveModal::GameEditor(ge) = &mut app.modal
-                        && ge.lookup_seq == seq
-                    {
-                        ge.looking_up = false;
-                        ge.lookup_status = None;
-                        ge.error = Some(err);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// Validates and saves edits from the single-account editor dialog.
     pub fn submit_account_editor(&mut self, clear_target: bool, cx: &mut Context<Self>) {
         let ActiveModal::AccountEditor(ae) = &self.modal else {
@@ -880,10 +834,13 @@ impl RoLauncherApp {
 
     /// Validates and saves a created or edited game profile.
     pub fn submit_game_editor(&mut self, cx: &mut Context<Self>) {
-        let ActiveModal::GameEditor(ge) = &self.modal else {
+        if self.saving {
+            return;
+        }
+        let ActiveModal::GameEditor(ge) = &mut self.modal else {
             return;
         };
-        let profile = match game_editor::build_game_profile(ge, cx) {
+        let mut profile = match game_editor::build_game_profile(ge, cx) {
             Ok(p) => p,
             Err(err) => {
                 if let ActiveModal::GameEditor(ge) = &mut self.modal {
@@ -893,11 +850,26 @@ impl RoLauncherApp {
                 return;
             }
         };
+        let place = profile.target.place_id;
+        let cached = self.game_cache.resolved.get(&place).cloned();
+        let failed = ge.preview_place == Some(place) && ge.preview_failed;
+        let pending = ge
+            .preview_task
+            .take()
+            .filter(|_| ge.preview_place == Some(place));
         self.saving = true;
         self.busy = true;
         cx.notify();
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
+            let metadata = if cached.is_some() || failed {
+                cached
+            } else if let Some(task) = pending {
+                task.await
+            } else {
+                api.game_details(place).await.ok()
+            };
+            game_editor::apply_metadata(&mut profile, metadata);
             let res = api.save_game_profile(&profile).await;
             let _ = this.update(cx, |app, cx| {
                 app.saving = false;
@@ -2972,50 +2944,15 @@ impl RoLauncherApp {
         cx: &mut Context<Self>,
     ) {
         let api = self.api.clone();
-        self.busy = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = api.install_bootstrapper(prefer_official_migration).await;
-            let _ = this.update(cx, |app, cx| {
-                app.busy = false;
-                match res {
-                    Ok(progress) => {
-                        if let Some(view) = app.bootstrapper.view.as_mut() {
-                            view.progress = progress;
-                            view.health = "in_progress".to_string();
-                        }
-                        app.start_bootstrapper_progress_poll(cx);
-                    }
-                    Err(err) => app.show_error(err, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_bootstrapper_operation(
+            async move { api.install_bootstrapper(prefer_official_migration).await },
+            cx,
+        );
     }
 
     pub fn start_bootstrapper_repair(&mut self, cx: &mut Context<Self>) {
         let api = self.api.clone();
-        self.busy = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = api.repair_bootstrapper().await;
-            let _ = this.update(cx, |app, cx| {
-                app.busy = false;
-                match res {
-                    Ok(progress) => {
-                        if let Some(view) = app.bootstrapper.view.as_mut() {
-                            view.progress = progress;
-                            view.health = "in_progress".to_string();
-                        }
-                        app.start_bootstrapper_progress_poll(cx);
-                    }
-                    Err(err) => app.show_error(err, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_bootstrapper_operation(async move { api.repair_bootstrapper().await }, cx);
     }
 
     pub fn confirm_reinstall_roblox(&mut self, cx: &mut Context<Self>) {
@@ -3030,14 +2967,27 @@ impl RoLauncherApp {
     }
 
     pub fn reinstall_roblox_confirmed(&mut self, cx: &mut Context<Self>) {
-        self.modal = ActiveModal::None;
         let api = self.api.clone();
+        self.run_bootstrapper_operation(async move { api.reinstall_bootstrapper().await }, cx);
+    }
+
+    fn run_bootstrapper_operation(
+        &mut self,
+        request: impl std::future::Future<
+            Output = Result<crate::domain::bootstrapper::BootstrapperProgressView, String>,
+        > + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = true;
+        self.bootstrapper.starting = true;
+        self.modal = ActiveModal::RobloxOperation;
+        self.open_menu = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = api.reinstall_bootstrapper().await;
+            let res = request.await;
             let _ = this.update(cx, |app, cx| {
                 app.busy = false;
+                app.bootstrapper.starting = false;
                 match res {
                     Ok(progress) => {
                         if let Some(view) = app.bootstrapper.view.as_mut() {
@@ -3046,7 +2996,16 @@ impl RoLauncherApp {
                         }
                         app.start_bootstrapper_progress_poll(cx);
                     }
-                    Err(err) => app.show_error(err, cx),
+                    Err(err) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = crate::domain::bootstrapper::BootstrapperProgressView {
+                                phase: "failed".into(),
+                                error: Some(err.clone()),
+                                ..Default::default()
+                            };
+                        }
+                        app.show_error(err, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -3054,15 +3013,39 @@ impl RoLauncherApp {
         .detach();
     }
 
+    pub fn open_bootstrapper_progress(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.modal = ActiveModal::RobloxOperation;
+        if self
+            .bootstrapper
+            .view
+            .as_ref()
+            .is_some_and(|view| view.progress.is_active())
+        {
+            self.start_bootstrapper_progress_poll(cx);
+        }
+        cx.notify();
+    }
+
     pub fn cancel_bootstrapper_operation(&mut self, cx: &mut Context<Self>) {
+        if self.bootstrapper.cancel_pending {
+            return;
+        }
+        self.bootstrapper.cancel_pending = true;
+        self.bootstrapper.progress_error = None;
+        cx.notify();
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
             let res = api.cancel_bootstrapper().await;
             let _ = this.update(cx, |app, cx| {
-                if let Ok(progress) = res
-                    && let Some(view) = app.bootstrapper.view.as_mut()
-                {
-                    view.progress = progress;
+                app.bootstrapper.cancel_pending = false;
+                match res {
+                    Ok(progress) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = progress;
+                        }
+                    }
+                    Err(error) => app.bootstrapper.progress_error = Some(error),
                 }
                 cx.notify();
             });
@@ -3108,6 +3091,7 @@ impl RoLauncherApp {
             return;
         }
         self.bootstrapper.polling = true;
+        self.bootstrapper.progress_error = None;
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
             loop {
@@ -3142,8 +3126,10 @@ impl RoLauncherApp {
                             cx.notify();
                             active
                         }
-                        Err(_) => {
+                        Err(error) => {
                             app.bootstrapper.polling = false;
+                            app.bootstrapper.progress_error = Some(error);
+                            cx.notify();
                             false
                         }
                     })

@@ -2,7 +2,7 @@
 
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::menu::{info_tip, settings_dropdown};
-use crate::components::primitives::{ButtonVariant, button, card, section_title};
+use crate::components::primitives::{ButtonVariant, button, card, section_title, settings_row};
 use crate::state::{ActiveModal, ConfirmAction, ConfirmModal, OpenMenu};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
@@ -29,6 +29,7 @@ pub fn render(
         .map(|name| (name.as_str(), name.as_str()))
         .collect();
     let backup_picker = settings_dropdown(
+        "Backup",
         OpenMenu::SettingsBackup,
         app.open_menu,
         &options,
@@ -118,9 +119,9 @@ pub fn render(
                     on_action(cx, |this, _w, cx| this.refresh_backups(cx)),
                 )),
         )
-        .child(div().flex().flex_col().gap(px(4.0)).child(
-            div().text_size(px(density.font_caption)).text_color(theme.text_secondary).child("Backup"),
-        ).child(backup_picker));
+        .child(settings_row(
+            "Backup to restore", "", None, backup_picker, &theme, &density,
+        ));
 
     div()
         .flex()

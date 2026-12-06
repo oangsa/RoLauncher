@@ -22,6 +22,7 @@ commands = []
 imported_cookies = []
 profiles = []
 game_profiles = []
+bootstrapper_progress = dict(phase="idle")
 close_to_tray = True
 game_settings = dict(server_selection="smart", join_type="random")
 backups = []
@@ -189,7 +190,14 @@ class Fixture(BaseHTTPRequestHandler):
             time.sleep(1.5)
         elif self.path.startswith("/v1/resources"):
             self.reply(_fixture_resources_snapshot())
+        elif self.path == "/v1/games/123": self.reply(dict(name="Private fixture", thumbnail_url=None))
         elif self.path.startswith("/v1/games/"): self.reply(dict(name="Fixture game", thumbnail_url=None))
+        elif self.path == "/v1/settings/bootstrapper":
+            self.reply(dict(
+                install_mode="managed", progress=bootstrapper_progress, active_installation={},
+                health="in_progress" if bootstrapper_progress["phase"] == "downloading" else "not_installed",
+            ))
+        elif self.path == "/v1/settings/bootstrapper/progress": self.reply(bootstrapper_progress)
         elif self.path == "/v1/profiles": self.reply(profiles)
         elif self.path == "/v1/backups": self.reply(backups)
         elif self.path.startswith("/v1/activity"):
@@ -221,9 +229,16 @@ class Fixture(BaseHTTPRequestHandler):
         elif self.path == "/v1/test/import-count": self.reply(len(imported_cookies))
         else: self.reply({}, 404)
     def do_POST(self):
+        global bootstrapper_progress
         commands.append(self.path)
         data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         body = json.loads(data) if data else None
+        if self.path == "/v1/settings/bootstrapper/install":
+            bootstrapper_progress = dict(phase="downloading", cancellable=True, total_bytes=2048, bytes_downloaded=1024)
+            self.reply(bootstrapper_progress); return
+        if self.path == "/v1/settings/bootstrapper/cancel":
+            bootstrapper_progress = dict(phase="cancelled", message="Operation cancelled.")
+            self.reply(bootstrapper_progress); return
         if self.path.startswith("/v1/settings/discord/bot/"):
             action = self.path.rsplit("/", 1)[-1]
             bot.update(connection_state="offline" if action == "stop" else "online", status="Bot stopped." if action == "stop" else "Connected.")

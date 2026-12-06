@@ -504,3 +504,13 @@ The controlled external recovery confirmed the initial Player's intentional exit
 | Fatal timestamp | `2026-12-05T17:37:19.017Z` |
 | Player log SHA256 | `7f3bc32d597fe042e92b257c8f0a8a7b09ce31fd1045b921f14fd9530ecfd397` |
 | Supervisor journal | `120 process_exit_confirmed`, `121 recovery_scheduled`, `135 launch_submitted`, `143 launch_ownership_verified`, `152 process_exit_confirmed` |
+
+## RoLauncher 3.0.0 candidate evidence
+
+Candidate `3.0.0-dev.3e6a3215bcff` uses source `78c4eb3c365e7bea609153aad7f2d873e6288cba`. The packaged Supervisor imported two authorized sessions through its normal API into a disposable profile with native multi-instance disabled. The current campaign reused the public experience from the previous comparison.
+
+Managed install and repair both reached Ready using deployment `version-a6be0dc9d0dd480e`. Its Player executable matched the SHA256 of the Official and Froststrap copies. The existing Froststrap installation had local graphics configuration, so the stock comparison left it untouched.
+
+The first Managed trial produced one Supervisor dispatch and verified process ownership after two Start commands. Player log `2A13A_last.log` matched the test account and destination, showed flag fetch and successful flag loading, initialized D3D11, and logged connection acceptance. SHA256 `86210cbc64f2558a27ac8fd8aa773ba65bebcba1d5c79aeef9354c8ef645bf88`.
+
+The tool session ended before the Supervisor recorded connection or verified Stop. The Player log had no historical fatal marker. This trial leaves launch-path attribution, real Auto Rejoin from the TaskScheduler fatal, and steady-state resource measurements open. [Consolidated acceptance matrix](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#rolauncher-300-release-readiness)

@@ -9,6 +9,7 @@ use crate::domain::cookie_batch::parse_cookie_lines;
 use crate::domain::filter::matches_account;
 use crate::domain::resources::sort_instances;
 use crate::platform::appearance::{AppearancePreference, load_appearance};
+use crate::platform::window::initial_window_bounds;
 use crate::state::{ActiveModal, CustomizationCategory, NavTab, OpenMenu, RobloxSection};
 use crate::updater::downloader::CachedInstaller as DownloadedInstaller;
 use gpui::{AnyWindowHandle, AsyncApp, Context, WeakEntity, Window, px, size};
@@ -116,7 +117,7 @@ async fn run_fastflags_engine_smoke(
     // Exercise all 12 tabs across desktop and minimum responsive viewports.
     win_handle
         .update(cx, |_, window, _cx| {
-            window.resize(size(px(1020.0), px(780.0)));
+            window.resize(size(px(840.0), px(590.0)));
             window.refresh();
         })
         .map_err(|e| e.to_string())?;
@@ -578,19 +579,47 @@ async fn run_full_smoke(
         )?;
     }
 
-    // Current-page click retains scroll offset.
+    // Wheel input scrolls smoothly and clicking the current page retains the offset.
     this.update(cx, |app, cx| app.switch_tab(NavTab::Dashboard, cx))
         .map_err(|e| e.to_string())?;
     cx.background_executor()
         .timer(Duration::from_millis(60))
         .await;
-    this.update(cx, |app, cx| {
-        if let Some(handle) = app.tab_scroll_handles.get(&NavTab::Dashboard) {
-            handle.set_offset(gpui::point(px(0.0), px(-120.0)));
-        }
-        app.switch_tab(NavTab::Dashboard, cx);
+    let handle = this
+        .read_with(cx, |app, _| {
+            app.tab_scroll_handles[&NavTab::Dashboard].clone()
+        })
+        .map_err(|e| e.to_string())?;
+    let expected_y = win_handle
+        .update(cx, |_, window, cx| {
+            let expected_y = -(6.0 * window.line_height()).min(handle.max_offset().y);
+            window.dispatch_event(
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: handle.bounds().origin + gpui::point(px(48.0), px(72.0)),
+                    delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -6.0)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            expected_y
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        expected_y < px(-10.0),
+        "Dashboard should have content below the viewport.",
+    )?;
+    if crate::platform::appearance::animations_enabled() {
+        check(
+            handle.offset().y > expected_y,
+            "Wheel input jumped to its destination before animating.",
+        )?;
+    }
+    wait_until(cx, Duration::from_secs(2), |_| {
+        (handle.offset().y - expected_y).abs() < px(1.0)
     })
-    .map_err(|e| e.to_string())?;
+    .await?;
+    this.update(cx, |app, cx| app.switch_tab(NavTab::Dashboard, cx))
+        .map_err(|e| e.to_string())?;
     cx.background_executor()
         .timer(Duration::from_millis(40))
         .await;
@@ -607,7 +636,7 @@ async fn run_full_smoke(
         &format!("Clicking active Dashboard tab must retain scroll offset (got {retained_y})."),
     )?;
 
-    // Resize checks across wide (1700x940) and minimum (1020x780) bounds for every destination.
+    // Exercise wide and minimum bounds before the remaining interaction checks.
     win_handle
         .update(cx, |_, window, _cx| {
             window.resize(size(px(1700.0), px(940.0)));
@@ -619,7 +648,7 @@ async fn run_full_smoke(
         .await;
     win_handle
         .update(cx, |_, window, _cx| {
-            window.resize(size(px(1020.0), px(780.0)));
+            window.resize(size(px(840.0), px(590.0)));
             window.refresh();
         })
         .map_err(|e| e.to_string())?;
@@ -637,12 +666,13 @@ async fn run_full_smoke(
         .update(cx, |_, window, _| window.viewport_size())
         .map_err(|e| e.to_string())?;
     check(
-        f32::from(min_vp.width) >= 980.0 && f32::from(min_vp.height) >= 700.0,
-        &format!("Minimum window viewport collapsed unexpectedly: {min_vp:?}"),
+        (px(820.0)..=px(860.0)).contains(&min_vp.width)
+            && (px(540.0)..=px(610.0)).contains(&min_vp.height),
+        &format!("Window could not resize to the compact minimum: {min_vp:?}"),
     )?;
     win_handle
-        .update(cx, |_, window, _cx| {
-            window.resize(size(px(1280.0), px(820.0)));
+        .update(cx, |_, window, cx| {
+            window.resize(initial_window_bounds(cx).0.get_bounds().size);
             window.refresh();
         })
         .map_err(|e| e.to_string())?;
@@ -1163,25 +1193,47 @@ async fn run_full_smoke(
     // 7. Saved Games create/edit + Account saved-game assignment + Presets lookup filters & review/apply.
     this.update(cx, |app, cx| app.switch_tab(NavTab::Games, cx))
         .map_err(|e| e.to_string())?;
+    let place_input = win_handle
+        .update(cx, |_, window, cx| {
+            this.update(cx, |app, cx| {
+                crate::dialogs::game_editor::open(app, None, window, cx);
+                match &app.modal {
+                    ActiveModal::GameEditor(ge) => Some(ge.place_input.clone()),
+                    _ => None,
+                }
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
+        .ok_or("Saved game editor did not open.")?;
     win_handle
         .update(cx, |_, window, cx| {
-            let _ = this.update(cx, |app, cx| {
-                crate::dialogs::game_editor::open(app, None, window, cx);
-                if let ActiveModal::GameEditor(ge) = &mut app.modal {
-                    ge.name_input
-                        .update(cx, |ti, cx| ti.set_text("Private fixture", cx));
-                    ge.place_input.update(cx, |ti, cx| ti.set_text("123", cx));
-                }
-                app.submit_game_editor(cx);
+            place_input.update(cx, |input, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(input, None, "123", window, cx);
             });
         })
+        .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(4), |cx| {
+        this.read_with(cx, |app, _| app.game_cache.resolved.contains_key(&123))
+            .unwrap_or(false)
+    })
+    .await?;
+    if let Some(dir) = std::env::var_os("ROLAUNCHER_UI_SYNC_CAPTURE_DIR") {
+        let path = PathBuf::from(dir).join("add-saved-game.png");
+        let _ = win_handle.update(cx, |_, window, _| capture_window_png(window, &path));
+    }
+    this.update(cx, |app, cx| app.submit_game_editor(cx))
         .map_err(|e| e.to_string())?;
     wait_not_busy(this, cx).await?;
     wait_until(cx, Duration::from_secs(4), |cx| {
         this.read_with(cx, |app, _| {
-            app.snapshot
-                .as_ref()
-                .is_some_and(|s| s.game_profiles.iter().any(|g| g.name == "Private fixture"))
+            app.snapshot.as_ref().is_some_and(|s| {
+                s.game_profiles.iter().any(|g| {
+                    g.name == "Private fixture"
+                        && g.game_name == "Private fixture"
+                        && g.target.place_id == 123
+                })
+            })
         })
         .unwrap_or(false)
     })
@@ -1411,10 +1463,57 @@ async fn run_full_smoke(
     this.update(cx, |app, cx| app.switch_tab(NavTab::Roblox, cx))
         .map_err(|e| e.to_string())?;
     wait_until(cx, Duration::from_secs(6), |cx| {
-        this.read_with(cx, |app, _| app.fastflags.loaded)
+        this.read_with(cx, |app, _| app.fastflags.loaded && app.bootstrapper.loaded)
             .unwrap_or(false)
     })
     .await?;
+
+    this.update(cx, |app, cx| {
+        app.customization.section = RobloxSection::Client;
+        app.start_bootstrapper_install(false, cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(4), |cx| {
+        this.read_with(cx, |app, _| {
+            matches!(app.modal, ActiveModal::RobloxOperation)
+                && app
+                    .bootstrapper
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.progress.is_active())
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+    if let Some(dir) = std::env::var_os("ROLAUNCHER_UI_SYNC_CAPTURE_DIR") {
+        cx.background_executor()
+            .timer(Duration::from_millis(160))
+            .await;
+        let path = PathBuf::from(dir).join("roblox-operation.png");
+        let _ = win_handle.update(cx, |_, window, _| capture_window_png(window, &path));
+    }
+    this.update(cx, |app, cx| {
+        app.close_modal_clearing_secrets(cx);
+        app.customization.section = RobloxSection::Graphics;
+        app.open_bootstrapper_progress(cx);
+        app.cancel_bootstrapper_operation(cx);
+    })
+    .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(4), |cx| {
+        this.read_with(cx, |app, _| {
+            matches!(app.modal, ActiveModal::RobloxOperation)
+                && !app.bootstrapper.polling
+                && app
+                    .bootstrapper
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.progress.phase == "cancelled")
+        })
+        .unwrap_or(false)
+    })
+    .await?;
+    this.update(cx, |app, cx| app.close_modal_clearing_secrets(cx))
+        .map_err(|e| e.to_string())?;
 
     this.update(cx, |app, cx| {
         crate::domain::fastflags::apply_msaa_preset(
@@ -1744,6 +1843,12 @@ async fn run_full_smoke(
     check(tip_open, "Contextual info_tip menu should open cleanly.")?;
 
     if let Some(cap_dir) = sync_cap_dir.as_ref() {
+        win_handle
+            .update(cx, |_, window, cx| {
+                window.resize(initial_window_bounds(cx).0.get_bounds().size);
+                window.refresh();
+            })
+            .map_err(|e| e.to_string())?;
         cx.background_executor()
             .timer(Duration::from_millis(160))
             .await;
@@ -1838,9 +1943,8 @@ async fn run_full_smoke(
 fn capture_window_png(window: &Window, dest: &std::path::Path) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
-
     use windows_sys::Win32::Storage::Xps::PrintWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
     let Some(hwnd) = crate::platform::window::hwnd_from_window(window) else {
         let _ = std::fs::write(

@@ -3,7 +3,8 @@
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::menu::{info_tip, settings_dropdown};
 use crate::components::primitives::{
-    BannerTone, ButtonVariant, badge, banner, button, card, checkbox, section_title,
+    BannerTone, ButtonVariant, badge, banner, button, card, section_title, settings_checkbox,
+    settings_row, settings_rows,
 };
 use crate::domain::bootstrapper::{UpdateBootstrapperRequest, format_bytes, phase_label};
 use crate::state::OpenMenu;
@@ -90,7 +91,8 @@ pub fn render(
         .map(|v| format!("Active launch target: {v}"))
         .unwrap_or_else(|| "No active Roblox launch target detected".to_string());
 
-    let mode_dropdown = div().w(px(220.0)).child(settings_dropdown(
+    let mode_dropdown = settings_dropdown(
+        "Launch client",
         OpenMenu::RobloxInstallMode,
         app.open_menu,
         &[
@@ -124,7 +126,7 @@ pub fn render(
                 cx,
             );
         },
-    ));
+    );
 
     let install_btn_label = if view.health == "update_available" {
         "Update"
@@ -165,38 +167,15 @@ pub fn render(
                         .when(!is_external, |row| row.child(badge(health_label, h_fg, h_bg, h_border, &density))),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(density.font_body))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_primary)
-                            .child("Launch client"),
-                        )
-                        .child(info_tip(
-                            ("client-mode-tip", 0),
-                            "Choose stock Roblox, the copy managed by RoLauncher, or an installed Player from another launcher. Browser defaults stay separate.",
-                            app.open_menu,
-                            &theme,
-                            &density,
-                            cx,
-                        )),
-                )
-                .child(mode_dropdown),
-        )
+        .child(settings_row(
+            "Launch client",
+            "Choose the Roblox installation RoLauncher uses to launch games.",
+            Some(info_tip(
+                ("client-mode-tip", 0), "Windows manages browser defaults separately.",
+                app.open_menu, &theme, &density, cx,
+            ).into_any_element()),
+            mode_dropdown, &theme, &density,
+        ))
         .when(is_external, |card| {
             card.child(info_row(
                 "Player executable",
@@ -208,12 +187,13 @@ pub fn render(
                 !loaded || busy || in_progress, false, &theme, &density,
                 on_action(cx, |this, _w, cx| this.choose_external_roblox_player(cx)),
             ))
-            .child(checkbox(
-                "client-external-configuration", view.apply_external_configuration,
-                Some("Apply RoLauncher configuration".into()),
+            .child(settings_checkbox(
+                "client-external-configuration", "Apply RoLauncher configuration",
+                "Update this client through its launcher. Restore earlier overrides from backups before turning this off.",
+                None, view.apply_external_configuration,
                 !loaded || busy || in_progress || view.active_installation.active_version.is_none(),
                 &theme, &density,
-                on_action(cx, |this, _w, cx| {
+                on_action(cx, |this, _, cx| {
                     let enabled = this.bootstrapper.view.as_ref().is_some_and(|view| view.apply_external_configuration);
                     this.update_bootstrapper(UpdateBootstrapperRequest {
                         apply_external_configuration: Some(!enabled),
@@ -221,8 +201,6 @@ pub fn render(
                     }, cx);
                 }),
             ))
-            .child(div().text_size(px(density.font_caption)).text_color(theme.text_secondary)
-                .child("Update this client through its launcher. Restore earlier overrides from backups before turning off configuration changes."))
         })
         .when(!is_external, |card| card
         .child(info_row("Managed version", &installed_ver_text, &theme, &density))
@@ -346,108 +324,39 @@ pub fn render(
                 }),
         ));
 
-    let mut root = div()
-        .flex()
-        .flex_col()
-        .gap(px(density.section_gap))
-        .child(install_card);
-
-    if !is_external && progress.phase != "idle" {
-        let pct = (progress.fraction() * 100.0).round() as u32;
-        let detail = if progress.total_bytes > 0 {
-            format!(
-                "{} / {} · {}/{} packages ({pct}%)",
-                format_bytes(progress.bytes_downloaded),
-                format_bytes(progress.total_bytes),
-                progress.packages_done,
-                progress.packages_total
-            )
-        } else if progress.packages_total > 0 {
-            format!(
-                "{}/{} packages ({pct}%)",
-                progress.packages_done, progress.packages_total
-            )
-        } else {
-            progress.message.clone()
-        };
-
-        let mut prog_card = card(&theme, &density)
-            .child(
+    let install_card = install_card.when(
+        !is_external && !progress.phase.is_empty() && progress.phase != "idle",
+        |card| {
+            card.child(
                 div()
                     .flex()
-                    .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(section_title(
-                        phase_label(&progress.phase),
-                        Some(detail.into()),
-                        &theme,
-                        &density,
-                    ))
-                    .when(progress.cancellable, |row| {
-                        row.child(button(
-                            "client-op-cancel",
-                            "Cancel",
-                            ButtonVariant::Secondary,
-                            false,
-                            false,
-                            &theme,
-                            &density,
-                            on_action(cx, |this, _w, cx| {
-                                this.cancel_bootstrapper_operation(cx);
-                            }),
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(8.0))
-                    .rounded(px(4.0))
-                    .bg(theme.bg_surface_elevated)
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .overflow_hidden()
+                    .gap(px(density.item_gap))
                     .child(
                         div()
-                            .h_full()
-                            .w(gpui::relative(progress.fraction().max(if in_progress {
-                                0.04
-                            } else {
-                                0.0
-                            })))
-                            .bg(if progress.error.is_some() {
-                                theme.danger
-                            } else if progress.phase == "ready" {
-                                theme.success
-                            } else {
-                                theme.accent
-                            }),
-                    ),
+                            .text_color(theme.text_secondary)
+                            .child(phase_label(&progress.phase)),
+                    )
+                    .child(button(
+                        "client-show-progress",
+                        if in_progress {
+                            "View progress"
+                        } else {
+                            "View operation details"
+                        },
+                        ButtonVariant::Secondary,
+                        false,
+                        false,
+                        &theme,
+                        &density,
+                        on_action(cx, |this, _, cx| {
+                            this.open_bootstrapper_progress(cx);
+                        }),
+                    )),
             )
-            .when_some(progress.current_package.clone(), |c, pkg| {
-                c.child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .text_color(theme.text_muted)
-                        .child(format!("Current package: {pkg}")),
-                )
-            })
-            .when_some(progress.error.clone(), |c, err| {
-                c.child(banner(
-                    "client-prog-err",
-                    BannerTone::Danger,
-                    err,
-                    None,
-                    None,
-                    &theme,
-                    &density,
-                ))
-            });
-        let _ = &mut prog_card;
-        root = root.child(prog_card);
-    }
+        },
+    );
 
     let cache_text = format!(
         "{} cached packages ({})",
@@ -455,82 +364,68 @@ pub fn render(
         format_bytes(view.cache.total_bytes)
     );
 
+    let auto_update = (!is_external).then(|| {
+        settings_checkbox(
+            "client-auto-update",
+            "Automatically update Roblox on launch",
+            "Checks official Roblox versions before launch and updates supported installations.",
+            None,
+            view.auto_update,
+            !loaded || busy || in_progress,
+            &theme,
+            &density,
+            on_action(cx, |this, _, cx| {
+                let next = !this
+                    .bootstrapper
+                    .view
+                    .as_ref()
+                    .is_some_and(|v| v.auto_update);
+                this.update_bootstrapper(
+                    UpdateBootstrapperRequest {
+                        auto_update: Some(next),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }),
+        )
+    });
+    let protocol = settings_checkbox(
+        "client-protocol-reg", "Register RoLauncher for Roblox browser links",
+        "Windows Default apps controls which application opens Roblox links.",
+        Some(info_tip(
+            ("client-protocol-tip", 0),
+            "Turning this off restores the previous registration where RoLauncher still owns it.",
+            app.open_menu, &theme, &density, cx,
+        ).into_any_element()),
+        view.protocol_registration_enabled, !loaded || busy || in_progress, &theme, &density,
+        on_action(cx, |this, _, cx| {
+            let next = !this.bootstrapper.view.as_ref().is_some_and(|v| v.protocol_registration_enabled);
+            this.update_bootstrapper(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(next), ..Default::default()
+            }, cx);
+        }),
+    );
+    let cache = settings_row(
+        "Download cache",
+        cache_text,
+        None,
+        button(
+            "client-clear-cache",
+            "Clear cache",
+            ButtonVariant::Secondary,
+            !loaded || busy || in_progress || view.cache.file_count == 0,
+            false,
+            &theme,
+            &density,
+            on_action(cx, |this, _, cx| this.confirm_clear_bootstrapper_cache(cx)),
+        ),
+        &theme,
+        &density,
+    );
     let options_card = card(&theme, &density)
         .child(section_title("Updates, Cache & Protocol", None, &theme, &density))
-        .when(!is_external, |card| card.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(checkbox(
-                    "client-auto-update",
-                    view.auto_update,
-                    Some("Automatically update managed Roblox on launch".into()),
-                    !loaded || busy || in_progress,
-                    &theme,
-                    &density,
-                    on_action(cx, move |this, _w, cx| {
-                        let next = !this
-                            .bootstrapper
-                            .view
-                            .as_ref()
-                            .is_some_and(|v| v.auto_update);
-                        this.update_bootstrapper(
-                            UpdateBootstrapperRequest {
-                                auto_update: Some(next),
-                                ..Default::default()
-                            },
-                            cx,
-                        );
-                    }),
-                ))
-                .child(info_tip(
-                    ("client-auto-update-tip", 0),
-                    "Checks official Roblox versions before launch. When enabled, RoLauncher updates Managed installations or runs the verified Official installer where supported.",
-                    app.open_menu,
-                    &theme,
-                    &density,
-                    cx,
-                )),
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(checkbox(
-                    "client-protocol-reg",
-                    view.protocol_registration_enabled,
-                    Some("Register RoLauncher for Roblox browser links".into()),
-                    !loaded || busy || in_progress,
-                    &theme,
-                    &density,
-                    on_action(cx, move |this, _w, cx| {
-                        let next = !this
-                            .bootstrapper
-                            .view
-                            .as_ref()
-                            .is_some_and(|v| v.protocol_registration_enabled);
-                        this.update_bootstrapper(
-                            UpdateBootstrapperRequest {
-                                protocol_registration_enabled: Some(next),
-                                ..Default::default()
-                            },
-                            cx,
-                        );
-                    }),
-                ))
-                .child(info_tip(
-                    ("client-protocol-tip", 0),
-                    "Register RoLauncher for Roblox browser links. Windows Default apps controls which application opens links. Turning this off restores the prior registration where RoLauncher still owns it.",
-                    app.open_menu,
-                    &theme,
-                    &density,
-                    cx,
-                )),
-        )
+        .child(settings_rows(auto_update.into_iter().chain([protocol, cache]), &theme, &density))
         .when(
             view.protocol_registration_enabled && view.protocol_registration_owned != Some(true),
             |row| {
@@ -565,36 +460,15 @@ pub fn render(
                     ))
                 })
             },
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(density.font_body))
-                        .text_color(theme.text_secondary)
-                        .child(format!("Download cache: {cache_text}")),
-                )
-                .child(button(
-                    "client-clear-cache",
-                    "Clear cache",
-                    ButtonVariant::Secondary,
-                    !loaded || busy || in_progress || view.cache.file_count == 0,
-                    false,
-                    &theme,
-                    &density,
-                    on_action(cx, |this, _w, cx| {
-                        this.confirm_clear_bootstrapper_cache(cx);
-                    }),
-                )),
         );
 
-    root.child(options_card).into_any_element()
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(density.section_gap))
+        .child(install_card)
+        .child(options_card)
+        .into_any_element()
 }
 
 fn info_row(

@@ -4,7 +4,7 @@ use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::menu::{info_tip, settings_dropdown};
 use crate::components::primitives::{
     BannerTone, ButtonVariant, badge, banner, button, card, checkbox, section_title,
-    segmented_control,
+    segmented_control, settings_checkbox, settings_row, settings_rows,
 };
 use crate::domain::fastflags::{
     CatalogEntryView, DpiScalingPreset, FrmQualityPreset, FullscreenPreset, GraphicsPresetsView,
@@ -196,37 +196,30 @@ pub fn render(
                         )),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(checkbox(
-                    "roblox-ff-sync-toggle",
-                    app.fastflags.draft_sync_enabled,
-                    Some("Sync with Roblox".into()),
-                    busy || !loaded,
-                    &theme,
-                    &density,
-                    on_action(cx, |this, _w, cx| {
-                        this.fastflags.draft_sync_enabled = !this.fastflags.draft_sync_enabled;
-                        cx.notify();
-                    }),
-                ))
-                .child(info_tip(
+        .child(settings_checkbox(
+            "roblox-ff-sync-toggle",
+            "Sync with Roblox",
+            "Writes supported flags to the active Roblox configuration.",
+            Some(
+                info_tip(
                     ("roblox-sync", 0),
-                    if advanced {
-                        format!("{status_message} Frame cap: Roblox Settings › Maximum Framerate.")
-                    } else {
-                        "Writes allowlisted flags to the active Player configuration. Set the frame cap in Roblox Settings › Maximum Framerate.".into()
-                    },
+                    "Set the frame cap in Roblox Settings › Maximum Framerate.",
                     app.open_menu,
                     &theme,
                     &density,
                     cx,
-                )),
-        )
+                )
+                .into_any_element(),
+            ),
+            app.fastflags.draft_sync_enabled,
+            busy || !loaded,
+            &theme,
+            &density,
+            on_action(cx, |this, _, cx| {
+                this.fastflags.draft_sync_enabled = !this.fastflags.draft_sync_enabled;
+                cx.notify();
+            }),
+        ))
         .child(
             div()
                 .text_size(px(density.font_caption))
@@ -510,183 +503,191 @@ pub fn render(
         ));
     }
 
-    let graphics_card = graphics_card
-        .child(preset_row(
-            "Anti-aliasing (MSAA)",
-            "Controls multisample edge smoothing.",
-            settings_dropdown(
-                OpenMenu::RobloxMsaa,
-                app.open_menu,
-                msaa_options,
-                presets.msaa.key(),
-                busy || !loaded,
+    let graphics_card = graphics_card.child(settings_rows(
+        [
+            settings_row(
+                "Anti-aliasing (MSAA)",
+                "Controls multisample edge smoothing.",
+                None,
+                settings_dropdown(
+                    "Anti-aliasing (MSAA)",
+                    OpenMenu::RobloxMsaa,
+                    app.open_menu,
+                    msaa_options,
+                    presets.msaa.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_msaa_preset(
+                            &mut this.fastflags.draft_flags,
+                            MsaaPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
                 &theme,
                 &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_msaa_preset(&mut this.fastflags.draft_flags, MsaaPreset::from_key(&val));
-                    this.sync_json_editor_from_draft(cx);
-                },
             ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ))
-        .child(preset_row(
-            "Rendering backend",
-            "Selects preferred graphics API at Roblox startup.",
-            settings_dropdown(
-                OpenMenu::RobloxRenderer,
-                app.open_menu,
-                renderer_options,
-                if presets.renderer == RendererPreset::OpenGL {
-                    "custom"
-                } else {
-                    presets.renderer.key()
-                },
-                busy || !loaded,
+            settings_row(
+                "Rendering backend",
+                "Selects preferred graphics API at Roblox startup.",
+                None,
+                settings_dropdown(
+                    "Rendering backend",
+                    OpenMenu::RobloxRenderer,
+                    app.open_menu,
+                    renderer_options,
+                    if presets.renderer == RendererPreset::OpenGL {
+                        "custom"
+                    } else {
+                        presets.renderer.key()
+                    },
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_renderer_preset(
+                            &mut this.fastflags.draft_flags,
+                            RendererPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
                 &theme,
                 &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_renderer_preset(
-                        &mut this.fastflags.draft_flags,
-                        RendererPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
             ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ))
-        .child(preset_row(
-            "Display scaling",
-            "Prevents Windows display scaling from reducing render resolution.",
-            settings_dropdown(
-                OpenMenu::RobloxDpi,
-                app.open_menu,
-                dpi_options,
-                presets.dpi_scaling.key(),
-                busy || !loaded,
+            settings_row(
+                "Display scaling",
+                "Prevents Windows display scaling from reducing render resolution.",
+                None,
+                settings_dropdown(
+                    "Display scaling",
+                    OpenMenu::RobloxDpi,
+                    app.open_menu,
+                    dpi_options,
+                    presets.dpi_scaling.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_dpi_preset(
+                            &mut this.fastflags.draft_flags,
+                            DpiScalingPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
                 &theme,
                 &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_dpi_preset(
-                        &mut this.fastflags.draft_flags,
-                        DpiScalingPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
             ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ))
-        .child(preset_row(
-            "Fullscreen behavior",
-            "Controls Alt+Enter exclusive Direct3D 11 vs borderless fullscreen.",
-            settings_dropdown(
-                OpenMenu::RobloxFullscreen,
-                app.open_menu,
-                fullscreen_options,
-                presets.fullscreen.key(),
-                busy || !loaded,
+            settings_row(
+                "Fullscreen behavior",
+                "Controls Alt+Enter exclusive Direct3D 11 vs borderless fullscreen.",
+                None,
+                settings_dropdown(
+                    "Fullscreen behavior",
+                    OpenMenu::RobloxFullscreen,
+                    app.open_menu,
+                    fullscreen_options,
+                    presets.fullscreen.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_fullscreen_preset(
+                            &mut this.fastflags.draft_flags,
+                            FullscreenPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
                 &theme,
                 &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_fullscreen_preset(
-                        &mut this.fastflags.draft_flags,
-                        FullscreenPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
             ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ))
-        .child(preset_row(
-            "Quality override (FRM)",
-            "Locks quality and may affect draw distance.",
-            settings_dropdown(
-                OpenMenu::RobloxFrmQuality,
-                app.open_menu,
-                &frm_option_refs,
-                &frm_key,
-                busy || !loaded,
+            settings_row(
+                "Quality override (FRM)",
+                "Locks quality and may affect draw distance.",
+                None,
+                settings_dropdown(
+                    "Quality override (FRM)",
+                    OpenMenu::RobloxFrmQuality,
+                    app.open_menu,
+                    &frm_option_refs,
+                    &frm_key,
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_frm_preset(
+                            &mut this.fastflags.draft_flags,
+                            FrmQualityPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
                 &theme,
                 &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_frm_preset(
-                        &mut this.fastflags.draft_flags,
-                        FrmQualityPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
             ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ))
-        .child(preset_row(
-            "CSG mesh detail",
-            "Sets mesh detail distances in studs.",
-            settings_dropdown(
-                OpenMenu::RobloxMeshDetail,
-                app.open_menu,
-                mesh_options,
-                presets.mesh_detail.key(),
-                busy || !loaded,
+            settings_row(
+                "CSG mesh detail",
+                "Sets mesh detail distances in studs.",
+                None,
+                settings_dropdown(
+                    "CSG mesh detail",
+                    OpenMenu::RobloxMeshDetail,
+                    app.open_menu,
+                    mesh_options,
+                    presets.mesh_detail.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_mesh_preset(
+                            &mut this.fastflags.draft_flags,
+                            MeshDetailPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
                 &theme,
                 &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_mesh_preset(
-                        &mut this.fastflags.draft_flags,
-                        MeshDetailPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
             ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ))
-        .child(preset_row(
-            "Terrain grass",
-            "Reduces grass wind animation or hides terrain grass.",
-            settings_dropdown(
-                OpenMenu::RobloxGrass,
-                app.open_menu,
-                grass_options,
-                presets.grass.key(),
-                busy || !loaded,
+            settings_row(
+                "Terrain grass",
+                "Reduces grass wind animation or hides terrain grass.",
+                None,
+                settings_dropdown(
+                    "Terrain grass",
+                    OpenMenu::RobloxGrass,
+                    app.open_menu,
+                    grass_options,
+                    presets.grass.key(),
+                    busy || !loaded,
+                    &theme,
+                    &density,
+                    cx,
+                    |this, val, _w, cx| {
+                        apply_grass_preset(
+                            &mut this.fastflags.draft_flags,
+                            GrassPreset::from_key(&val),
+                        );
+                        this.sync_json_editor_from_draft(cx);
+                    },
+                ),
                 &theme,
                 &density,
-                cx,
-                |this, val, _w, cx| {
-                    apply_grass_preset(
-                        &mut this.fastflags.draft_flags,
-                        GrassPreset::from_key(&val),
-                    );
-                    this.sync_json_editor_from_draft(cx);
-                },
             ),
-            app.open_menu,
-            &theme,
-            &density,
-            cx,
-        ));
+        ],
+        &theme,
+        &density,
+    ));
 
     let mut graphics_card = graphics_card;
     for (menu, name, label, description) in [
@@ -827,6 +828,7 @@ pub fn render(
                 .items_center()
                 .gap(px(8.0))
                 .child(div().flex_1().min_w(px(260.0)).child(settings_dropdown(
+                    "Supported FastFlag",
                     OpenMenu::RobloxAddCatalogFlag,
                     app.open_menu,
                     &catalog_refs,
@@ -1450,6 +1452,7 @@ pub fn render(
                 )),
         )
         .child(settings_dropdown(
+            "FastFlags backup",
             OpenMenu::RobloxBackup,
             app.open_menu,
             &backup_option_refs,
@@ -1490,43 +1493,6 @@ fn switch_section(app: &mut RoLauncherApp, next: RobloxSection, cx: &mut Context
         scroll.set_offset(gpui::point(px(0.0), px(0.0)));
     }
     cx.notify();
-}
-
-fn preset_row(
-    label: &'static str,
-    description: &'static str,
-    control: impl IntoElement,
-    open_menu: Option<OpenMenu>,
-    theme: &crate::theme::AppTheme,
-    density: &crate::theme::DensityTokens,
-    cx: &Context<RoLauncherApp>,
-) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child(label),
-                )
-                .child(info_tip(
-                    (label, 0),
-                    description,
-                    open_menu,
-                    theme,
-                    density,
-                    cx,
-                )),
-        )
-        .child(control)
 }
 
 fn format_entry_constraints(entry: &CatalogEntryView) -> String {

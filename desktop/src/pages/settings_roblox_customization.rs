@@ -4,7 +4,7 @@ use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::menu::{info_tip, settings_dropdown};
 use crate::components::primitives::{
     BannerTone, ButtonVariant, badge, banner, button, card, checkbox, section_title,
-    segmented_control,
+    segmented_control, settings_checkbox, settings_row,
 };
 use crate::domain::customization::{
     AssetPreviewMeta, FontMappingMode, ManagedAssetRecord, SlotCatalogView, format_bytes_human,
@@ -150,46 +150,24 @@ pub fn render(
                         )),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(checkbox(
-                    "roblox-cust-sync-toggle",
-                    app.customization.draft_sync_enabled,
-                    Some("Sync with Roblox".into()),
-                    busy || !loaded,
-                    &theme,
-                    &density,
-                    on_action(cx, |this, _w, cx| {
-                        this.customization.draft_sync_enabled =
-                            !this.customization.draft_sync_enabled;
-                        cx.notify();
-                    }),
-                ))
-                .child(info_tip(
-                    ("cust-sync", 0),
-                    if show_advanced {
-                        format!(
-                            "{status_message} Applies allowlisted cosmetic assets with original-file backup and clean restoration. Not officially endorsed by Roblox."
-                        )
-                    } else {
-                        "Applies allowlisted cosmetic cursors, fonts, emoji, and sounds with original-file backup and clean restoration. Not officially endorsed by Roblox.".into()
-                    },
-                    app.open_menu,
-                    &theme,
-                    &density,
-                    cx,
-                )),
-        )
-        .child(
-            div()
-                .text_size(px(density.font_caption))
-                .text_color(theme.text_secondary)
-                .child("Shared across accounts. Restart Roblox after applying."),
-        );
+        .child(settings_checkbox(
+            "roblox-cust-sync-toggle", "Sync with Roblox",
+            "Shared across accounts. Restart Roblox after applying.",
+            Some(info_tip(
+                ("cust-sync", 0),
+                if show_advanced {
+                    format!("{status_message} Applies allowlisted cosmetic assets with original-file backup and clean restoration. Not officially endorsed by Roblox.")
+                } else {
+                    "Applies allowlisted cosmetic cursors, fonts, emoji, and sounds with original-file backup and clean restoration. Not officially endorsed by Roblox.".into()
+                },
+                app.open_menu, &theme, &density, cx,
+            ).into_any_element()),
+            app.customization.draft_sync_enabled, busy || !loaded, &theme, &density,
+            on_action(cx, |this, _, cx| {
+                this.customization.draft_sync_enabled = !this.customization.draft_sync_enabled;
+                cx.notify();
+            }),
+        ));
 
     if running_count > 0 {
         status_card = status_card.child(banner(
@@ -575,7 +553,8 @@ pub fn render(
                     }),
                 )),
         )
-        .child(settings_dropdown(
+        .child(settings_row("Backup to restore", "", None, settings_dropdown(
+            "Customization backup",
             OpenMenu::RobloxCustomizationBackup,
             app.open_menu,
             &backup_option_refs,
@@ -587,7 +566,7 @@ pub fn render(
             |this, name, _w, _cx| {
                 this.customization.selected_backup = Some(name);
             },
-        ));
+        ), &theme, &density));
 
     div()
         .flex()

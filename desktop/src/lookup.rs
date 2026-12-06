@@ -7,7 +7,9 @@
 
 use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::modal::modal_frame;
-use crate::components::primitives::{ButtonVariant, button, button_surface, segmented_control};
+use crate::components::primitives::{
+    ButtonVariant, button, button_surface, segmented_control, text_button,
+};
 use crate::components::text_input::{TextInput, TextInputOptions};
 use crate::domain::models::{format_account_status, format_destination_kind, format_group};
 use crate::lookup_model::{
@@ -64,18 +66,22 @@ pub fn lookup_field(
     extra_actions: Option<AnyElement>,
 ) -> Div {
     let trigger_label: SharedString = trigger_label.into();
-    let choose_btn = button_surface(
-        trigger_id,
-        ButtonVariant::Secondary,
+    let choose_btn = text_button(
+        button_surface(
+            trigger_id,
+            ButtonVariant::Secondary,
+            trigger_disabled,
+            true,
+            theme,
+            density,
+            on_choose,
+        )
+        .track_focus(trigger_focus)
+        .aria_label(trigger_label.clone()),
         trigger_disabled,
-        true,
-        theme,
-        density,
-        on_choose,
-    )
-    .track_focus(trigger_focus)
-    .aria_label(trigger_label.clone())
-    .child(trigger_label);
+        trigger_label,
+        density.font_caption,
+    );
 
     let mut actions = div()
         .flex()
@@ -871,23 +877,27 @@ fn table(
         if action_width > 0.0 {
             let id_for_button = id.clone();
             let button_label = if selectable { "Select" } else { "Unavailable" };
-            let action = button_surface(
-                ("lookup-select", row_number),
-                if selected {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
+            let action = text_button(
+                button_surface(
+                    ("lookup-select", row_number),
+                    if selected {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    !selectable,
+                    true,
+                    &screen.theme,
+                    &screen.density,
+                    on_action(cx, move |app, window, cx| {
+                        confirm_row(app, id_for_button.clone(), window, cx);
+                    }),
+                )
+                .aria_label(format!("Select {label}")),
                 !selectable,
-                true,
-                &screen.theme,
-                &screen.density,
-                on_action(cx, move |app, window, cx| {
-                    confirm_row(app, id_for_button.clone(), window, cx);
-                }),
-            )
-            .aria_label(format!("Select {label}"))
-            .child(button_label);
+                button_label,
+                screen.density.font_caption,
+            );
             row_element = row_element.child(
                 div()
                     .id(("lookup-select-wrap", row_number))

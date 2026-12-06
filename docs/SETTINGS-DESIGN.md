@@ -2,6 +2,13 @@
 
 Show the choices people use most in the first pane. Put raw values, imports, backups, and rarely used controls in **Advanced** or collapsible sections. Keep search where it helps people find options.
 
+## Layout and interaction
+
+- Adjusted the default window size to 1100 × 620 logical pixels, including the title bar.
+- Use the shared card inset on all four sides. Start headings, row labels, and dividers on the same left edge. Center each dropdown or action against its full label and description, and keep row padding between adjacent rows.
+- Tabs have 34–36 px hit targets and shallow corner radii. Holding a button gently shrinks its label or icon. Releasing it restores its size, with the hit target and background fixed.
+- Mouse-wheel steps ease in pages, sidebars, menus, dialogs, and tables. Use Shift+wheel for horizontal table scrolling. Precise touchpad deltas apply directly, and Windows reduced motion disables easing and press animation.
+
 ## Copy and help
 
 - Cut visible copy when simplifying dense settings screens. Use short, familiar labels and actions like **Apply**, **Save**, **Discard**, **Back up**, and **Restore**.

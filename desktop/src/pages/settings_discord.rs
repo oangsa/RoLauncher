@@ -3,7 +3,8 @@
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::menu::info_tip;
 use crate::components::primitives::{
-    ButtonVariant, badge, button, card, checkbox, section_title, status_badge,
+    ButtonVariant, badge, button, card, form_field, section_title, settings_checkbox,
+    settings_rows, status_badge,
 };
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
@@ -109,35 +110,24 @@ pub fn render(
                     cx,
                 )),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(18.0))
-                .child(checkbox(
-                    "discord-enabled-check",
-                    webhook_enabled,
-                    Some("Enable notifications".into()),
-                    busy || !ready,
-                    &theme,
-                    &density,
-                    on_action(cx, move |this, _w, cx| {
-                        this.set_discord_preferences(!webhook_enabled, webhook_recovery, cx);
-                    }),
-                ))
-                .child(checkbox(
-                    "discord-recovery-check",
-                    webhook_recovery,
-                    Some("Include rejoin and back online".into()),
-                    busy || !ready,
-                    &theme,
-                    &density,
-                    on_action(cx, move |this, _w, cx| {
-                        this.set_discord_preferences(webhook_enabled, !webhook_recovery, cx);
-                    }),
-                )),
-        )
+        .child(settings_rows([
+            settings_checkbox(
+                "discord-enabled-check", "Enable notifications",
+                "Send account alerts to the configured Discord webhook.",
+                None, webhook_enabled, busy || !ready, &theme, &density,
+                on_action(cx, move |this, _, cx| {
+                    this.set_discord_preferences(!webhook_enabled, webhook_recovery, cx);
+                }),
+            ),
+            settings_checkbox(
+                "discord-recovery-check", "Include rejoin and back online",
+                "Send updates when RoLauncher schedules a rejoin or an account reconnects.",
+                None, webhook_recovery, busy || !ready, &theme, &density,
+                on_action(cx, move |this, _, cx| {
+                    this.set_discord_preferences(webhook_enabled, !webhook_recovery, cx);
+                }),
+            ),
+        ], &theme, &density))
         .child(
             div()
                 .flex()
@@ -266,33 +256,15 @@ pub fn render(
                         )),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(checkbox(
-                    "discord-bot-enabled-check",
-                    bot_enabled_draft,
-                    Some("Enable slash commands".into()),
-                    busy || !ready,
-                    &theme,
-                    &density,
-                    on_action(cx, |this, _w, cx| {
-                        this.bot_enabled_draft = !this.bot_enabled_draft;
-                        cx.notify();
-                    }),
-                ))
-                .child(info_tip(
-                    ("discord-bot", 1),
-                    "Enables /action, /status-register, /resources, and /resources-register.",
-                    app.open_menu,
-                    &theme,
-                    &density,
-                    cx,
-                )),
-        )
+        .child(settings_checkbox(
+            "discord-bot-enabled-check", "Enable slash commands",
+            "Enables /action, /status-register, /resources, and /resources-register.",
+            None, bot_enabled_draft, busy || !ready, &theme, &density,
+            on_action(cx, |this, _, cx| {
+                this.bot_enabled_draft = !this.bot_enabled_draft;
+                cx.notify();
+            }),
+        ))
         .child(
             div()
                 .flex()
@@ -322,56 +294,17 @@ pub fn render(
                 .child(app.discord_bot_token_input.clone()),
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(200.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(density.font_caption))
-                                .text_color(theme.text_secondary)
-                                .child("Server ID"),
-                        )
-                        .child(app.discord_guild_input.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(260.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(density.font_caption))
-                                        .text_color(theme.text_secondary)
-                                        .child("Allowed user IDs"),
-                                )
-                                .child(info_tip(
+            div().flex().flex_wrap().gap(px(density.item_gap))
+                .child(form_field("Server ID", None, app.discord_guild_input.clone(), &theme, &density)
+                    .flex_1().min_w(px(220.0)))
+                .child(form_field("Allowed user IDs", Some(info_tip(
                                     ("discord-bot", 3),
                                     "Comma-separated Discord user IDs allowed to control RoLauncher.",
                                     app.open_menu,
                                     &theme,
                                     &density,
-                                    cx,
-                                )),
-                        )
-                        .child(app.discord_users_input.clone()),
-                ),
+                                    cx,).into_any_element()), app.discord_users_input.clone(), &theme, &density)
+                    .flex_1().min_w(px(220.0))),
         )
         .child(
             div()

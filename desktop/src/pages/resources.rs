@@ -6,6 +6,7 @@ use crate::components::menu::info_tip;
 use crate::components::primitives::{
     BannerTone, ButtonVariant, banner, button, card, segmented_control, stat_card, status_badge,
 };
+use crate::components::scroll::scroll_x;
 use crate::domain::resources::{
     ResourceInstanceRow, empty_state_copy, format_bytes, format_percent_metric, sort_instances,
 };
@@ -476,14 +477,12 @@ pub fn render(
         .child(charts_row)
         .child(sort_bar)
         .child(
-            card(&theme, &density).p(px(0.0)).overflow_hidden().child(
-                div()
-                    .id("res-table-hscroll")
-                    .w_full()
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .child(rows_col),
-            ),
+            card(&theme, &density)
+                .p(px(0.0))
+                .overflow_hidden()
+                .child(scroll_x(
+                    div().id("res-table-hscroll").w_full().child(rows_col),
+                )),
         )
         .into_any_element()
 }

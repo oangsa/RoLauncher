@@ -13,6 +13,7 @@ Upcoming development release. Changes are relative to [RoLauncher 2.0.4](https:/
 - Added opt-in cursor, font, emoji, and sound customization with previews, package import and export, and original-file restoration.
 - Added searchable saved-game lookup and an inline Edit account action.
 - Added an optional Roblox startup window and horizontal Accounts navigation for narrow windows.
+- Improved settings layout and wheel scrolling, with progress and cancellation controls for Roblox client operations.
 - Added Discord Rich Presence for Roblox playtime, enabled by default.
 
 ## Upgrade from 2.0.4

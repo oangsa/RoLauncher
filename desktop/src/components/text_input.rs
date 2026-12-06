@@ -524,7 +524,7 @@ impl TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .h(px(h))
-            .px(px(10.0))
+            .px(px(density.control_pad))
             .py(px(if self.multiline { 8.0 } else { 0.0 }))
             .flex()
             .items_center()

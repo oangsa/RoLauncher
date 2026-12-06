@@ -7,7 +7,7 @@ use crate::domain::customization::{CustomizationView, FontMappingConfig, Managed
 use crate::domain::fastflags::{FastFlagsView, ValidationIssueView};
 use crate::domain::models::{GameLookupResponse, LaunchProfile, Target};
 use crate::platform::appearance::AppearancePreference;
-use gpui::{Entity, FocusHandle, RenderImage};
+use gpui::{Entity, FocusHandle, RenderImage, Task};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -157,6 +157,7 @@ pub enum ActiveModal {
     GameEditor(GameEditorModal),
     PresetLookup(PresetLookupModal),
     PresetReview(PresetReviewModal),
+    RobloxOperation,
     Changelog,
     Token(TokenModal),
     Confirm(ConfirmModal),
@@ -210,10 +211,9 @@ pub struct GameEditorModal {
     pub place_input: Entity<TextInput>,
     pub job_input: Entity<TextInput>,
     pub private_input: Entity<TextInput>,
-    pub lookup: Option<GameLookupResponse>,
-    pub looking_up: bool,
-    pub lookup_seq: u64,
-    pub lookup_status: Option<String>,
+    pub preview_place: Option<u64>,
+    pub preview_task: Option<Task<Option<GameLookupResponse>>>,
+    pub preview_failed: bool,
     pub error: Option<String>,
 }
 
@@ -326,6 +326,9 @@ pub struct RobloxBootstrapperState {
     pub loaded: bool,
     pub checking: bool,
     pub polling: bool,
+    pub starting: bool,
+    pub cancel_pending: bool,
+    pub progress_error: Option<String>,
 }
 
 /// Category selector inside Settings → Roblox → Customization.

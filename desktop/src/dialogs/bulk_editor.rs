@@ -3,6 +3,7 @@
 use crate::app::{RoLauncherApp, on_action, on_select};
 use crate::components::modal::modal_frame;
 use crate::components::primitives::{ButtonVariant, button, checkbox, segmented_control};
+use crate::components::scroll::scroll_y;
 use crate::domain::drafts::{BulkDraft, EditorDraft, common_field};
 use crate::state::{ActiveModal, BulkEditorModal};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
@@ -233,8 +234,7 @@ pub fn render(
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .max_h(px(110.0))
-                        .overflow_y_scroll();
+                        .max_h(px(110.0));
                     for lbl in labels {
                         list = list.child(
                             div()
@@ -243,7 +243,7 @@ pub fn render(
                                 .child(lbl),
                         );
                     }
-                    box_col.child(list)
+                    box_col.child(scroll_y(list))
                 }),
         )
         // Alias

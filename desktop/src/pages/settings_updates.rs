@@ -3,7 +3,9 @@
 use crate::app::{RoLauncherApp, on_action};
 use crate::components::chart::progress_bar;
 use crate::components::menu::info_tip;
-use crate::components::primitives::{ButtonVariant, badge, button, card, checkbox, section_title};
+use crate::components::primitives::{
+    ButtonVariant, badge, button, card, section_title, settings_checkbox,
+};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 /// Renders the Updates settings page.
@@ -86,32 +88,12 @@ pub fn render(
                         )),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(checkbox(
-                    "updates-beta-check",
-                    include_beta,
-                    Some("Include beta updates".into()),
-                    disable_check,
-                    &theme,
-                    &density,
-                    on_action(cx, move |this, _w, cx| {
-                        this.set_beta_updates(!include_beta, cx);
-                    }),
-                ))
-                .child(info_tip(
-                    ("update-beta", 0),
-                    format!("Beta releases are still in testing. Updates are verified against {repo_label}."),
-                    app.open_menu,
-                    &theme,
-                    &density,
-                    cx,
-                )),
-        )
+        .child(settings_checkbox(
+            "updates-beta-check", "Include beta updates",
+            format!("Receive test releases verified against {repo_label}."),
+            None, include_beta, disable_check, &theme, &density,
+            on_action(cx, move |this, _, cx| this.set_beta_updates(!include_beta, cx)),
+        ))
         .child(
             div()
                 .flex()

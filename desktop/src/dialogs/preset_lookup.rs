@@ -4,6 +4,7 @@ use crate::app::{RoLauncherApp, on_action};
 use crate::components::menu::{menu_item, popover, popover_box};
 use crate::components::modal::modal_frame;
 use crate::components::primitives::{ButtonVariant, button, icon};
+use crate::components::scroll::{scroll_x, scroll_y};
 use crate::domain::filter::{REJOIN_FILTER_OPTIONS, STATUS_FILTER_OPTIONS, matches_account};
 use crate::domain::models::{format_account_status, format_group};
 use crate::state::{ActiveModal, OpenMenu, PresetLookupModal};
@@ -96,8 +97,7 @@ pub fn render(
         .id("lookup-table-rows")
         .flex()
         .flex_col()
-        .max_h(px(300.0))
-        .overflow_y_scroll();
+        .max_h(px(300.0));
     for account in visible {
         let id = account.id.clone();
         let checked = lookup.chosen_ids.contains(&id);
@@ -196,9 +196,9 @@ pub fn render(
                         cx.notify();
                     }
                 }))))
-        .child(div().id("lookup-table").w_full().overflow_x_scroll()
+        .child(scroll_x(div().id("lookup-table").w_full()
             .child(div().flex().flex_col().gap(px(4.0)).w_full().min_w(px(640.0))
-                .child(header).child(rows)))
+                .child(header).child(scroll_y(rows)))))
         .when(shown == 0, |body| body.child(div().text_color(theme.text_muted)
             .text_size(px(density.font_caption)).child("No matching accounts.")))
         .child(div().text_size(px(density.font_caption)).text_color(theme.text_muted)
@@ -337,7 +337,6 @@ fn filter_picker<'a>(
                 false,
                 popover_box(theme)
                     .max_h(px(300.0))
-                    .overflow_y_scroll()
                     .children(
                         options
                             .into_iter()

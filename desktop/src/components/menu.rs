@@ -1,13 +1,18 @@
 //! Floating menus shared by workspace controls.
 
 use crate::app::RoLauncherApp;
-use crate::components::primitives::{ButtonVariant, icon, icon_button};
+use crate::components::primitives::{
+    ButtonVariant, button_surface, icon, icon_button, press_button,
+};
+use crate::components::scroll::scroll_y;
 use crate::state::OpenMenu;
 use crate::theme::{AppTheme, DensityTokens};
 use gpui::{
-    Context, SharedString, Window, anchored, container_query, deferred, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, SharedString, Window, anchored, container_query,
+    deferred, div, prelude::*, px,
 };
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Trailing help with a hover tooltip and a popover for click or keyboard use.
 pub fn info_tip(
@@ -59,6 +64,7 @@ pub fn info_tip(
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_dropdown(
+    label: &'static str,
     menu: OpenMenu,
     open_menu: Option<OpenMenu>,
     options: &[(&str, &str)],
@@ -76,76 +82,90 @@ pub fn settings_dropdown(
         .map_or("No backups available", |(_, label)| *label)
         .to_owned();
     let open = !disabled && open_menu == Some(menu);
+    let entity = cx.entity();
+    let font_size = density.font_body;
+    let chevron_size = density.font_caption;
     div()
         .id(format!("{menu:?}"))
         .relative()
-        .w_full()
-        .child(
-            div()
-                .id("dropdown-trigger")
-                .tab_stop(!disabled)
-                .flex()
-                .items_center()
-                .justify_between()
-                .w_full()
-                .h(px(density.control_h))
-                .gap(px(8.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if open {
-                    theme.border_focus
-                } else {
-                    theme.border_subtle
-                })
-                .bg(theme.bg_input)
-                .when(disabled, |el| el.text_color(theme.text_muted))
-                .when(!disabled, |el| {
-                    el.cursor_pointer()
-                        .hover(|style| style.bg(theme.bg_surface_hover))
-                        .focus(|style| style.border_color(theme.border_focus))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            cx.stop_propagation();
-                            app.open_menu = (app.open_menu != Some(menu)).then_some(menu);
-                            cx.notify();
-                        }))
-                })
-                .child(div().min_w_0().truncate().child(current))
-                .child(icon("\u{e70d}", 10.0).flex_shrink_0()),
-        )
+        .w(px(density.dropdown_w))
+        .max_w_full()
+        .child(press_button(
+            button_surface(
+                "dropdown-trigger",
+                ButtonVariant::Secondary,
+                disabled,
+                false,
+                theme,
+                density,
+                move |_, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |app, cx| {
+                        app.open_menu = (app.open_menu != Some(menu)).then_some(menu);
+                        cx.notify();
+                    });
+                },
+            )
+            .aria_label(label)
+            .aria_value(current.clone())
+            .aria_expanded(open)
+            .w_full()
+            .bg(theme.bg_input)
+            .when(open, |el| el.border_color(theme.border_focus)),
+            disabled,
+            move |scale| {
+                div()
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(font_size * scale))
+                            .child(current.clone()),
+                    )
+                    .child(icon("\u{e70d}", chevron_size * scale).flex_shrink_0())
+            },
+        ))
         .when(open, |field| {
             let on_select = Rc::new(on_select);
-            let options_menu = popover_box(theme)
-                .max_h(px(280.0))
-                .overflow_y_scroll()
-                .children(options.iter().enumerate().map(|(index, &(key, label))| {
-                    let selected = key == value;
-                    let key = key.to_owned();
-                    let on_select = Rc::clone(&on_select);
-                    menu_item(
-                        ("dropdown-option", index),
-                        label.to_owned(),
-                        false,
-                        theme,
-                        density,
-                        cx.listener(move |app, _, window, cx| {
-                            cx.stop_propagation();
-                            app.open_menu = None;
-                            cx.notify();
-                            if !selected {
-                                on_select(app, key.clone(), window, cx);
-                            }
-                        }),
-                    )
-                    .when(selected, |el| el.bg(theme.accent_subtle))
-                }));
+            let options_menu =
+                popover_box(theme)
+                    .max_h(px(280.0))
+                    .children(options.iter().enumerate().map(|(index, &(key, label))| {
+                        let selected = key == value;
+                        let key = key.to_owned();
+                        let on_select = Rc::clone(&on_select);
+                        menu_item(
+                            ("dropdown-option", index),
+                            label.to_owned(),
+                            false,
+                            theme,
+                            density,
+                            cx.listener(move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.open_menu = None;
+                                cx.notify();
+                                if !selected {
+                                    on_select(app, key.clone(), window, cx);
+                                }
+                            }),
+                        )
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_selected(selected)
+                        .when(selected, |el| {
+                            el.bg(theme.accent_subtle)
+                                .child(icon("\u{e73e}", density.font_caption).flex_shrink_0())
+                        })
+                    }));
             field.child(
                 container_query(move |size, _, _| {
-                    deferred(
-                        anchored()
-                            .snap_to_window()
-                            .child(options_menu.w(size.width)),
-                    )
+                    deferred(anchored().snap_to_window().child(menu_enter(
+                        div().child(scroll_y(options_menu.w(size.width))),
+                    )))
                 })
                 .absolute()
                 .left_0()
@@ -156,7 +176,7 @@ pub fn settings_dropdown(
         })
 }
 
-pub fn popover(align_right: bool, menu: impl IntoElement) -> impl IntoElement {
+pub fn popover(align_right: bool, menu: gpui::Stateful<gpui::Div>) -> impl IntoElement {
     deferred(
         div()
             .absolute()
@@ -164,14 +184,32 @@ pub fn popover(align_right: bool, menu: impl IntoElement) -> impl IntoElement {
             .mt(px(4.0))
             .when(align_right, |el| el.right_0())
             .when(!align_right, |el| el.left_0())
-            .child(anchored().snap_to_window().child(menu)),
+            .child(
+                anchored()
+                    .snap_to_window()
+                    .child(menu_enter(div().child(scroll_y(menu)))),
+            ),
     )
+}
+
+fn menu_enter(menu: gpui::Div) -> AnyElement {
+    if crate::platform::appearance::animations_enabled() {
+        menu.with_animation(
+            "menu-enter",
+            Animation::new(Duration::from_millis(100)),
+            |menu, progress| menu.opacity(0.8 + 0.2 * progress),
+        )
+        .into_any_element()
+    } else {
+        menu.into_any_element()
+    }
 }
 
 pub fn popover_box(theme: &crate::theme::AppTheme) -> gpui::Stateful<gpui::Div> {
     div()
         .id("menu")
         .w(px(230.0))
+        .max_h(px(280.0))
         .p(px(4.0))
         .occlude()
         .rounded(px(8.0))
@@ -195,6 +233,12 @@ pub fn menu_item(
 ) -> gpui::Stateful<gpui::Div> {
     let mut item = div()
         .id(id)
+        .role(gpui::Role::MenuItem)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .min_h(px(density.compact_control_h))
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(5.0))
@@ -210,6 +254,7 @@ pub fn menu_item(
             .tab_stop(true)
             .cursor_pointer()
             .hover(|s| s.bg(theme.bg_surface_hover))
+            .focus(|s| s.bg(theme.bg_surface_hover))
             .on_click(on_click);
     }
     item

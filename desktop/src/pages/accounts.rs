@@ -4,7 +4,9 @@ use crate::app::{RoLauncherApp, on_action};
 use crate::components::menu::{menu_item, popover, popover_box};
 use crate::components::primitives::{
     ButtonVariant, button, button_surface, card, checkbox, icon, icon_button, status_badge,
+    text_button,
 };
+use crate::components::scroll::{scroll_x, scroll_y};
 use crate::domain::filter::{REJOIN_FILTER_OPTIONS, STATUS_FILTER_OPTIONS, matches_account};
 use crate::domain::models::{
     can_retry, format_account_status, format_destination_kind, format_duration, format_group,
@@ -492,7 +494,7 @@ pub fn render(
                                 .self_start()
                                 .pt(px(2.0))
                                 .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
+                                .child(text_button(
                                     button_surface(
                                         ("acct-identity-edit", idx),
                                         ButtonVariant::Subtle,
@@ -512,9 +514,11 @@ pub fn render(
                                     .aria_label("Edit account")
                                     .h(px(20.0))
                                     .px(px(6.0))
-                                    .ml(px(-6.0))
-                                    .child("Edit account"),
-                                ),
+                                    .ml(px(-6.0)),
+                                    busy,
+                                    "Edit account",
+                                    density.font_caption,
+                                )),
                         ),
                 )
                 .child(cell_text(pid_str, 45.0, theme.text_secondary, &density))
@@ -659,19 +663,8 @@ pub fn render(
         }
     }
 
-    let table = div()
-        .id("acct-table-hscroll")
-        .track_scroll(&app.accounts_scroll)
-        .w_full()
-        .overflow_x_scroll()
-        .restrict_scroll_to_axis()
-        .on_scroll(|event, window, cx| {
-            let delta = event.delta.pixel_delta(window.line_height());
-            if delta.x.abs() > delta.y.abs() {
-                cx.stop_propagation();
-            }
-        })
-        .child(
+    let table = scroll_x(
+        div().id("acct-table-hscroll").w_full().child(
             div()
                 .flex()
                 .flex_col()
@@ -679,16 +672,16 @@ pub fn render(
                 .w_full()
                 .min_w(px(TABLE_MIN_WIDTH))
                 .child(table_header)
-                .child(
+                .child(scroll_y(
                     div()
                         .id("acct-table-vscroll")
                         .min_h(px(170.0))
                         .max_h(px(340.0))
-                        .overflow_y_scroll()
-                        .restrict_scroll_to_axis()
                         .child(table_rows),
-                ),
-        );
+                )),
+        ),
+    )
+    .with_handle(app.accounts_scroll.clone());
 
     // Main page gutters and the bordered card reduce the width available to the table.
     let table_fits = window.viewport_size().width
