@@ -572,6 +572,10 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
+        .child(status_card)
+        .child(cat_bar)
+        .child(category_card)
+        .when(show_advanced, |page| page.child(io_card).child(backup_card))
         .child(
             card(&theme, &density)
                 .child(section_title("Roblox startup", None, &theme, &density))
@@ -587,10 +591,6 @@ pub fn render(
                     }),
                 )),
         )
-        .child(status_card)
-        .child(cat_bar)
-        .child(category_card)
-        .when(show_advanced, |page| page.child(io_card).child(backup_card))
         .into_any_element()
 }
 
