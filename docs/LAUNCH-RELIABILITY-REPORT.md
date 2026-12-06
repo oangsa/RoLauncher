@@ -519,4 +519,48 @@ The tool session ended before the Supervisor recorded connection or verified Sto
 
 Version 3.0.0-dev.1d04f06df585 uses source 5b0f2895e81e22ead31d3849dac34efa0f77ed88. Workspace tests passed at default concurrency, including the six-account discovery fixture after correcting its frozen clock. The packaged Supervisor opened the corresponding GPUI on a dynamically bound loopback port. [Integrated acceptance and hashes](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#rolauncher-300-release-readiness)
 
-The first candidate’s native trial remains historical. On the integrated candidate, the owner’s browser Play check showed the RoLauncher prompt, startup window, and Roblox Player. Individual open and closed Supervisor cases, account, and destination remain unverified. The three-mode comparison, recovery from a natural TaskScheduler fatal, native multi-account overlap, and the 60-minute session remain open.
+The first candidate’s native trial remains historical. On the integrated candidate, the owner’s browser Play check showed the RoLauncher prompt, startup window, and Roblox Player. Individual open and closed Supervisor cases, account, and destination remain unverified.
+
+The three-mode comparison and natural recovery results follow. Supported native multi-account overlap and the 60-minute session remain open.
+
+#### Current authenticated comparison
+
+The final package tested the signed Player deployment version-a6be0dc9d0dd480e. Managed, Official, and the Froststrap reference had identical Player SHA256. External used a disposable copy of the signed Froststrap deployment with stock settings, keeping the installed Froststrap configuration untouched.
+
+Both authorized accounts joined the same public destination in each mode. The test used three Start and Stop cycles per mode and one manual Restart within the third cycle. Each Start was submitted twice to check operation deduplication. Direct dispatch used the selected executable and its version directory.
+
+| Mode | Completed cycles | Player dispatches | Connected Players | Natural fatals | Scheduled recoveries |
+|---|---:|---:|---:|---:|---:|
+| Managed | 3 | 5 | 4 | 1 | 1 |
+| Official | 3 | 4 | 4 | 0 | 0 |
+| External stock Froststrap copy | 3 | 6 | 4 | 2 | 2 |
+
+All nine final Stops reconciled. Eight required verified force escalation, and one Official Stop completed without escalation. The original Player in each of the three manual Restarts also required escalation. Cleanup found zero remaining Players.
+
+Ordinary browser flows through the Official and Froststrap launchers were outside the completed comparison. The RoLauncher Browser Play check reached Roblox. Its account, destination, and separate open and closed Supervisor cases remain unverified.
+
+#### Natural TaskScheduler recovery
+
+All three comparison failures ended with `0x80000003` and the exact `Can't initialize the TaskScheduler before flags have been loaded` marker. The Player logs reached flag fetch without successful flag loading, D3D11, or experience connection. Supervisor diagnostics confirmed pre-connection exit before starting each recovery.
+
+| Context | Log suffix | SHA256 | Journal sequence for original, exit, retry and replacement | Retry delay |
+|---|---|---|---|---:|
+| Managed manual Restart | 1E18D_last.log | 8348e30e59a41685bbc1faad1791cf0067c452bb36f2035252c15cbf73728709 | 216 / 247 / 248 / 264 | 15.138 s |
+| External initial Start | 12EF2_last.log | 65ea26ab93cc89b72482abb5142debebe2a7db37f5364247e2a2d66a28f2ac14 | 587 / 620 / 621 / 636 | 13.970 s |
+| External first retry | ED85F_last.log | a61744b070a793edb91151cd092642cef5dea962e73a2a8cfd4dfc454a0826ec | 636 / 668 / 669 / 689 | 24.576 s |
+
+Managed connected on its first Auto Rejoin replacement. External connected after two consecutive startup failures, with one retry scheduled after each confirmed exit. The failing runs involved account A, which also connected in each mode. The sample does not isolate account, installation, restart context, or a Roblox startup cause.
+
+#### Controlled recovery
+
+The controlled checks use an exit status of 1 for a connected, verified test-owned Player. They are separate from the naturally occurring startup failures.
+
+- Auto Rejoin after owned exit. Passed with two dispatches.
+- Stop during backoff. Passed with one dispatch.
+- Manual Restart during backoff. The journal shows zero dispatches under the previous generation. The new generation dispatched once for the manual command, then twice after genuine startup exits. The final Player connected. The scripted assertion expected two total dispatches and flagged the two subsequent valid retries.
+- Supervisor reopen with an active Player. Passed with one dispatch.
+
+The two additional natural Managed exits appeared in the following logs during the manual Restart control.
+
+- 29E86_last.log, SHA256 c31fe5377b9d3d992eb29f3e46eb139fc98c1db64f1e049942e7f0240fccea76, confirmed exit sequence 283.
+- A54D9_last.log, SHA256 f5efdcc002d89948785891f994b259765fa3028cd862dd8a049edef79869c46c, confirmed exit sequence 330.
