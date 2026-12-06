@@ -593,6 +593,21 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
+        .child(
+            card(&theme, &density)
+                .child(section_title("Roblox startup", None, &theme, &density))
+                .child(checkbox(
+                    "roblox-launch-screen-toggle",
+                    app.launch_screen_enabled,
+                    Some("Show RoLauncher loading screen".into()),
+                    false,
+                    &theme,
+                    &density,
+                    on_action(cx, |this, _, cx| {
+                        this.set_launch_screen_enabled(!this.launch_screen_enabled, cx);
+                    }),
+                )),
+        )
         .child(status_card)
         .child(cat_bar)
         .child(category_card)

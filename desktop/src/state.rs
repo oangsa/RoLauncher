@@ -141,6 +141,8 @@ pub enum OpenMenu {
     RobloxFrmQuality,
     RobloxMeshDetail,
     RobloxGrass,
+    RobloxGraySky,
+    RobloxPauseVoxelLighting,
     RobloxAddCatalogFlag,
     RobloxBackup,
     RobloxCustomizationBackup,

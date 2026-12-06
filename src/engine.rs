@@ -1143,7 +1143,9 @@ impl Engine {
             }
         }
         if reset_discord || current.database.discord != next.database.discord {
-            self.0.discord.configure(next.database.discord.clone());
+            self.0
+                .discord
+                .configure(next.database.discord.clone(), reset_discord);
         }
         if current.network_suspended != next.network_suspended {
             let _ = self.0.discord.record(
@@ -1219,6 +1221,11 @@ impl Engine {
     }
     pub fn discord_settings(&self) -> crate::discord::DiscordView {
         self.0.discord.view()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn discord_presence_enabled(&self) -> bool {
+        self.0.discord.presence_enabled()
     }
     pub(crate) fn bot_settings(&self) -> crate::discord_bot::SavedBot {
         self.0
@@ -1406,9 +1413,17 @@ impl Engine {
                 }
             })
             .transpose()?;
+        let restart_notifications = patch.presence_enabled.is_none()
+            || patch.enabled.is_some()
+            || patch.webhook_url.is_some()
+            || patch.notify_recovery.is_some()
+            || patch.bot.is_some();
         self.transaction_inner(
             |s| {
                 let discord = &mut s.database.discord;
+                if let Some(value) = patch.presence_enabled {
+                    discord.presence_enabled = value;
+                }
                 if let Some(bot) = &patch.bot {
                     discord.bot = bot.apply(&discord.bot)?;
                 }
@@ -1426,7 +1441,7 @@ impl Engine {
                 }
                 Ok(())
             },
-            true,
+            restart_notifications,
             |_| true,
         )?;
         if patch.bot.is_some() && !self.bot_settings().enabled {
@@ -1917,6 +1932,10 @@ impl Engine {
         tokio::spawn(async move {
             engine.0.discord.run(Some(engine.clone())).await;
         });
+        #[cfg(windows)]
+        if !cfg!(test) {
+            tokio::spawn(crate::discord::presence::run(self.clone()));
+        }
         let engine = self.clone();
         tokio::spawn(async move {
             engine.launch_loop().await;
@@ -6493,6 +6512,7 @@ mod tests {
                 webhook_url: Some(hook.into()),
                 notify_recovery: Some(true),
                 bot: None,
+                presence_enabled: None,
             })
             .unwrap();
         let saved = std::fs::read_to_string(path.join("accounts.json")).unwrap();
@@ -6524,12 +6544,7 @@ mod tests {
             "Account is back online"
         );
         engine
-            .set_discord(crate::discord::DiscordPatch {
-                enabled: None,
-                webhook_url: None,
-                notify_recovery: None,
-                bot: None,
-            })
+            .set_discord(crate::discord::DiscordPatch::default())
             .unwrap();
         assert!(
             engine
@@ -6549,6 +6564,7 @@ mod tests {
                     webhook_url: None,
                     notify_recovery: None,
                     bot: None,
+                    presence_enabled: None,
                 })
                 .is_err()
         );

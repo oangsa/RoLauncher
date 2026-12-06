@@ -688,6 +688,53 @@ pub fn render(
             cx,
         ));
 
+    let mut graphics_card = graphics_card;
+    for (menu, name, label, description) in [
+        (
+            OpenMenu::RobloxGraySky,
+            "FFlagDebugSkyGray",
+            "Gray sky",
+            "Replaces skyboxes with flat gray where supported.",
+        ),
+        (
+            OpenMenu::RobloxPauseVoxelLighting,
+            "DFFlagDebugPauseVoxelizer",
+            "Pause voxel lighting",
+            "Pauses lighting grid updates. May leave stale shadows.",
+        ),
+    ] {
+        let selected = app
+            .fastflags
+            .draft_flags
+            .get(name)
+            .map_or("", String::as_str);
+        graphics_card = graphics_card.child(preset_row(
+            label,
+            description,
+            settings_dropdown(
+                menu,
+                app.open_menu,
+                &[("", "Roblox default"), ("True", "On"), ("False", "Off")],
+                selected,
+                busy || !loaded || !catalog.iter().any(|entry| entry.name == name),
+                &theme,
+                &density,
+                cx,
+                move |this, value, _, cx| {
+                    if value.is_empty() {
+                        this.remove_draft_flag(name, cx);
+                    } else {
+                        this.set_draft_flag(name.to_owned(), value, cx);
+                    }
+                },
+            ),
+            app.open_menu,
+            &theme,
+            &density,
+            cx,
+        ));
+    }
+
     // ---- FastFlag Editor Card ----
     let catalog_options: Vec<(String, String)> = catalog
         .iter()

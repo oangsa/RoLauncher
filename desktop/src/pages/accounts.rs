@@ -15,6 +15,8 @@ use chrono::Utc;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use std::collections::BTreeSet;
 
+const TABLE_MIN_WIDTH: f32 = 1220.0;
+
 pub fn render(
     app: &mut RoLauncherApp,
     window: &mut Window,
@@ -659,17 +661,23 @@ pub fn render(
 
     let table = div()
         .id("acct-table-hscroll")
+        .track_scroll(&app.accounts_scroll)
         .w_full()
         .overflow_x_scroll()
         .restrict_scroll_to_axis()
-        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|event, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height());
+            if delta.x.abs() > delta.y.abs() {
+                cx.stop_propagation();
+            }
+        })
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
                 .w_full()
-                .min_w(px(1220.0))
+                .min_w(px(TABLE_MIN_WIDTH))
                 .child(table_header)
                 .child(
                     div()
@@ -681,6 +689,46 @@ pub fn render(
                         .child(table_rows),
                 ),
         );
+
+    // Main page gutters and the bordered card reduce the width available to the table.
+    let table_fits = window.viewport_size().width
+        >= px(TABLE_MIN_WIDTH + density.sidebar_width + 56.0 + 2.0 * (density.card_pad + 1.0));
+    let table_hint = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(caption(
+            "Click a row to edit. Use checkboxes for bulk actions.",
+        ))
+        .when(!table_fits && visible_count > 0, |row| {
+            row.child(
+                div().flex().flex_shrink_0().gap(px(4.0)).children(
+                    [
+                        ("acct-scroll-left", "First columns", false),
+                        ("acct-scroll-right", "Show actions", true),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, end)| {
+                        button(
+                            id,
+                            label,
+                            ButtonVariant::Secondary,
+                            false,
+                            true,
+                            &theme,
+                            &density,
+                            on_action(cx, move |this, _, cx| {
+                                let scroll = &this.accounts_scroll;
+                                let x = if end { -scroll.max_offset().x } else { px(0.0) };
+                                scroll.set_offset(gpui::point(x, px(0.0)));
+                                cx.notify();
+                            }),
+                        )
+                    }),
+                ),
+            )
+        });
 
     div()
         .id("accounts-page-root")
@@ -694,9 +742,7 @@ pub fn render(
                 .child(toolbar)
                 .child(filters)
                 .child(selection_toolbar)
-                .child(caption(
-                    "Click a row to edit. Use checkboxes for bulk actions.",
-                ))
+                .child(table_hint)
                 .child(table),
         )
         .into_any_element()

@@ -1,6 +1,7 @@
 //! Root GPUI application state, navigation shell, keyboard bindings, tray integration, and lifecycle.
 
 mod actions;
+mod launch_screen;
 
 use crate::api::ApiClient;
 use crate::bootstrap::Bootstrap;
@@ -93,6 +94,9 @@ pub struct RoLauncherApp {
     pub tab_anim_progress: f32,
     pub tab_anim_started: Option<Instant>,
     pub tab_scroll_handles: HashMap<NavTab, ScrollHandle>,
+    pub accounts_scroll: ScrollHandle,
+    pub launch_screen_enabled: bool,
+    launch_screen: Option<gpui::WindowHandle<launch_screen::LaunchScreen>>,
     pub modal: ActiveModal,
     pub lookup: crate::lookup::LookupHost,
     pub open_menu: Option<OpenMenu>,
@@ -391,6 +395,9 @@ impl RoLauncherApp {
             tab_anim_progress: 1.0,
             tab_anim_started: None,
             tab_scroll_handles,
+            accounts_scroll: ScrollHandle::new(),
+            launch_screen_enabled: launch_screen::load_enabled(&data_dir),
+            launch_screen: None,
             modal: ActiveModal::None,
             lookup: crate::lookup::LookupHost::default(),
             open_menu: None,
@@ -611,11 +618,12 @@ impl RoLauncherApp {
         }
         self.exiting.store(true, Ordering::Release);
         self.cleanup_on_exit();
+        self.close_launch_screen(cx);
         window.remove_window();
         cx.quit();
     }
 
-    fn handle_window_should_close(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> bool {
+    fn handle_window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.exiting.load(Ordering::Acquire) {
             self.cleanup_on_exit();
             return true;
@@ -629,6 +637,7 @@ impl RoLauncherApp {
         }
         self.exiting.store(true, Ordering::Release);
         self.cleanup_on_exit();
+        self.close_launch_screen(cx);
         true
     }
 
@@ -1066,6 +1075,8 @@ impl Render for RoLauncherApp {
                             | OpenMenu::RobloxFrmQuality
                             | OpenMenu::RobloxMeshDetail
                             | OpenMenu::RobloxGrass
+                            | OpenMenu::RobloxGraySky
+                            | OpenMenu::RobloxPauseVoxelLighting
                             | OpenMenu::RobloxAddCatalogFlag
                             | OpenMenu::RobloxBackup
                             | OpenMenu::RobloxCustomizationBackup

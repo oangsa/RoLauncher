@@ -460,8 +460,18 @@ async fn authenticate(
     }
     Ok(next.run(request).await)
 }
-async fn status(State(engine): State<Engine>) -> Json<Snapshot> {
-    Json(engine.snapshot())
+#[derive(serde::Serialize)]
+struct StatusView {
+    #[serde(flatten)]
+    snapshot: Snapshot,
+    browser_launch_pending: bool,
+}
+
+async fn status(State(engine): State<Engine>) -> Json<StatusView> {
+    Json(StatusView {
+        snapshot: engine.snapshot(),
+        browser_launch_pending: engine.browser_launch_pending(),
+    })
 }
 async fn accounts(State(engine): State<Engine>) -> Json<Vec<crate::model::Account>> {
     Json(engine.snapshot().accounts)
@@ -1071,6 +1081,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert!(engine.discord_settings().presence_enabled);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/v1/settings/discord")
+                    .header("authorization", format!("Bearer {}", engine.token()))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"presence_enabled":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
         let response = app
             .oneshot(
                 Request::builder()
@@ -1087,8 +1112,18 @@ mod tests {
         let body = String::from_utf8_lossy(&body);
         assert!(!body.contains("SECRET"));
         assert!(!body.contains("encrypted_webhook"));
-        assert!(body.contains("Notification queued"));
+        let settings: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(settings["delivery_status"], "Notification queued.");
+        assert_eq!(settings["presence_enabled"], false);
         drop(engine);
+        let reopened = Engine::open(
+            crate::store::Store::new(path.clone()).unwrap(),
+            "test".into(),
+        )
+        .unwrap();
+        assert!(!reopened.discord_settings().presence_enabled);
+        assert!(reopened.discord_settings().enabled);
+        drop(reopened);
         std::fs::remove_dir_all(path).unwrap();
     }
     #[tokio::test]

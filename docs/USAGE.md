@@ -106,12 +106,15 @@ RoLauncher verifies the external Player and its deployment before launching it. 
 
 Turning off **Apply RoLauncher configuration** stops future writes. To undo earlier overrides, restore the matching backups in **Advanced FastFlags** or **Customization** before turning it off.
 
+The **Settings → Roblox → Customization** loading screen shows startup progress for launches routed through RoLauncher. Turn off **Show RoLauncher loading screen** to hide it.
+
 ## Roblox FastFlags and graphics
 
 Under **Settings → Roblox**:
 
 - Choose **Graphics settings** presets for MSAA, textures, renderer, DPI scaling, fullscreen, FRM quality, mesh detail, and grass.
 - Use the **FastFlag editor** to search, add, edit, or import/export JSON validated against Roblox Player's 18-flag allowlist.
+- **Gray sky** and **Pause voxel lighting** expose allowlisted rendering overrides. Their effects depend on the Player version. Choose **Roblox default** to clear an override.
 - Unsupported imported flags stay in a reviewable draft instead of applying silently.
 - Enable **Sync to Roblox ClientSettings** to write `ClientAppSettings.json` atomically while preserving unrelated keys and creating backups.
 - Settings apply globally to the active Roblox installation at client startup; running clients keep startup flags until restarted.
@@ -136,6 +139,7 @@ Use `--data-dir FOLDER` for a custom folder.
 - Updates check at startup and every six hours; manual checks live in **Settings → Updates**.
 - **Download → Relaunch** verifies the installer, backs up data, installs, and reopens. Roblox stays open.
 - **Include beta updates** defaults off. Versions 1.0.0/1.1.0 must first install a later stable version to gain this option.
+- **Rich Presence** is enabled by default and shares Roblox playtime with the Discord desktop app. Use **Settings → Discord** to turn it off.
 - For alerts, save a text-channel webhook in **Settings → Discord**, enable notifications, then **Send test**.
 - Saved webhooks show dots: untouched keeps the URL, a new URL replaces it, and **Remove webhook** clears it.
 - Delivery is best effort; **Recent activity** also shows alerts locally. Bot commands include `/action`, `/status-register`, `/resources`, and `/resources-register` ([1.5.0 notes](RELEASE-1.5.0.md#bot-setup)).

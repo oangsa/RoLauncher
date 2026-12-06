@@ -51,6 +51,7 @@ def _fastflags_view():
         last_applied_version="version-fixture1234" if fastflags_state["sync_enabled"] else None,
     )
 include_beta_updates = False
+presence_enabled = True
 bot = dict(enabled=True, configured=True, guild_id="42", allowed_users=["123"], status="Bot stopped. Use Start to connect.", connection_state="offline")
 activity = [dict(timestamp="2026-10-05T09:20:00+07:00", account_id="1", place_id=1818, status="backoff", failures=1, message="Retry scheduled; inspect the next retry time")]
 
@@ -195,7 +196,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply([a for a in activity if "account_id=" not in self.path or a["account_id"] == self.path.split("account_id=")[-1]])
         elif self.path == "/v1/diagnostics": self.reply(dict(version="1.0.0", activity=activity))
         elif self.path == "/v1/settings/discord":
-            self.reply(dict(enabled=False, configured=True, notify_recovery=True, delivery_status="Ready for a test.",
+            self.reply(dict(enabled=False, configured=True, notify_recovery=True, presence_enabled=presence_enabled, delivery_status="Ready for a test.",
                 recent=[dict(timestamp="2026-10-05T09:20:00+07:00", account="Test account (@sample_1)",
                     title="Automatic rejoin scheduled", message="Waiting for the next retry. Your other accounts are still monitored.", place_id=1818)], bot=bot))
         elif self.path == "/v1/settings/fastflags":
@@ -295,14 +296,15 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply(_fastflags_view()); return
         self.reply({}, 404)
     def do_PATCH(self):
-        global include_beta_updates, close_to_tray
+        global include_beta_updates, close_to_tray, presence_enabled
         patch = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         if self.path == "/v1/settings/discord":
             if "bot" in patch:
                 values = {k: v for k, v in patch["bot"].items() if k != "token"}
                 bot.update(values)
                 if patch["bot"].get("token"): bot["configured"] = True
-            self.reply(dict(bot=bot)); return
+            presence_enabled = patch.get("presence_enabled", presence_enabled)
+            self.do_GET(); return
         if self.path == "/v1/settings/window":
             close_to_tray = patch["close_to_tray"]; self.reply({}); return
         if self.path == "/v1/settings/game":
@@ -351,7 +353,7 @@ output = root / "target" / "ui-preview"
 output.mkdir(parents=True, exist_ok=True)
 (output / "result.txt").unlink(missing_ok=True)
 version = next(line.split('"')[1] for line in (root / "Cargo.toml").read_text().splitlines() if line.startswith("version = "))
-config = dict(port=server.server_port, token="TEST_ONLY_" + "x" * 48, version=version, parent_id=os.getpid(), data_directory=str(output / "fixture-data"))
+config = dict(port=server.server_port, token="TEST_ONLY_" + "x" * 48, version=version, parent_id=os.getpid(), data_directory=str(output / f"fixture-data-{uuid.uuid4().hex}"))
 env = os.environ | {"ROLAUNCHER_UI_SMOKE_DIR": str(output)}
 exe = root / "target" / "ui-smoke" / "RoLauncher.Desktop.exe"
 try:

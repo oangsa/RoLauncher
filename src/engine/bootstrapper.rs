@@ -2182,6 +2182,11 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) fn browser_launch_pending(&self) -> bool {
+        let coordinator = self.0.launch_coordinator.lock().unwrap();
+        !coordinator.browser_in_flight.is_empty() || coordinator.browser_startup.is_some()
+    }
+
     /// Executes the full managed/official verification, configuration synchronization, and
     /// direct process dispatch contract for an incoming `--protocol-launch` URI.
     pub async fn prepare_and_launch_protocol_uri(&self, raw_uri: &str) -> Result<(), String> {

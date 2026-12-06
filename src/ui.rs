@@ -334,6 +334,7 @@ impl Ui {
                 Some(url.trim().into())
             },
             bot: None,
+            presence_enabled: None,
         });
         match result {
             Ok(_) => {
@@ -882,6 +883,7 @@ impl Ui {
                     webhook_url: Some(String::new()),
                     notify_recovery: None,
                     bot: None,
+                    presence_enabled: None,
                 });
                 if let Err(error) = result {
                     message(&error);

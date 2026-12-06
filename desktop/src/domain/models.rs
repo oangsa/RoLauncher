@@ -194,6 +194,8 @@ pub struct AccountLifecycleView {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub browser_launch_pending: bool,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub accounts: Vec<Account>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -278,6 +280,8 @@ pub struct BotView {
 pub struct DiscordView {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub presence_enabled: bool,
     #[serde(default)]
     pub configured: bool,
     #[serde(default)]

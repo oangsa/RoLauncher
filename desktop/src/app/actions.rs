@@ -125,6 +125,8 @@ impl RoLauncherApp {
                 app.refresh_in_flight = false;
                 if let Ok(snap) = status_res {
                     app.apply_snapshot(snap, cx);
+                } else {
+                    app.close_launch_screen(cx);
                 }
                 if let Ok(discord) = discord_res {
                     let sync_fields = !app.bot_loaded;
@@ -150,7 +152,7 @@ impl RoLauncherApp {
         .detach();
     }
 
-    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+    pub(crate) fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
         if snap.network_suspended && !self.network_suspended_notified {
             self.feedback = Some(FeedbackMessage::new(
                 BannerTone::Warning,
@@ -199,6 +201,7 @@ impl RoLauncherApp {
         }
 
         self.snapshot = Some(snap);
+        self.sync_launch_screen(cx);
         self.prune_hidden_selection(cx);
         crate::lookup::refresh_active_session(self, cx);
     }
@@ -1442,6 +1445,28 @@ impl RoLauncherApp {
                     cx.notify();
                 }
                 Err(e) => app.show_error(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_discord_presence(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api
+                .update_discord(serde_json::json!({"presence_enabled": enabled}))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.discord_view = Some(view);
+                        app.show_info("Rich Presence settings saved.", Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
             });
         })
         .detach();

@@ -14,3 +14,7 @@
 - **Backups & safe restoration**: Added per-version original asset capture, external-edit protection, transactional rollback, and customization backups.
 - **Account Editor & saved-game lookup**: Added searchable, sortable, paginated saved-game lookup with draft-only selection and an inline **Edit account** row action.
 - **Settings & Resources polish**: Simplified Settings pages and Resources headers with trailing contextual help buttons, three-section Roblox settings, and coordinated pre-launch FastFlag sync.
+- Added a Roblox startup screen with a toggle in Customization.
+- Added Gray Sky and Pause Voxel Lighting controls for allowlisted FastFlags.
+- Added optional Discord Rich Presence for Roblox playtime, enabled by default.
+- Added horizontal navigation so Accounts actions stay reachable on narrow windows.

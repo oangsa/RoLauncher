@@ -650,6 +650,174 @@ async fn run_full_smoke(
         .timer(Duration::from_millis(60))
         .await;
 
+    this.update(cx, |app, cx| app.switch_tab(NavTab::Accounts, cx))
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(220))
+        .await;
+    let (table_scroll, page_scroll) = this
+        .update(cx, |app, cx| {
+            let page_scroll = &app.tab_scroll_handles[&NavTab::Accounts];
+            page_scroll.set_offset(gpui::point(px(0.0), -page_scroll.max_offset().y));
+            cx.notify();
+            (app.accounts_scroll.clone(), page_scroll.clone())
+        })
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(80))
+        .await;
+    let hidden_width = table_scroll.max_offset().x;
+    check(
+        hidden_width > px(100.0),
+        "Narrow Accounts fixture must overflow horizontally.",
+    )?;
+    win_handle
+        .update(cx, |_, window, cx| {
+            let bounds = table_scroll.bounds();
+            window.dispatch_event(
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: bounds.origin + gpui::point(px(120.0), px(75.0)),
+                    delta: gpui::ScrollDelta::Lines(gpui::point(-100.0, 0.0)),
+                    modifiers: gpui::Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(80))
+        .await;
+    check(
+        table_scroll.offset().x <= -hidden_width + px(1.0),
+        &format!(
+            "Horizontal wheel must reach Accounts actions (offset {}, expected {}).",
+            table_scroll.offset().x,
+            -hidden_width
+        ),
+    )?;
+
+    let old_y = page_scroll.offset().y;
+    check(
+        old_y < px(0.0),
+        "Narrow Accounts fixture must overflow vertically.",
+    )?;
+    win_handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: table_scroll.bounds().origin + gpui::point(px(120.0), px(15.0)),
+                    delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 2.0)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .map_err(|e| e.to_string())?;
+    cx.background_executor()
+        .timer(Duration::from_millis(80))
+        .await;
+    check(
+        page_scroll.offset().y > old_y,
+        "Ordinary wheel over the Accounts header must reach the page scroll.",
+    )?;
+
+    win_handle
+        .update(cx, |_, window, cx| {
+            let position = gpui::point(
+                table_scroll.bounds().right() - px(35.0),
+                table_scroll.bounds().top() - px(28.0),
+            );
+            table_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        table_scroll.offset().x <= -hidden_width + px(1.0),
+        "Show actions must reach the right edge without a horizontal wheel.",
+    )?;
+
+    let active_windows = this
+        .update(cx, |app, cx| {
+            let mut snap = app.snapshot.clone().expect("fixture snapshot loaded");
+            snap.browser_launch_pending = true;
+            app.apply_snapshot(snap, cx);
+            cx.windows()
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        active_windows.len() == 2,
+        "Browser launch must open the loading window.",
+    )?;
+    if let Some(dir) = std::env::var_os("ROLAUNCHER_UI_CAPTURE_DIR")
+        && let Some(splash) = active_windows
+            .into_iter()
+            .find(|handle| handle.window_id() != win_handle.window_id())
+    {
+        let dir = PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        cx.background_executor()
+            .timer(Duration::from_millis(180))
+            .await;
+        let _ = splash.update(cx, |_, window, _| {
+            capture_window_png(window, &dir.join("launch-screen.png"))
+        });
+    }
+    this.update(cx, |app, cx| app.set_launch_screen_enabled(false, cx))
+        .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(2), |cx| {
+        this.read_with(cx, |_, cx| cx.windows().len() == 1)
+            .unwrap_or(false)
+    })
+    .await?;
+    let active_windows = this
+        .update(cx, |app, cx| {
+            let mut snap = app.snapshot.clone().expect("fixture snapshot loaded");
+            snap.browser_launch_pending = false;
+            snap.accounts[0].desired_running = true;
+            snap.accounts[0].status = "launching".into();
+            snap.accounts[0].process = None;
+            app.set_launch_screen_enabled(true, cx);
+            app.apply_snapshot(snap, cx);
+            cx.windows().len()
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        active_windows == 2,
+        "Account launch must open the loading window.",
+    )?;
+    let api = this
+        .read_with(cx, |app, _| app.api.clone())
+        .map_err(|e| e.to_string())?;
+    let idle = api.status().await?;
+    this.update(cx, |app, cx| app.apply_snapshot(idle, cx))
+        .map_err(|e| e.to_string())?;
+    wait_until(cx, Duration::from_secs(2), |cx| {
+        this.read_with(cx, |_, cx| cx.windows().len() == 1)
+            .unwrap_or(false)
+    })
+    .await?;
+
     // 2. Cookie parsing + deduplication + error/malformed envelope handling.
     let api = this
         .read_with(cx, |app, _| app.api.clone())
@@ -1098,6 +1266,21 @@ async fn run_full_smoke(
         token_empty,
         "Bot token input must stay empty when saved remotely.",
     )?;
+
+    for enabled in [false, true] {
+        this.update(cx, |app, cx| app.set_discord_presence(enabled, cx))
+            .map_err(|e| e.to_string())?;
+        wait_not_busy(this, cx).await?;
+        wait_until(cx, Duration::from_secs(4), |cx| {
+            this.read_with(cx, |app, _| {
+                app.discord_view
+                    .as_ref()
+                    .is_some_and(|view| view.presence_enabled == enabled)
+            })
+            .unwrap_or(false)
+        })
+        .await?;
+    }
 
     for action in ["start", "stop", "restart"] {
         this.update(cx, |app, cx| app.control_discord_bot(action, cx))
@@ -1648,18 +1831,16 @@ async fn run_full_smoke(
         let _ = api.delete_game_profile(&id).await;
     }
 
-    Ok("GPUI smoke passed: all 12 destinations, animations/scroll retention, resize viewports, Resource Monitor SSE & sorting, 50-cookie batching/errors, account & bulk editors, nested saved-game LookupDialog (search/sort/pagination/cancel/confirm), contextual help, saved games, presets & lookup filters, Roblox FastFlags & Customization, Discord bot controls, backups, light/dark/system themes, update safety, token zeroization, and account deletion.".to_string())
+    Ok("GPUI smoke passed: all 12 destinations, narrow Accounts actions, startup window lifecycle, animations/scroll retention, resize viewports, Resource Monitor SSE & sorting, 50-cookie batching/errors, account & bulk editors, nested saved-game LookupDialog (search/sort/pagination/cancel/confirm), contextual help, saved games, presets & lookup filters, Roblox FastFlags & Customization, Discord Rich Presence and bot controls, backups, light/dark/system themes, update safety, token zeroization, and account deletion.".to_string())
 }
 
 #[cfg(windows)]
 fn capture_window_png(window: &Window, dest: &std::path::Path) {
-    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
-    unsafe extern "system" {
-        fn PrintWindow(hwnd: HWND, hdc_blt: HDC, n_flags: u32) -> i32;
-    }
+    use windows_sys::Win32::Storage::Xps::PrintWindow;
 
     let Some(hwnd) = crate::platform::window::hwnd_from_window(window) else {
         let _ = std::fs::write(

@@ -21,7 +21,7 @@
 | Method | Route | Body / behavior |
 | --- | --- | --- |
 | PATCH | `/v1/settings/game` | `{ "server_selection": "smart" / "lowest" / "highest", "join_type": "friend" / "random" }`; both required, saved together, used on subsequent launches. |
-| GET | `/v1/status` | Accounts, saved game profiles, close preference, connectivity suspension, compatibility status |
+| GET | `/v1/status` | Accounts, saved games, `browser_launch_pending`, close preference, connectivity, compatibility |
 | POST | `/v1/login` | Open the isolated browser sign-in window; HTTP 202 means queued |
 | GET | `/v1/accounts` | Safe account/status records |
 | POST | `/v1/accounts` | `{"cookies":["SESSION_VALUE"]}`; per-index import errors |
@@ -54,8 +54,8 @@
 | POST | `/v1/updates/check` | Discover the legacy configured public repository's release in the saved update channel |
 | POST | `/v1/updates/official/check` | Check the official publisher; used by automatic desktop checks |
 | PATCH | `/v1/settings/updates` | Save `{"include_beta":true}` to include beta releases, or `false` for stable releases only (default). The preference appears as `include_beta_updates` in snapshots. |
-| GET | `/v1/settings/discord` | Enabled/configured flags, recovery preference, delivery status, recent activity; no webhook URL |
-| PATCH | `/v1/settings/discord` | Optional `enabled`, `notify_recovery`, `webhook_url`; empty URL removes it (also set `enabled:false`) |
+| GET | `/v1/settings/discord` | Delivery settings, recent activity, and `presence_enabled` |
+| PATCH | `/v1/settings/discord` | Optional `enabled`, `notify_recovery`, `webhook_url`, `presence_enabled` |
 | POST | `/v1/settings/discord/test` | Queue a test to the saved webhook, even with notifications off; HTTP 202 means queued |
 | GET | `/v1/settings/fastflags` | Saved FastFlags, 18-flag allowlist catalog, presets, discovered Roblox installation, sync status, backups |
 | PUT | `/v1/settings/fastflags` | Validate allowlisted flags, save `sync_enabled` + `flags` with `expected_revision` and `conflict_policy`, and sync |
@@ -105,6 +105,11 @@ Invoke-RestMethod 'http://127.0.0.1:38471/v1/accounts/USER_ID/start' -Method Pos
 - GPU utilization is best-effort via Windows PDH engine counters and reports `unavailable` when unsupported.
 - Per-instance metrics require verified `ProcessIdentity` (PID and creation time); exited, inaccessible, or mismatched processes report explicit availability states and never grant close authority.
 - Endpoints omit cookies, launch tickets, targets, private links, and tokens.
+
+### Discord settings
+
+- Rich Presence defaults on and uses local Discord desktop IPC. The build supplies the RoLauncher Application ID.
+- Removing a webhook requires an empty `webhook_url` with `enabled: false`. The API omits the saved webhook URL.
 
 ### Discord bot settings
 

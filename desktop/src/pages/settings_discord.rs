@@ -71,6 +71,27 @@ pub fn render(
         input.placeholder = token_placeholder.into()
     });
 
+    let presence_enabled = discord.is_none_or(|d| d.presence_enabled);
+    let presence_card = card(&theme, &density)
+        .child(section_title("Rich Presence", None, &theme, &density))
+        .child(checkbox(
+            "discord-presence-check",
+            presence_enabled,
+            Some("Show Roblox playtime in Discord".into()),
+            busy || !ready,
+            &theme,
+            &density,
+            on_action(cx, move |this, _, cx| {
+                this.set_discord_presence(!presence_enabled, cx)
+            }),
+        ))
+        .child(
+            div()
+                .text_size(px(density.font_caption))
+                .text_color(theme.text_secondary)
+                .child("Requires the Discord desktop app."),
+        );
+
     let webhook_card = card(&theme, &density)
         .child(
             div()
@@ -420,6 +441,7 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(density.section_gap))
+        .child(presence_card)
         .child(webhook_card)
         .child(bot_card)
         .into_any_element()
