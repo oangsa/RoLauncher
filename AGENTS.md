@@ -51,3 +51,50 @@ This is the project's release convention. It is inspired by Semantic Versioning;
 ## Roblox integration constraint
 
 Read-only inspection of Roblox process memory is permitted. Do not write to or modify Roblox process memory, inject code or DLLs, patch executables or shipped binaries/scripts/meshes, modify gameplay, circumvent anti-cheat or integrity checks, or use executors. Opt-in cosmetic asset overrides strictly within the allowlisted Roblox `content/` paths (mouse and Shift Lock cursors, fonts and font-family manifests, `TwemojiMozilla.ttf` emoji font, and cosmetic character/death sounds) are permitted by repository-owner policy with original-file backup and clean restoration; owner authorization is distinct from official Roblox authorization and does not guarantee immunity from Roblox moderation or anti-cheat enforcement. Authenticated Roblox requests, the installed launch protocol, Windows process metadata and exit handles, and existing log files may also be used. Never expose session cookies, tickets, or authenticated launch URLs in diagnostics.
+
+# Scoped Atomic Commit Convention
+
+Every manually authored source/history commit in the RoLauncher repository MUST use a single-line subject in this format:
+
+```text
+<type>(<scope>): <short message>
+```
+
+Only the following types are approved:
+
+| Approved type | Intended change | Example |
+|---|---|---|
+| `feat` | New application or API behavior | `feat(approvals): add approval decision validation` |
+| `fix` | Defect correction, including regressions and hotfixes | `fix(workflow): prevent duplicate transitions` |
+| `docs` | Documentation or contract wording | `docs(api): clarify health response contract` |
+| `chore` | Dependencies and general non-feature maintenance | `chore(deps): update dependency lockfile` |
+| `refactor` | Behavior-preserving internal restructuring | `refactor(api): extract error response mapping` |
+| `test` | Tests without changing product behavior | `test(database): cover unsafe target rejection` |
+| `perf` | Performance optimization without intended behavior change | `perf(requests): reduce list query overhead` |
+| `ci` | CI/CD pipelines and automation configuration | `ci(pipeline): add contract validation gate` |
+| `revert` | Revert a prior commit or bounded change | `revert(api): undo unsafe response caching` |
+
+**Commit boundaries (mandatory):**
+
+1. **No bulk commits:** split unrelated changes by purpose and scope. Do not commit a complete milestone as one large change merely to save review time. Each commit SHOULD be independently understandable and, where feasible, independently reversible.
+2. **One coherent intent per commit:** a single feature or fix MAY span Domain, Application, Infrastructure, Presentation, UI, and its tests when those changes implement one cohesive behavior. Atomic does not mean one file or one layer. Avoid unrelated formatting, refactors, generated artifacts, or bug fixes in the same commit; include required generated files only with the change that produces them.
+3. **Meaningful scope required:** use a stable lowercase, kebab-case domain/component name, such as `auth`, `workflow`, `requests`, `approvals`, `database`, `contracts`, `api`, `ui`, `deps`, `pipeline`, `release`, or `docs`. Choose the primary affected subsystem. Do not use catch-all scopes such as `all`, `misc`, or `core` for unrelated edits.
+4. **Short message:** write an English, imperative, descriptive subject using verbs such as `add`, `prevent`, `extract`, `document`, or `configure`. Target at most 72 characters for the complete subject, with no trailing period. Do not use a broad subject to hide unrelated changes.
+5. **Stage deliberately:** review unstaged and staged diffs; stage only files/hunks belonging to the intent, for example with `git add -p`, then inspect `git diff --cached` before committing. Never commit secrets, local environment configuration, private keys, recovery credentials, personal or customer information, or generated data dumps.
+6. **Tests belong with their behavior:** include directly related tests/fixtures in implementation and fix commits when practical. Test-only changes SHOULD use `test(<scope>)`; behavior-changing bug fixes SHOULD use `fix(<scope>)` with a regression test when practical. Pipeline-only changes SHOULD use `ci(<scope>)`.
+7. **Approved types are exhaustive:** use ONLY `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `perf`, `ci`, or `revert`. Types such as `style` and `build` are not approved; classify accurately under an approved type or request an owner decision if none fits. Reverts MUST identify reverted commits in the body when possible while retaining the scoped subject format.
+8. **Merge and release operations:** Git-generated merge subjects, immutable release tag annotations, and automated version metadata are tooling records, not exceptions for manually authored work. Release authorization is separate from commit wording: no commit subject may by itself authorize or trigger production publication.
+9. **Efficient review:** multiple scoped commits may belong to one feature pull request or milestone. This convention does not require a separate PR for every commit or a mandatory commit-message GitHub rule. Preserve the existing issue, teammate-review, staging/integration, release-review, and traceability requirements; commits remain smaller than milestones.
+10. **Authority:** this convention governs how to write future commits; it does not authorize committing, amending/rebasing history, pushing, or publishing. Obtain separate explicit user authorization for those operations. Authorized source/configuration/documentation edits remain permitted without implying authorization to record or publish them.
+
+Example: one foundation milestone split into scoped commits:
+
+```text
+chore(workspaces): configure npm workspace packages
+chore(api): configure Elysia Node runtime
+chore(ui): configure React Router SSR foundation
+test(contracts): verify shared health response schema
+test(database): guard isolated PostgreSQL targets
+ci(pipeline): run workspace verification
+docs(setup): document local development commands
+```
