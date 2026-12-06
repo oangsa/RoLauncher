@@ -8,7 +8,7 @@ use crate::platform::appearance::{
 use crate::theme::{APP_FONT_FAMILY, AppTheme};
 use gpui::{
     Animation, AnimationExt, Bounds, Context, FontWeight, IntoElement, Render, Styled, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    WindowBounds, WindowControlArea, WindowOptions, div, prelude::*, px, size,
 };
 use std::{path::Path, time::Duration};
 
@@ -163,6 +163,7 @@ impl Render for LaunchScreen {
 
         div()
             .size_full()
+            .window_control_area(WindowControlArea::Drag)
             .flex()
             .flex_col()
             .justify_center()
