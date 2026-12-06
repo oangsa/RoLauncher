@@ -1,4 +1,4 @@
-# RoLauncher 3.0.0-dev.20392355b219
+# RoLauncher 3.0.0
 
 **Roblox Bootstrapper & Account Manager.** Manage Roblox installations, save destinations, and rejoin disconnected sessions.
 RoLauncher is a Windows-only application with a Rust and GPUI desktop and an isolated Rust supervisor. See the [architecture and build stack](docs/DEVELOPMENT.md#architecture).

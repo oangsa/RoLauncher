@@ -1,6 +1,6 @@
 # RoLauncher 3.0.0
 
-Upcoming development release. Changes are relative to [RoLauncher 2.0.4](https://github.com/oangsa/RoLauncher/releases/tag/v2.0.4).
+Upcoming stable release. Changes are relative to [RoLauncher 2.0.4](https://github.com/oangsa/RoLauncher/releases/tag/v2.0.4).
 
 ## Roblox Bootstrapper & Account Manager
 

@@ -5,6 +5,8 @@ Fixtures use isolated data and simulated accounts unless stated otherwise.
 
 ## Open Windows acceptance for 3.0
 
+The owner authorized stable 3.0.0 with the remaining compatibility scenarios open. The accepted risks include intermittent TaskScheduler startup failures, browser recognition and process handoff edge cases, live updater and Discord compatibility, and the unresolved external kernel-driver risk in the deferred Windows bugcheck investigation.
+
 - **Browser Play edge cases.** Verify routing with RoLauncher open and closed, unlinked accounts, username matching, expired saved sign-in, and a real successor that keeps Browser origin.
 - **Lifecycle edge cases.** Run overlapping Stop and Restart on distinct owned Players. Check Managed startup and recovery on a clean Windows host. Record the TaskScheduler marker, exit status, and recovery outcome if the historical fatal recurs during normal testing.
 - **Installation and Discord.** Verify interactive and silent registration, upgrade, repair, disable, and uninstall, including preservation of third-party handlers. Exercise the live updater gates and Discord Gateway. Verify Rich Presence switching, Roblox name and artwork lookup, disable, and shutdown cleanup with Discord desktop.
