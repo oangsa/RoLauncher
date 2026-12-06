@@ -718,17 +718,17 @@ async fn run_full_smoke(
             );
         })
         .map_err(|e| e.to_string())?;
-    cx.background_executor()
-        .timer(Duration::from_millis(80))
-        .await;
-    check(
-        table_scroll.offset().x <= -hidden_width + px(1.0),
-        &format!(
+    wait_until(cx, Duration::from_secs(2), |_| {
+        table_scroll.offset().x <= -hidden_width + px(1.0)
+    })
+    .await
+    .map_err(|_| {
+        format!(
             "Horizontal wheel must reach Accounts actions (offset {}, expected {}).",
             table_scroll.offset().x,
             -hidden_width
-        ),
-    )?;
+        )
+    })?;
 
     let old_y = page_scroll.offset().y;
     check(

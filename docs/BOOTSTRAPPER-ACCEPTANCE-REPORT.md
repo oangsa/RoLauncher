@@ -320,7 +320,7 @@ The installer, portable ZIP, required notices, and source archive passed verific
 | Discord packaging configuration | UNVERIFIED | The Actions secret exists. Stable and beta packaging validate its format. Current live packaging and runtime behavior with the intended ID remain open. |
 | Graphics mapping | PASS | The catalog and UI map Gray Sky and Pause Voxel Lighting to supported boolean FastFlags. [Roblox allowlist](https://devforum.roblox.com/t/allowlist-for-local-client-configuration-via-fast-flags/3966569) |
 | Graphics workflow and runtime effects | UNVERIFIED | Existing JSON and configuration fixtures cover validation and scoped writes. Confirm both flags through current GPUI save, preset, reset, backup, restore, and actual Player behavior. |
-| GPUI Accounts and settings | PASS | The GitHub GPUI smoke passed for the integrated source, including narrow Accounts and operation dialog assertions. The packaged shell and real Supervisor bridge passed startup. |
+| GPUI Accounts and settings | PASS | The GitHub GPUI smoke passed for the integrated source. Local optimized smoke caught an early scroll assertion during the easing interval. The fixture now waits for the original endpoint. |
 | Official and Froststrap normal flows | UNVERIFIED | Owner is performing browser Play with the authorized test profiles. |
 | RoLauncher Official | UNVERIFIED | Historical 10/10 authenticated result remains tied to its old packaged source. |
 | RoLauncher External | BLOCKED | The existing Froststrap installation has local settings. A verified stock copy or owner-approved restoration is needed for an equivalent stock comparison. |
@@ -340,7 +340,8 @@ The installer, portable ZIP, required notices, and source archive passed verific
 | Manifest and integrity · install and repair | PASS | The Windows candidate reached Ready on a fresh managed root and repair. Official, Froststrap, and Managed Player executables matched on the tested GUID. |
 | Native reset, External update and configuration | UNVERIFIED | Current native reset and verification of the owning launcher’s update behavior remain open. |
 | Official updater and P1-05/P1-07 | BLOCKED | Existing updater fixtures cover lifecycle protections. Actual handoff needs a naturally outdated supported Official installation. |
-| Browser registration and effective default | UNVERIFIED | Fixture covers transaction and recovery. Owner is checking interactive Play open and closed. Real install, upgrade, disable, restoration, and uninstall remain open. |
+| Browser Play to Roblox Player | PASS | Owner screenshots show the browser asking to open RoLauncher, the startup popup appearing, and the Roblox window opening. |
+| Browser account, destination, and registration lifecycle | UNVERIFIED | Open and closed launch cases need individual results. Real install, upgrade, disable, restore, and uninstall remain open. |
 | 60-minute stability session | BLOCKED | Starts after the focused native gates pass. |
 | Formatting and strict Clippy | PASS | The integrated workspace passed formatting and strict Clippy with the GPUI smoke feature. |
 | Workspace tests at default concurrency | PASS | Integrated candidate passed 519 tests, with 17 ignored. The six-account fixture had timed out under default concurrency. It now advances its test clock while waiting for a fresh scan, with the original assertions retained. |

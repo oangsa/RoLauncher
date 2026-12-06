@@ -519,4 +519,4 @@ The tool session ended before the Supervisor recorded connection or verified Sto
 
 Version 3.0.0-dev.1d04f06df585 uses source 5b0f2895e81e22ead31d3849dac34efa0f77ed88. Workspace tests passed at default concurrency, including the six-account discovery fixture after correcting its frozen clock. The packaged Supervisor opened the corresponding GPUI on a dynamically bound loopback port. [Integrated acceptance and hashes](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#rolauncher-300-release-readiness)
 
-The first candidate’s native trial remains historical. On the integrated candidate, browser Play is awaiting manual confirmation. The three-mode comparison, recovery from a natural TaskScheduler fatal, native multi-account overlap, and the 60-minute session remain open.
+The first candidate’s native trial remains historical. On the integrated candidate, the owner’s browser Play check showed the RoLauncher prompt, startup window, and Roblox Player. Individual open and closed Supervisor cases, account, and destination remain unverified. The three-mode comparison, recovery from a natural TaskScheduler fatal, native multi-account overlap, and the 60-minute session remain open.
