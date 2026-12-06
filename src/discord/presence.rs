@@ -1,20 +1,25 @@
 //! Publishes same-session Roblox Player activity to the local Discord desktop client.
 
 // Rust guideline compliant 2026-10-09
-use crate::engine::Engine;
+use crate::{engine::Engine, logs::Tail, platform, roblox::Roblox};
 use serde_json::{Value, json};
-use std::{io, time::Duration};
+use std::{collections::HashMap, io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::windows::named_pipe::{ClientOptions, NamedPipeClient},
-    time::{MissedTickBehavior, interval, timeout},
+    time::{Instant, MissedTickBehavior, interval, timeout},
 };
 
-const DEFAULT_APPLICATION_ID: &str = "1578977374056353874";
+// The public Roblox Discord application also used by Froststrap for Player presence.
+const ROBLOX_APPLICATION_ID: &str = "363445589247131668";
+const DISPLAY_DETAILS: u8 = 2;
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const IPC_TIMEOUT: Duration = Duration::from_secs(2);
-// Bound the Supervisor's wait to one poll plus a clear request and scheduling margin.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
+const LOOKUP_RETRY: Duration = Duration::from_secs(30);
+// Allow an in-flight public lookup, one poll and a clear request before shutdown.
 pub(super) const SHUTDOWN_TIMEOUT: Duration = POLL_INTERVAL
+    .saturating_add(LOOKUP_TIMEOUT)
     .saturating_add(IPC_TIMEOUT)
     .saturating_add(Duration::from_secs(1));
 // Discord frames start with a little-endian opcode and a 32-bit payload length.
@@ -26,10 +31,8 @@ const PONG: u32 = 4;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 pub(crate) async fn run(engine: Engine) {
-    let app_id = option_env!("ROLAUNCHER_DISCORD_APPLICATION_ID")
-        .map(str::trim)
-        .filter(|id| id.parse::<u64>().is_ok_and(|id| id > 0))
-        .unwrap_or(DEFAULT_APPLICATION_ID);
+    let Ok(roblox) = Roblox::new() else { return };
+    let mut tails = HashMap::new();
     let mut ticks = interval(POLL_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -38,9 +41,9 @@ pub(crate) async fn run(engine: Engine) {
             return;
         }
         if engine.discord_presence_enabled()
-            && let Ok(Ok(pipe)) = timeout(IPC_TIMEOUT, connect(app_id)).await
+            && let Ok(Ok(pipe)) = timeout(IPC_TIMEOUT, connect(ROBLOX_APPLICATION_ID)).await
         {
-            let _ = publish(&engine, pipe).await;
+            let _ = publish(&engine, &roblox, pipe, &mut tails).await;
         }
     }
 }
@@ -80,11 +83,21 @@ async fn send_handshake(writer: &mut (impl AsyncWrite + Unpin), app_id: &str) ->
     .await
 }
 
-async fn publish(engine: &Engine, pipe: NamedPipeClient) -> io::Result<()> {
+type PlayerLogs = HashMap<(u32, String), Tail>;
+
+async fn publish(
+    engine: &Engine,
+    roblox: &Roblox,
+    pipe: NamedPipeClient,
+    tails: &mut PlayerLogs,
+) -> io::Result<()> {
     let (mut reader, mut writer) = tokio::io::split(pipe);
     let mut ticks = interval(POLL_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut published_since = None;
+    let mut published = None;
+    let mut selected = None;
+    let mut activity = None;
+    let mut retry_at = Instant::now();
     loop {
         // Keep the same read alive across ticks. Cancelling a partial read would lose frame bytes.
         let frame = read_frame(&mut reader);
@@ -94,16 +107,36 @@ async fn publish(engine: &Engine, pipe: NamedPipeClient) -> io::Result<()> {
                 result = &mut frame => break result?,
                 _ = ticks.tick() => {
                     if engine.is_shutdown() || !engine.discord_presence_enabled() {
-                        if published_since.is_some() {
+                        if published.is_some() {
                             update_activity(&mut writer, None).await?;
                         }
                         return Ok(());
                     }
 
-                    let since = tokio::task::spawn_blocking(active_since).await.ok().flatten();
-                    if since != published_since {
-                        update_activity(&mut writer, since).await?;
-                        published_since = since;
+                    let previous = std::mem::take(tails);
+                    *tails = tokio::task::spawn_blocking(move || read_player_logs(previous))
+                        .await.unwrap_or_default();
+                    let current = tails.values().filter_map(|tail| tail.instance_evidence.experience)
+                        .max_by_key(|&(place, started)| (started, place));
+                    if current != selected {
+                        selected = current;
+                        activity = None;
+                        retry_at = Instant::now();
+                    }
+                    if let Some((place, started)) = selected
+                        && activity.is_none() && Instant::now() >= retry_at
+                    {
+                        if let Ok(Ok((name, icon))) = timeout(LOOKUP_TIMEOUT, roblox.game_details_public(place)).await {
+                            activity = Some(experience_activity(place, started, &name, icon.as_deref()));
+                        }
+                        retry_at = Instant::now() + LOOKUP_RETRY;
+                    }
+                    if engine.is_shutdown() || !engine.discord_presence_enabled() {
+                        activity = None;
+                    }
+                    if activity != published {
+                        update_activity(&mut writer, activity.as_ref()).await?;
+                        published.clone_from(&activity);
                     }
                 }
             }
@@ -122,30 +155,46 @@ async fn publish(engine: &Engine, pipe: NamedPipeClient) -> io::Result<()> {
     }
 }
 
-fn active_since() -> Option<u64> {
-    // Windows process times use 100 ns units since 1601. Discord takes Unix seconds.
-    const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
-    const TICKS_PER_SECOND: u64 = 10_000_000;
-    crate::platform::observe_monitor_players()
-        .ok()?
+fn read_player_logs(mut previous: PlayerLogs) -> PlayerLogs {
+    let Ok(scan) = platform::observe_monitor_players() else {
+        return PlayerLogs::new();
+    };
+    let players: Vec<_> = scan
         .players
         .iter()
-        .filter_map(|player| player.creation_time.parse::<u64>().ok())
-        .filter_map(|birth| birth.checked_sub(UNIX_EPOCH_FILETIME))
-        .min()
-        .map(|birth| birth / TICKS_PER_SECOND)
+        .map(|player| player.identity(uuid::Uuid::nil()))
+        .collect();
+    let Ok(mut verified) = platform::owned_log_tails(&players) else {
+        return PlayerLogs::new();
+    };
+    verified.retain(|key, tail| {
+        if let Some(old_tail) = previous.remove(key).filter(|old| old.same_file(tail)) {
+            *tail = old_tail;
+        }
+        tail.read_events().is_ok()
+    });
+    verified
+}
+
+fn experience_activity(place: u64, started: i64, name: &str, icon: Option<&str>) -> Value {
+    // Discord caps rich presence text fields at 128 characters.
+    let name: String = name.chars().take(128).collect();
+    let mut activity = json!({
+        "details": name,
+        "status_display_type": DISPLAY_DETAILS,
+        "timestamps": { "start": started },
+        "buttons": [{ "label": "See game page", "url": format!("https://www.roblox.com/games/{place}") }],
+    });
+    if let Some(icon) = icon {
+        activity["assets"] = json!({ "large_image": icon, "large_text": name });
+    }
+    activity
 }
 
 async fn update_activity(
     writer: &mut (impl AsyncWrite + Unpin),
-    since: Option<u64>,
+    activity: Option<&Value>,
 ) -> io::Result<()> {
-    let activity = since.map(|start| {
-        json!({
-            "details": "Playing Roblox",
-            "timestamps": { "start": start },
-        })
-    });
     let payload = serde_json::to_vec(&json!({
         "cmd": "SET_ACTIVITY",
         "args": { "pid": std::process::id(), "activity": activity },
@@ -199,23 +248,37 @@ mod tests {
     #[tokio::test]
     async fn publishes_and_clears_activity_on_the_local_pipe() {
         let (mut client, mut discord) = tokio::io::duplex(1024);
-        send_handshake(&mut client, "123456789").await.unwrap();
+        send_handshake(&mut client, ROBLOX_APPLICATION_ID)
+            .await
+            .unwrap();
         let (opcode, data) = read_frame(&mut discord).await.unwrap();
         assert_eq!(opcode, HANDSHAKE);
         let handshake: Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(handshake, json!({"v": 1, "client_id": "123456789"}));
+        assert_eq!(
+            handshake,
+            json!({"v": 1, "client_id": "363445589247131668"})
+        );
 
-        for timestamp in [Some(1_800_000_000), None] {
-            update_activity(&mut client, timestamp).await.unwrap();
+        let activity = experience_activity(
+            42,
+            1_800_000_000,
+            "Test game",
+            Some("https://t7.rbxcdn.com/icon"),
+        );
+        for current in [Some(&activity), None] {
+            update_activity(&mut client, current).await.unwrap();
             let (opcode, data) = read_frame(&mut discord).await.unwrap();
             let command: Value = serde_json::from_slice(&data).unwrap();
             assert_eq!(opcode, FRAME);
             assert_eq!(command["cmd"], "SET_ACTIVITY");
             assert_eq!(
                 command["args"]["activity"],
-                timestamp.map_or(Value::Null, |start| json!({
-                    "details": "Playing Roblox",
-                    "timestamps": { "start": start },
+                current.map_or(Value::Null, |_| json!({
+                    "details": "Test game",
+                    "status_display_type": 2,
+                    "timestamps": { "start": 1_800_000_000 },
+                    "buttons": [{"label": "See game page", "url": "https://www.roblox.com/games/42"}],
+                    "assets": {"large_image": "https://t7.rbxcdn.com/icon", "large_text": "Test game"},
                 }))
             );
         }

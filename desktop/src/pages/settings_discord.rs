@@ -77,8 +77,8 @@ pub fn render(
         .child(section_title("Rich Presence", None, &theme, &density))
         .child(settings_checkbox(
             "discord-presence-check",
-            "Show Roblox playtime in Discord",
-            "Shares activity and elapsed playtime with the Discord desktop app for Roblox Player processes in this Windows session, including games started outside RoLauncher.",
+            "Show current Roblox experience in Discord",
+            "Shares the experience name, icon when available, and elapsed time for the most recently joined game in this Windows session.",
             None,
             presence_enabled,
             busy || !ready,

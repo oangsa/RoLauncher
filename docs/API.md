@@ -112,7 +112,7 @@ Invoke-RestMethod 'http://127.0.0.1:38471/v1/accounts/USER_ID/start' -Method Pos
 
 ### Discord settings
 
-- Rich Presence defaults on and uses local Discord desktop IPC. The build supplies the RoLauncher Application ID. Presence publishes a Roblox activity label and the oldest detected same-session Player start time.
+- Rich Presence defaults on and uses local Discord desktop IPC. It shares the latest confirmed Roblox experience in the Windows session with its name, available artwork, and join time.
 - Removing a webhook requires an empty `webhook_url` with `enabled: false`. The API omits the saved webhook URL.
 
 ### Discord bot settings

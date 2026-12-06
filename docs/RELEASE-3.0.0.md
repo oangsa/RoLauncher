@@ -20,13 +20,13 @@ Upcoming development release. Changes are relative to [RoLauncher 2.0.4](https:/
 - Improved settings layout and wheel scrolling, and animated dropdowns with Windows reduced-motion support.
 - Added progress and cancellation controls for Roblox client operations.
 - Require evidence of a failed startup before automatic background cleanup closes a client.
-- Added Discord Rich Presence for Roblox playtime, enabled by default.
+- Added Discord Rich Presence for the current Roblox experience, enabled by default.
 
 ## Upgrade from 2.0.4
 
 1. Keep your existing data directory. Accounts, preferences, and encrypted backups use the same storage.
 2. Check **Settings → Roblox → Client**. Saved modes stay selected, and profiles without a saved mode use Official. Choose Managed or a verified External installation when you want to switch.
 3. Review **Register RoLauncher for Roblox browser links** during setup. Fresh interactive setup preselects this task. Windows Default apps controls the effective handler.
-4. Review **Settings → Discord**. Rich Presence defaults on and shares a Roblox activity label and elapsed time from the oldest detected Player in the Windows session.
+4. Review **Settings → Discord**. Rich Presence defaults on and shares the most recently joined Roblox experience, available artwork, and elapsed time.
 
 A stable 3.0.0 release can update a 3.0.0 development build when published. See the [acceptance matrix](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#rolauncher-300-release-readiness) and [launch evidence](LAUNCH-RELIABILITY-REPORT.md).

@@ -147,7 +147,7 @@ Use `--data-dir FOLDER` for a custom folder.
 - Updates check at startup and every six hours; manual checks live in **Settings → Updates**.
 - **Download → Relaunch** verifies the installer, backs up data, installs, and reopens. Roblox stays open.
 - **Include beta updates** defaults off. Versions 1.0.0/1.1.0 must first install a later stable version to gain this option.
-- **Rich Presence** defaults on. RoLauncher shares Roblox playtime through its own Discord activity, using the oldest verified Player in the Windows session. Discord can also show its detected Roblox activity. Turn it off in **Settings → Discord**.
+- **Rich Presence** defaults on. Discord shows the most recently joined Roblox experience with its name, available artwork, and elapsed time. Turn it off in **Settings → Discord**.
 - For alerts, save a text-channel webhook in **Settings → Discord**, enable notifications, then **Send test**.
 - Saved webhooks show dots: untouched keeps the URL, a new URL replaces it, and **Remove webhook** clears it.
 - Delivery is best effort; **Recent activity** also shows alerts locally. Bot commands include `/action`, `/status-register`, `/resources`, and `/resources-register` ([1.5.0 notes](RELEASE-1.5.0.md#bot-setup)).

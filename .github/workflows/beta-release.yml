@@ -47,13 +47,7 @@ jobs:
       - name: Test isolated installer and update handoff
         run: ./scripts/test-installer.ps1
       - name: Package executable installer, portable app and corresponding source
-        env:
-          ROLAUNCHER_DISCORD_APPLICATION_ID: ${{ secrets.ROLAUNCHER_DISCORD_APPLICATION_ID }}
-        run: |
-          if ($env:ROLAUNCHER_DISCORD_APPLICATION_ID -notmatch '^[0-9]{17,20}$') {
-            throw 'Configure the ROLAUNCHER_DISCORD_APPLICATION_ID Actions secret before packaging releases.'
-          }
-          ./scripts/package.ps1 -UseCurrentVersion
+        run: ./scripts/package.ps1 -UseCurrentVersion
       - name: Verify packaged files and published desktop
         run: python scripts/verify-package.py --smoke-shell
       - uses: actions/upload-artifact@v4

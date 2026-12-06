@@ -7,8 +7,8 @@ use crate::platform::appearance::{
 };
 use crate::theme::AppTheme;
 use gpui::{
-    Animation, AnimationExt, Bounds, Context, FontWeight, IntoElement, Render, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    Animation, AnimationExt, Bounds, Context, FontWeight, IntoElement, Render, Styled, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use std::{path::Path, time::Duration};
 
@@ -69,37 +69,28 @@ impl RoLauncherApp {
                     }
                     _ => return None,
                 };
-                Some((
-                    LaunchScreenKey::Account(account.id.clone()),
-                    account.display_name().to_owned(),
-                    message,
-                ))
+                Some((LaunchScreenKey::Account(account.id.clone()), message))
             }));
-            launches.extend(snapshot.pending_browser_launches.iter().map(|id| {
-                (
-                    LaunchScreenKey::Browser(id.clone()),
-                    "Browser launch".to_owned(),
-                    "Starting Roblox",
-                )
-            }));
+            launches.extend(
+                snapshot
+                    .pending_browser_launches
+                    .iter()
+                    .map(|id| (LaunchScreenKey::Browser(id.clone()), "Starting Roblox")),
+            );
             if snapshot.browser_launch_pending && snapshot.pending_browser_launches.is_empty() {
-                launches.push((
-                    LaunchScreenKey::Browser(String::new()),
-                    "Browser launch".to_owned(),
-                    "Starting Roblox",
-                ));
+                launches.push((LaunchScreenKey::Browser(String::new()), "Starting Roblox"));
             }
         }
 
         self.launch_screens.retain(|key, handle| {
-            if launches.iter().any(|(pending, _, _)| pending == key) {
+            if launches.iter().any(|(pending, _)| pending == key) {
                 return true;
             }
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             false
         });
 
-        for (key, title, message) in launches {
+        for (key, message) in launches {
             if let Some(handle) = self.launch_screens.get(&key) {
                 let _ = handle.update(cx, |screen, _, cx| {
                     if screen.message != message {
@@ -116,10 +107,7 @@ impl RoLauncherApp {
             bounds.origin.y += offset;
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(format!("RoLauncher - {title}").into()),
-                    ..Default::default()
-                }),
+                titlebar: None,
                 focus: false,
                 is_resizable: false,
                 is_minimizable: false,

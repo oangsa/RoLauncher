@@ -60,8 +60,19 @@ pub fn render(
             .into_any_element();
     }
 
+    // Leave room for the thumbnail, long place IDs, and the Delete button in each column.
+    let card_width = 376.0;
+    let gap = 12.0;
+    let available = window.viewport_size().width - px(density.sidebar_width + 56.0);
+    let columns = if available >= px(3.0 * card_width + 2.0 * gap) {
+        3
+    } else if available >= px(2.0 * card_width + gap) {
+        2
+    } else {
+        1
+    };
     let mut pending_thumbnails = Vec::new();
-    let mut grid = div().flex().flex_row().flex_wrap().gap(px(12.0));
+    let mut grid = div().w_full().grid().grid_cols(columns).gap(px(gap));
     for (idx, game) in games.iter().enumerate() {
         let used_count = accounts
             .iter()
@@ -84,7 +95,9 @@ pub fn render(
 
         let gcard = card(&theme, &density)
             .id(("game-card", idx))
-            .w(px(286.0))
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
             .cursor_pointer()
             .hover(|s| s.bg(theme.bg_surface_hover))
             .on_click(cx.listener(move |this, _ev, window, cx| {
@@ -94,14 +107,16 @@ pub fn render(
                 div()
                     .flex()
                     .flex_row()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .items_center()
                     .gap(px(12.0))
-                    .child(render_thumbnail_box(
+                    .child(div().flex_shrink_0().child(render_thumbnail_box(
                         &app.thumbnails,
                         thumb_url.as_deref(),
-                        60.0,
+                        52.0,
                         &theme,
-                    ))
+                    )))
                     .child(
                         div()
                             .flex_1()
@@ -138,9 +153,7 @@ pub fn render(
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
+                    .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(button(
                         ("game-del", idx),

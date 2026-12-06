@@ -232,10 +232,13 @@ pub(crate) struct InstanceLogEvidence {
     pub ambiguous_user: bool,
     pub connected: Option<bool>,
     pub connected_once: bool,
+    pub experience: Option<(u64, i64)>,
+    pub joining_place: Option<u64>,
 }
 
 impl InstanceLogEvidence {
     fn observe(&mut self, line: &str, event: Option<LogEvent>) {
+        self.observe_experience(line, event);
         let id = line.split_once('[').and_then(|(_, tail)| {
             let (channel, payload) = tail.split_once(']')?;
             if !matches!(
@@ -272,6 +275,56 @@ impl InstanceLogEvidence {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn observe_experience(&mut self, line: &str, event: Option<LogEvent>) {
+        let Some((channel, message)) = line
+            .split_once('[')
+            .and_then(|(_, tail)| tail.split_once(']'))
+        else {
+            return;
+        };
+        let message = message.trim_start();
+        if matches!(channel, "FLog::Output" | "DFLog::Output")
+            && let Some((job, place)) = message
+                .strip_prefix("! Joining game '")
+                .and_then(|join| join.split_once("' place "))
+            && uuid::Uuid::parse_str(job).is_ok()
+            && let Some((place, _)) = place.split_once(" at ")
+            && let Ok(place) = place.parse::<u64>()
+            && place > 0
+        {
+            self.joining_place = Some(place);
+            self.experience = None;
+            return;
+        }
+
+        let network = matches!(channel, "FLog::Network" | "DFLog::Network");
+        if (network && message.starts_with("Time to disconnect replication data:"))
+            || (matches!(
+                channel,
+                "FLog::SingleSurfaceApp" | "DFLog::SingleSurfaceApp"
+            ) && message.starts_with("leaveUGCGameInternal"))
+            || event.is_some_and(|event| {
+                matches!(
+                    event.signal,
+                    Signal::Disconnected
+                        | Signal::SessionLost(_)
+                        | Signal::ConnectionFailed
+                        | Signal::TargetUnavailable
+                        | Signal::PermissionDenied
+                )
+            })
+        {
+            self.experience = None;
+            self.joining_place = None;
+        } else if network
+            && message.starts_with("serverId:")
+            && let Some(started) = timestamp(line)
+            && let Some(place) = self.joining_place.take()
+        {
+            self.experience = Some((place, started.timestamp()));
         }
     }
 
@@ -439,6 +492,37 @@ pub fn timestamp(line: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_tracks_confirmed_experiences_until_player_leaves() {
+        let mut evidence = InstanceLogEvidence::default();
+        let timestamp = "2026-12-06T00:00:00Z";
+        for (message, expected) in [
+            (
+                "[FLog::Output] ! Joining game '00000000-0000-4000-8000-000000000001' place 42 at 127.0.0.1",
+                None,
+            ),
+            (
+                "[FLog::Output] [FLog::Network] serverId: 127.0.0.1|123",
+                None,
+            ),
+            ("[FLog::Network] serverId: 127.0.0.1|123", Some(42)),
+            (
+                "[FLog::Output] ! Joining game '00000000-0000-4000-8000-000000000002' place 43 at 127.0.0.1",
+                None,
+            ),
+            ("[FLog::Network] serverId: 127.0.0.1|123", Some(43)),
+            ("[FLog::SingleSurfaceApp] leaveUGCGameInternal", None),
+            ("[FLog::Network] serverId: 127.0.0.1|123", None),
+        ] {
+            let line = format!("{timestamp},1,2,3 {message}");
+            evidence.observe(&line, parse_event(&line));
+            assert_eq!(
+                evidence.experience,
+                expected.map(|place| (place, 1_796_515_200))
+            );
+        }
+    }
 
     #[cfg(windows)]
     #[test]

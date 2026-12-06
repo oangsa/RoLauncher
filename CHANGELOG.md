@@ -18,7 +18,7 @@
 - Improved settings layout and wheel scrolling, and animated dropdowns with Windows reduced-motion support.
 - Added progress and cancellation controls for Roblox client operations.
 - Require evidence of a failed startup before automatic background cleanup closes a client.
-- Added Discord Rich Presence for Roblox playtime, enabled by default.
+- Added Discord Rich Presence for the current Roblox experience, enabled by default.
 
 ## [2.0.4] — 2026-11-23
 
