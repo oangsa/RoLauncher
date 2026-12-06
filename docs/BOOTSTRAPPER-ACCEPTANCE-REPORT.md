@@ -293,6 +293,15 @@ The final client-picker package verified authenticated Start and Stop with the s
 
 **Changes since the previous review.** `0b0577d` added the startup window, preference, Discord Rich Presence, Gray Sky, Pause Voxel Lighting, narrow Accounts navigation, and CI packaging integration. `5670ea5` changed the fresh installation default and interactive setup task. The follow-up preserves legacy or explicit modes, keeps browser registration opt-in on upgrade, closes the startup window on exit, and gives Discord time to clear activity when the Supervisor shuts down.
 
+**Integrated candidate.** Build 3.0.0-dev.1d04f06df585 uses source 5b0f2895e81e22ead31d3849dac34efa0f77ed88. It includes the owner’s unpublished settings layout, eased scrolling, and Roblox operation dialog. Accounts retains the narrow-window controls, and the new Discord and graphics controls use the updated cards.
+
+| Integrated executable | SHA256 |
+|---|---|
+| Supervisor | 6db742213924a3d03eee57cf9652e250013725689f9bf02768d3d2cf7bc470bd |
+| GPUI | ebb5e42cf0299624d8c25106fb214df7a57616463fac1aadf9fc6b703982d078 |
+
+The installer, portable ZIP, required notices, and source archive passed verification. The local app opened with the integrated version for manual Browser Play acceptance. Both executables carry numeric Windows version 3.0.0.0 and the full development product version. The earlier native Managed evidence applies to the initial 3.0.0 candidate above.
+
 | Gate | Result | Evidence |
 |---|---|---|
 | Version preparation and stable updater comparison | PASS | Verified 2.0.4 as latest stable. The updater fixture accepts stable 3.0.0 from both the matching development series and 2.0.4. |
@@ -306,12 +315,12 @@ The final client-picker package verified authenticated Start and Stop with the s
 | MD08 · Unhealthy Managed recovery | UNVERIFIED | Existing deployment and failure fixtures cover the failure path. Native current-candidate recovery needs confirmation. |
 | MD09 · First deployment failure | UNVERIFIED | Current native install succeeded. Cancellation and rollback fixtures cover failure states. |
 | MD10 · Mode switch | UNVERIFIED | Prepared launch target and generation fixtures cover stale leases. Complete current native ownership and cancellation are open. |
-| Loading screen | UNVERIFIED | GPUI fixture source covers browser pending, failure and preference toggles. Current native appearance, focus, accessibility, and launch transitions remain open. |
+| Loading screen | UNVERIFIED | The integrated GPUI smoke passed browser pending, failure, and preference assertions. Native appearance, focus, accessibility, and launch transitions remain open. |
 | Discord IPC and lifecycle | UNVERIFIED | IPC frame and oversized-message tests ran. Local candidate lacked an Application ID. Native connection, reconnect, shutdown clearing, and playtime remain open. |
 | Discord packaging configuration | UNVERIFIED | The Actions secret exists. Stable and beta packaging validate its format. Current live packaging and runtime behavior with the intended ID remain open. |
 | Graphics mapping | PASS | The catalog and UI map Gray Sky and Pause Voxel Lighting to supported boolean FastFlags. [Roblox allowlist](https://devforum.roblox.com/t/allowlist-for-local-client-configuration-via-fast-flags/3966569) |
 | Graphics workflow and runtime effects | UNVERIFIED | Existing JSON and configuration fixtures cover validation and scoped writes. Confirm both flags through current GPUI save, preset, reset, backup, restore, and actual Player behavior. |
-| GPUI Accounts and settings | UNVERIFIED | Packaged shell and real Supervisor bridge passed startup. Current screenshots and the full narrow Accounts keyboard navigation and dialog suite remain open. |
+| GPUI Accounts and settings | PASS | The GitHub GPUI smoke passed for the integrated source, including narrow Accounts and operation dialog assertions. The packaged shell and real Supervisor bridge passed startup. |
 | Official and Froststrap normal flows | UNVERIFIED | Owner is performing browser Play with the authorized test profiles. |
 | RoLauncher Official | UNVERIFIED | Historical 10/10 authenticated result remains tied to its old packaged source. |
 | RoLauncher External | BLOCKED | The existing Froststrap installation has local settings. A verified stock copy or owner-approved restoration is needed for an equivalent stock comparison. |
@@ -333,19 +342,21 @@ The final client-picker package verified authenticated Start and Stop with the s
 | Official updater and P1-05/P1-07 | BLOCKED | Existing updater fixtures cover lifecycle protections. Actual handoff needs a naturally outdated supported Official installation. |
 | Browser registration and effective default | UNVERIFIED | Fixture covers transaction and recovery. Owner is checking interactive Play open and closed. Real install, upgrade, disable, restoration, and uninstall remain open. |
 | 60-minute stability session | BLOCKED | Starts after the focused native gates pass. |
-| Formatting and strict Clippy | PASS | Workspace formatting and Clippy passed on the packaged source. |
-| Workspace tests at default concurrency | FAIL | Two runs timed out in the six-account discovery fixture. The same fixture passed in isolation. |
+| Formatting and strict Clippy | PASS | The integrated workspace passed formatting and strict Clippy with the GPUI smoke feature. |
+| Workspace tests at default concurrency | PASS | Integrated candidate passed 519 tests, with 17 ignored. The six-account fixture had timed out under default concurrency. It now advances its test clock while waiting for a fresh scan, with the original assertions retained. |
 | F01–F08 startup and recovery fixtures | UNVERIFIED | Historical completed fixture campaign and current lifecycle unit results are available. The named end-to-end fixture campaign still needs an explicit current rerun. |
 | Versioning and release-policy checks | PASS | Versioning, source archive, beta, promotion, hotfix, and owner evidence fixtures passed. |
 | Installer/update handoff fixture | PASS | Verified checksum rejection, cancellation, exit handles, complete install with automatic restart, and preservation of the data directory, port, and test data. |
 | Package and real GPUI bridge | PASS | Verified checksums, archive contents, version metadata, notices and WebView2 loader. Packaged GPUI polled its fixture, and the real Supervisor opened the real GPUI on its dynamically bound port. |
-| Redacted secrets, license and source inventory | PASS | Tracked source and PR history scans were clean. Cargo license and Git source policy passed. |
-| RustSec advisories | FAIL | The unchanged lockfile has existing findings including active Windows TLS dependencies. Review reachable Windows impact and mitigations before release. |
-| CI | UNVERIFIED | Five checks passed for `5670ea5`. Candidate CI needs its own run. |
+| Redacted secrets, license and source inventory | PASS | Tracked source, PR history, and package scans were clean. The dependency inventory recorded 432 Rust packages. Cargo license and Git source policy passed. |
+| RustSec advisories | FAIL | The unchanged lockfile has 15 advisory findings including active Windows TLS dependencies. Review reachable Windows impact and mitigations before release. |
+| CI | PASS | Branch flow, Windows, security inventory, device identity, and GitGuardian passed for the integrated source. [Windows CI](https://github.com/oangsa/RoLauncher/actions/runs/47611699143/job/145962653436) |
+
+The Official fixture helper supplies Official paths for configuration tests that require them. The fresh settings API, missing-mode migration, and Managed deployment tests exercise their own production mode selection.
 
 ### Decisions
 
-- **Development merge — NO-GO.** Complete focused native lifecycle acceptance and close the default-concurrency regression gate.
+- **Development merge — NO-GO.** Complete focused native lifecycle acceptance and confirm bounded recovery from a natural recurrence.
 - **Managed experimental use — GO for attended testing.** Fresh install and repair succeeded. A prior native fatal can still interrupt startup.
 - **Managed as default — NO-GO.** Fresh/default acceptance and containment of native startup failures are open.
 - **Production release — NO-GO.** Complete native, browser and stability gates and address relevant RustSec findings.

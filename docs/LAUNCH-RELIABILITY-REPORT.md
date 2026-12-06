@@ -514,3 +514,9 @@ Managed install and repair both reached Ready using deployment `version-a6be0dc9
 The first Managed trial produced one Supervisor dispatch and verified process ownership after two Start commands. Player log `2A13A_last.log` matched the test account and destination, showed flag fetch and successful flag loading, initialized D3D11, and logged connection acceptance. SHA256 `86210cbc64f2558a27ac8fd8aa773ba65bebcba1d5c79aeef9354c8ef645bf88`.
 
 The tool session ended before the Supervisor recorded connection or verified Stop. The Player log had no historical fatal marker. This trial leaves launch-path attribution, real Auto Rejoin from the TaskScheduler fatal, and steady-state resource measurements open. [Consolidated acceptance matrix](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#rolauncher-300-release-readiness)
+
+### Integrated UI candidate
+
+Version 3.0.0-dev.1d04f06df585 uses source 5b0f2895e81e22ead31d3849dac34efa0f77ed88. Workspace tests passed at default concurrency, including the six-account discovery fixture after correcting its frozen clock. The packaged Supervisor opened the corresponding GPUI on a dynamically bound loopback port. [Integrated acceptance and hashes](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#rolauncher-300-release-readiness)
+
+The first candidate’s native trial remains historical. On the integrated candidate, browser Play is awaiting manual confirmation. The three-mode comparison, recovery from a natural TaskScheduler fatal, native multi-account overlap, and the 60-minute session remain open.
