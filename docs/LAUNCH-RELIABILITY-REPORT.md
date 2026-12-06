@@ -619,3 +619,9 @@ Supervisor CPU time averaged 7.4% of one logical processor over the baseline run
 Candidate Official samples returned one distinct Player row. The optimized journal provides phase and scan measurements for future matched runs. A matched native Auto Rejoin benchmark and a discovery-latency distribution for separately opened Players remain open.
 
 [Acceptance and regression status](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-player-lifecycle-follow-up)
+
+### Windows host follow-up
+
+The owner reports no comparable disruption during normal use. The affected host runs third-party kernel-level injection software. Its presence and a possible driver race exposed by rapid startup and termination are unresolved environmental risks. Attribution to RoLauncher or the injector remains unconfirmed. Bugcheck investigation is deferred. [Native gates and test-host requirements](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#windows-host-risk)
+
+The historical Player TaskScheduler fatal remains a separate startup issue. Continue observing it during normal workflows. If it recurs, record the exact fatal marker, Player exit status, verified ownership, and whether bounded recovery completes.

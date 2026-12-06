@@ -386,3 +386,31 @@ The native campaign used development build `3.0.0-dev.d4479a613162`. The Windows
 After the measured build, the follow-up added a second liveness check at attachment, limited resource identity lookups to monitor-only Players, and hid account close controls when only a recognized browser session is present. The follow-up was checked with fixtures and compile checks.
 
 The baseline Supervisor suite in the restricted runner reported 412 passes, 17 failures and 16 ignored tests. Failures included Windows data writes and Restart Manager access. The full candidate suite and named F01–F08 campaign did not produce current results.
+
+### Windows host risk
+
+The owner deferred investigation of the Windows bugchecks and reports no similar disruption during normal use. The affected host has third-party kernel-level injection software, which may have contributed. Rapid Player startup and shutdown may have exposed an existing driver race. Both causes remain hypotheses, and attribution to either RoLauncher or the injector is unconfirmed.
+
+The existing minidumps stay local. Current-build native acceptance requires a stable Windows host without the injector. Use normal Play, Start, Stop, and recovery workflows. Stop native testing on any host that bugchecks and preserve its evidence.
+
+### Current-build native gates
+
+All rows below still need evidence from the rebuilt candidate on the clean host. Record the source revision, development version, and executable SHA256 before starting.
+
+| Area | Evidence required |
+|---|---|
+| Authenticated account launches | Official, Managed, and External Start and Stop with verified ownership and reconciled exit. |
+| Recovery | Auto Rejoin, Stop during recovery, Restart supersession, and verified Player successor handling. |
+| Browser Play | RoLauncher open and closed, known and unknown account identities, linked and unlinked monitor rows, and username resolution. |
+| Saved session and conflicts | A linked account with an expired saved sign-in keeps playing. Duplicate Start, Retry, Restart, bulk Start, profile launch, and recovery are suppressed only for the matching live account. |
+| Multi-account and remaining 3.0 gates | Supported overlap, stock updater and handoff, the 60-minute session, and unresolved release/security gates from the consolidated matrix. |
+| TaskScheduler | Observe naturally occurring failures separately. If one occurs, record the Player log marker, exit code, and bounded Supervisor recovery outcome. |
+
+### Gate recommendations
+
+| Gate | Recommendation | Evidence still required |
+|---|---|---|
+| Development merge | **NO-GO** | Current-build native lifecycle and browser acceptance. |
+| Managed default | **NO-GO** | Clean-host Managed startup and recovery evidence, including the historical TaskScheduler risk. |
+| Production release | **NO-GO** | Remaining 3.0 native, package, and security acceptance gates. |
+| Premium synchronization | **NO-GO** | Accepted Free baseline and separately verified Premium integration. |
