@@ -792,11 +792,7 @@ impl RoLauncherApp {
                         .child(
                             div()
                                 .text_size(px(font_size * scale))
-                                .font_weight(if active {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
+                                .font_weight(gpui::FontWeight::BOLD)
                                 .child(tab.label()),
                         )
                 },
