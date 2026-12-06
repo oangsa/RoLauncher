@@ -129,6 +129,7 @@ fn managed_aggregation_memory_units_and_ownership_rejection() {
             },
         ],
         gpu: NativeGpuReading::Pending,
+        instances: Vec::new(),
         unmanaged_processes: Some(2),
         inaccessible_processes: Some(1),
     };
@@ -214,6 +215,7 @@ fn managed_aggregation_memory_units_and_ownership_rejection() {
             system_percent: Some(90.0),
             per_pid_percent: gpu_map,
         },
+        instances: Vec::new(),
         unmanaged_processes: Some(1),
         inaccessible_processes: Some(1),
     };
@@ -273,6 +275,7 @@ fn bounded_history_caps_at_60_and_prunes_inactive_accounts() {
             },
             processes: procs,
             gpu: NativeGpuReading::Unavailable,
+            instances: Vec::new(),
             unmanaged_processes: Some(0),
             inaccessible_processes: Some(0),
         };
@@ -303,6 +306,7 @@ fn gpu_unavailable_and_empty_snapshots_remain_consistent() {
         },
         processes: vec![],
         gpu: NativeGpuReading::Unavailable,
+        instances: Vec::new(),
         unmanaged_processes: Some(0),
         inaccessible_processes: Some(0),
     };
@@ -343,6 +347,7 @@ fn pid_reuse_clears_baseline_so_reattached_account_starts_cleanly() {
             uptime_seconds: Some(10),
         }],
         gpu: NativeGpuReading::Unavailable,
+        instances: Vec::new(),
         unmanaged_processes: Some(0),
         inaccessible_processes: Some(0),
     };
@@ -399,6 +404,7 @@ async fn suspended_cold_demand_shares_single_sampler_across_concurrent_readers()
             })
             .collect(),
         gpu: NativeGpuReading::Unavailable,
+        instances: Vec::new(),
         unmanaged_processes: Some(0),
         inaccessible_processes: Some(0),
     }));
@@ -455,6 +461,7 @@ async fn benchmark_0_10_50_simulated_verified_instances() {
             })
             .collect(),
         gpu: NativeGpuReading::Unavailable,
+        instances: Vec::new(),
         unmanaged_processes: Some(0),
         inaccessible_processes: Some(0),
     }));
@@ -500,6 +507,7 @@ async fn total_accounts_change_invalidates_cache_and_shutdown_resets_backend() {
         },
         processes: vec![],
         gpu: NativeGpuReading::Unavailable,
+        instances: Vec::new(),
         unmanaged_processes: Some(0),
         inaccessible_processes: Some(0),
     }));

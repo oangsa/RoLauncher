@@ -756,6 +756,10 @@ impl Engine {
         let Some(observed_exe) = platform::player_executable_path(pid) else {
             return;
         };
+        self.record_launched_player_image_version(&observed_exe);
+    }
+
+    pub(super) fn record_launched_player_image_version(&self, observed_exe: &std::path::Path) {
         let Some(ver_dir) = observed_exe.parent() else {
             return;
         };

@@ -43,20 +43,46 @@ impl RoLauncherApp {
     }
 
     pub(super) fn sync_launch_screen(&mut self, cx: &mut Context<Self>) {
-        let pending = self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.browser_launch_pending
-                || snapshot.accounts.iter().any(|account| {
+        let message = self.snapshot.as_ref().and_then(|snapshot| {
+            if snapshot.browser_launch_pending {
+                return Some("Starting Roblox");
+            }
+            snapshot
+                .accounts
+                .iter()
+                .find(|account| {
                     account.desired_running
                         && account.status == "launching"
                         && account.process.is_none()
                 })
+                .map(|account| {
+                    if snapshot
+                        .account_lifecycle
+                        .get(&account.id)
+                        .is_some_and(|status| status.phase == "waiting_for_ownership")
+                    {
+                        "Starting Roblox"
+                    } else {
+                        "Preparing Roblox"
+                    }
+                })
         });
-        if self.exiting.load(std::sync::atomic::Ordering::Acquire)
-            || !self.launch_screen_enabled
-            || !pending
-        {
+        if self.exiting.load(std::sync::atomic::Ordering::Acquire) || !self.launch_screen_enabled {
             self.close_launch_screen(cx);
-        } else if self.launch_screen.is_none() {
+            return;
+        }
+        let Some(message) = message else {
+            self.close_launch_screen(cx);
+            return;
+        };
+        if let Some(handle) = self.launch_screen {
+            let _ = handle.update(cx, |screen, _, cx| {
+                if screen.message != message {
+                    screen.message = message;
+                    cx.notify();
+                }
+            });
+        } else {
             let appearance = self.prefs.appearance;
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -72,7 +98,12 @@ impl RoLauncherApp {
                 ..Default::default()
             };
             self.launch_screen = cx
-                .open_window(options, |_, cx| cx.new(|_| LaunchScreen { appearance }))
+                .open_window(options, |_, cx| {
+                    cx.new(|_| LaunchScreen {
+                        appearance,
+                        message,
+                    })
+                })
                 .ok();
         }
     }
@@ -87,6 +118,7 @@ impl RoLauncherApp {
 #[derive(Debug)]
 pub(super) struct LaunchScreen {
     appearance: AppearancePreference,
+    message: &'static str,
 }
 
 impl Render for LaunchScreen {
@@ -129,7 +161,7 @@ impl Render for LaunchScreen {
                     .text_size(px(25.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text_primary)
-                    .child("Starting Roblox"),
+                    .child(self.message),
             )
             .child(
                 div()

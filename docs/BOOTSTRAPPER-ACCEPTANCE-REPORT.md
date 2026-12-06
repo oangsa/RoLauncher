@@ -365,3 +365,24 @@ The Official fixture helper supplies Official paths for configuration tests that
 - **Premium synchronization — NO-GO.** Revalidate shared launch and ownership paths before transferring changes.
 
 Any acceptance of the historical fatal risk requires demonstrated native containment and explicit owner approval. [Current and historical launch evidence](LAUNCH-RELIABILITY-REPORT.md#rolauncher-300-candidate-evidence)
+
+## PR #84 Player lifecycle follow-up
+
+| Check | Result |
+|---|---|
+| Official native comparison | **PASS for this sample.** Eight candidate Starts connected, all Stops reconciled, and duplicate Starts never produced an extra dispatch. Baseline connection succeeded in five of eight trials. |
+| External native launch | **PARTIAL.** One of two attempts connected and stopped. The other verified ownership, hit the historical TaskScheduler fatal and exited. |
+| Managed native launch | **FAIL.** One attempt exceeded the test wait during preparation and was stopped before dispatch. The next verified ownership and hit the historical fatal before flags or connection. |
+| Candidate native Auto Rejoin | **OPEN.** Native validation stopped after two Windows bugchecks. A matched recovery timing sample was unavailable. |
+| Browser account link | **Fixture pass.** Exact log identity linked a saved account with monitor-only intent. An authenticated browser round trip and username lookup remain open. |
+| Instance resources | **Official native and fixture evidence.** Native Official trials produced one deduplicated instance row. Fixtures cover monitor-only rows, missing metrics, and PID reuse. |
+| Exact receipt, stale generation and identity isolation | **Fixture pass.** Four targeted tests passed, including image and creation-time rejection, a terminated process, stale ownership, and conflicting browser identity. |
+| Stop, recovery and resources | **Fixture pass.** 97 targeted tests passed, including the four new fixtures. Formatting, desktop type-check and workspace Clippy completed. The reboot interrupted the broader native acceptance sequence. |
+
+The native campaign used development build `3.0.0-dev.d4479a613162`. The Windows System log recorded `KMODE_EXCEPTION_NOT_HANDLED` (`0x1E`) at 16:56 and 17:04 Bangkok time on December 6, 2026. Both exception codes were `0xC000010A` (`STATUS_PROCESS_IS_TERMINATING`). Windows recorded the same stop and exception on December 1, before this candidate. Both current minidumps remain local. The faulting driver and the test's role are unresolved. [Bugcheck reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x1e--kmode-exception-not-handled) [Windows status codes](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
+
+**Release readiness remains NO-GO.** Native stability, browser identity and recovery acceptance remain open. [Lifecycle comparison and timing data](LAUNCH-RELIABILITY-REPORT.md#pr-84-direct-launch-and-player-instances)
+
+After the measured build, the follow-up added a second liveness check at attachment, limited resource identity lookups to monitor-only Players, and hid account close controls when only a recognized browser session is present. The follow-up was checked with fixtures and compile checks.
+
+The baseline Supervisor suite in the restricted runner reported 412 passes, 17 failures and 16 ignored tests. Failures included Windows data writes and Restart Manager access. The full candidate suite and named F01–F08 campaign did not produce current results.

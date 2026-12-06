@@ -7,6 +7,124 @@ use axum::{
 };
 use std::sync::atomic::AtomicUsize;
 
+#[cfg(windows)]
+#[test]
+fn direct_receipt_binds_exact_process_to_current_authorized_operation() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let (engine, path) = super::tests::fixture(1);
+    let operation = engine.command("1", "start").unwrap();
+    let before = engine.snapshot().accounts.remove(0);
+    engine
+        .update("1", before.generation, |account| {
+            account.status = Status::Launching;
+            account.tracker = Some("123456789012".into());
+        })
+        .unwrap();
+    let account = engine.snapshot().accounts.remove(0);
+    let executable = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe")
+        .canonicalize()
+        .unwrap();
+    let mut child = Command::new(&executable)
+        .args(["/C", "set /p fixture="])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let birth = platform::spawned_player_creation_time(&child).unwrap();
+    let mut receipt = DirectLaunchReceipt {
+        spawned: crate::bootstrapper::lifecycle::SpawnedPlayer {
+            pid: child.id(),
+            executable: executable.with_file_name("RobloxPlayerBeta.exe"),
+            creation_time: Some(birth.clone()),
+        },
+        operation_id: Some(operation.id),
+        generation: account.generation,
+        installation_id: Some("fixture".into()),
+        dispatched_at: engine.now(),
+    };
+    engine.verify_direct_launch(&account, &receipt);
+    assert!(
+        engine.snapshot().accounts[0].process.is_none(),
+        "image mismatch must fail verification"
+    );
+    receipt.spawned.executable = executable;
+    receipt.spawned.creation_time = Some("1".into());
+    engine.verify_direct_launch(&account, &receipt);
+    assert!(
+        engine.snapshot().accounts[0].process.is_none(),
+        "a reused PID must not attach"
+    );
+    receipt.spawned.creation_time = Some(birth.clone());
+    receipt.operation_id = Some(Uuid::new_v4());
+    engine.verify_direct_launch(&account, &receipt);
+    assert!(
+        engine.snapshot().accounts[0].process.is_none(),
+        "operation mismatch must not attach"
+    );
+    receipt.operation_id = Some(operation.id);
+    engine.verify_direct_launch(&account, &receipt);
+    let verified = engine.snapshot().accounts.remove(0);
+    assert_eq!(
+        verified.status,
+        Status::Unknown,
+        "ownership cannot publish Running"
+    );
+    assert_eq!(
+        verified.process.as_ref().map(|p| &p.creation_time),
+        Some(&birth)
+    );
+    assert_eq!(verified.process.as_ref().map(|p| p.pid), Some(child.id()));
+    child.stdin.take();
+    child.wait().unwrap();
+    assert!(platform::verify_spawned_player(&receipt.spawned, "123456789012").is_none());
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn direct_attachment_declines_a_superseded_generation_and_preserves_ownership_isolation() {
+    let (engine, path) = super::tests::fixture(2);
+    engine.command("1", "start").unwrap();
+    let current = engine.snapshot().accounts.remove(0);
+    engine
+        .update("1", current.generation, |account| {
+            account.status = Status::Launching;
+            account.tracker = Some("123456789012".into());
+        })
+        .unwrap();
+    let current = engine.snapshot().accounts.remove(0);
+    let player = platform::Player {
+        pid: 77,
+        creation_time: "10".into(),
+        tracker: "123456789012".into(),
+    };
+    engine.command("1", "stop").unwrap();
+    assert!(
+        engine
+            .attach_player_with_evidence(
+                &current,
+                player.identity(current.generation),
+                &[player],
+                true
+            )
+            .is_err()
+    );
+    assert!(
+        engine
+            .snapshot()
+            .accounts
+            .iter()
+            .all(|account| account.process.is_none())
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
 fn legacy_tracker_gets_bounded_inspection_and_other_verified_accounts_do_not_strand_it() {
     let (engine, path) = super::tests::fixture(1);
@@ -6841,6 +6959,7 @@ async fn group_c_immediate_exit_loop_recovers_fast_and_updates_diagnostics() {
                 clean: code == 0,
                 exit_code: Some(code),
                 lifetime_ms: Some(850),
+                observation_delay_ms: None,
             })
         }));
     }
@@ -7078,6 +7197,7 @@ async fn group_c_pre_exit_final_log_drain_captures_last_signal_before_tail_remov
                 clean: false,
                 exit_code: Some(1),
                 lifetime_ms: Some(750),
+                observation_delay_ms: None,
             })
         }));
         inner.owned_logs_hook = Some(Arc::new(move |ids| {

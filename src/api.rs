@@ -465,12 +465,24 @@ struct StatusView {
     #[serde(flatten)]
     snapshot: Snapshot,
     browser_launch_pending: bool,
+    browser_monitor_accounts: Vec<String>,
 }
 
 async fn status(State(engine): State<Engine>) -> Json<StatusView> {
     Json(StatusView {
         snapshot: engine.snapshot(),
         browser_launch_pending: engine.browser_launch_pending(),
+        browser_monitor_accounts: engine
+            .latest_resources(false)
+            .filter(|snapshot| !snapshot.stale)
+            .map_or_else(Vec::new, |snapshot| {
+                snapshot
+                    .instances
+                    .into_iter()
+                    .filter(|instance| instance.is_browser_monitor_only())
+                    .filter_map(|instance| instance.saved_account_id)
+                    .collect()
+            }),
     })
 }
 async fn accounts(State(engine): State<Engine>) -> Json<Vec<crate::model::Account>> {

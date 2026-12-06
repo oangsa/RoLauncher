@@ -5,9 +5,19 @@ use crate::roblox_install::is_reparse_or_symlink;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// Identifies the exact process returned by direct executable dispatch.
+pub struct SpawnedPlayer {
+    pub pid: u32,
+    pub executable: std::path::PathBuf,
+    pub creation_time: Option<String>,
+}
+
 /// Launches `RobloxPlayerBeta.exe` directly with `uri` as its argument and closes the
 /// spawned `Child` process handle immediately (required for Hyperion/Byfron compatibility).
-pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<u32, String> {
+///
+/// # Errors
+/// Returns an error for an unsafe target or if Windows rejects the launch.
+pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<SpawnedPlayer, String> {
     if is_reparse_or_symlink(exe_path) || !exe_path.is_file() {
         return Err("Managed Roblox Player executable is missing or unsafe.".to_string());
     }
@@ -46,5 +56,16 @@ pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<u32, Strin
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start Roblox Player: {e}"))?;
-    Ok(child.id())
+    let pid = child.id();
+    // Read the birth stamp from the OS object we spawned, before its PID can be reused.
+    #[cfg(windows)]
+    let creation_time = crate::platform::spawned_player_creation_time(&child);
+    #[cfg(not(windows))]
+    let creation_time = None;
+    drop(child);
+    Ok(SpawnedPlayer {
+        pid,
+        executable: canon,
+        creation_time,
+    })
 }

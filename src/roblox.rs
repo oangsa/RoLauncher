@@ -158,6 +158,23 @@ impl Roblox {
             .await
             .is_ok_and(|r| r.status().is_success())
     }
+
+    pub(crate) async fn public_username(&self, user_id: u64) -> Option<String> {
+        let url = format!("https://users.roblox.com/v1/users/{user_id}");
+        let user = self
+            .client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json::<User>()
+            .await
+            .ok()?;
+        (user.id == user_id && !user.name.is_empty()).then_some(user.name)
+    }
     pub async fn game_details_public(
         &self,
         place_id: u64,

@@ -2350,24 +2350,37 @@ impl Engine {
         #[cfg(test)]
         let hook = self.0.protocol_launch_hook.lock().unwrap().clone();
         #[cfg(test)]
-        let res = if let Some(hook) = hook {
-            hook(exe, &uri)
+        let res = if let Some(hook) = &hook {
+            hook(exe, &uri).map(|pid| crate::bootstrapper::lifecycle::SpawnedPlayer {
+                pid,
+                executable: exe.to_path_buf(),
+                creation_time: None,
+            })
         } else {
             launch_player_executable(exe, &uri)
         };
         #[cfg(not(test))]
         let res = launch_player_executable(exe, &uri);
 
-        if let Ok(pid) = res {
+        if let Ok(spawned) = &res {
             let now = self.now();
             let mut coordinator = self.0.launch_coordinator.lock().unwrap();
             coordinator.browser_dispatches.insert(key, now);
             coordinator.browser_startup = Some(super::PendingBrowserStartup {
-                pid,
+                pid: spawned.pid,
+                creation_time: spawned.creation_time.clone(),
+                #[cfg(test)]
+                fixture_pid_only: hook.is_some(),
                 dispatched_at: now,
                 managed_version: lease.target.pinned_managed_version.clone(),
             });
             coordinator.next_allowed_at = now + self.0.launch_spacing;
+            drop(coordinator);
+            if let Some(creation_time) = &spawned.creation_time {
+                self.0
+                    .resources
+                    .record_browser_dispatch(spawned.pid, creation_time);
+            }
             self.0.wake.notify_waiters();
             self.0.journal.record(
                 "protocol_launch_dispatched",
@@ -2376,6 +2389,7 @@ impl Engine {
                     "install_root_kind": lease.target.installation.install_root_kind,
                     "version": lease.target.installation.active_version,
                     "installation_id": lease.target.installation.active_installation_id,
+                    "pid": spawned.pid,
                 }),
             );
         }
@@ -4196,7 +4210,7 @@ pub(super) mod tests {
         let acc1 = engine.snapshot().accounts.remove(0);
         let target1 = acc1.target.as_ref().unwrap();
         let stale_res = engine
-            .submit_launch_with_wait(&acc1, target1, &lease1.target, 0, || {
+            .submit_launch_with_wait::<()>(&acc1, target1, &lease1.target, 0, || {
                 panic!("stale prepared target must never dispatch")
             })
             .unwrap_err();
@@ -4225,7 +4239,7 @@ pub(super) mod tests {
             .unwrap();
         let acc1b = engine.snapshot().accounts.remove(0);
         let mode_res = engine
-            .submit_launch_with_wait(&acc1b, target1, &lease_b.target, 0, || {
+            .submit_launch_with_wait::<()>(&acc1b, target1, &lease_b.target, 0, || {
                 panic!("mode-changed target must never dispatch")
             })
             .unwrap_err();

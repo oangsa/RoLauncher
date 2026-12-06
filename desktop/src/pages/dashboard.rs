@@ -26,7 +26,12 @@ pub fn render(
     let running = accounts.iter().filter(|a| a.status == "running").count();
     let launching = accounts
         .iter()
-        .filter(|a| matches!(a.status.as_str(), "queued" | "launching"))
+        .filter(|account| {
+            matches!(account.status.as_str(), "queued" | "launching")
+                || (account.status == "unknown"
+                    && account.desired_running
+                    && account.process.is_some())
+        })
         .count();
     let reconnecting = accounts
         .iter()
@@ -34,7 +39,10 @@ pub fn render(
         .count();
     let stopped = accounts
         .iter()
-        .filter(|a| matches!(a.status.as_str(), "stopped" | "stopping" | "unknown"))
+        .filter(|a| {
+            matches!(a.status.as_str(), "stopped" | "stopping")
+                || (a.status == "unknown" && (!a.desired_running || a.process.is_none()))
+        })
         .count();
     let attention = accounts
         .iter()
@@ -70,7 +78,7 @@ pub fn render(
         .child(stat_card(
             "Running",
             running.to_string(),
-            format!("{launching} queued or launching"),
+            format!("{launching} queued, launching, or connecting"),
             None,
             &theme,
             &density,

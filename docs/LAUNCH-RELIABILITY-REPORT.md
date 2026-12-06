@@ -564,3 +564,58 @@ The two additional natural Managed exits appeared in the following logs during t
 
 - 29E86_last.log, SHA256 c31fe5377b9d3d992eb29f3e46eb139fc98c1db64f1e049942e7f0240fccea76, confirmed exit sequence 283.
 - A54D9_last.log, SHA256 f5efdcc002d89948785891f994b259765fa3028cd862dd8a049edef79869c46c, confirmed exit sequence 330.
+
+## PR #84 direct launch and Player instances
+
+Compared published 2.0.4 (`51e7246`) with the fetched PR head `c7e6598`. The PR targeted `dev` at `470db45`. The lifecycle, installation and resource checks below apply to Windows.
+
+| Area | Stable 2.0.4 | PR #84 at `c7e6598` | Lifecycle update |
+|---|---|---|---|
+| Account dispatch | The registered protocol handler could create an intermediate process. A persisted launch tracker authorized later discovery. | The Supervisor selected and started the verified executable but discarded the PID. Native enumeration and WMI still resolved initial ownership. | The dispatch receipt carries the exact PID, Windows creation time, canonical image, installation identity, operation, generation and dispatch clock. |
+| Startup | The next launch waited for spacing and bounded process discovery. Connection required a verified signal. | Spacing and readiness remained 5s, 8s and 35s. Log discovery could wait 30s after an early miss. | Targeted process verification precedes fallback discovery. Owned log discovery retries at one-second spacing during startup. Connection still depends on the existing evidence. |
+| Stop and recovery | Exact identity, fresh successor discovery, durable generation and explicit close authorization governed destructive effects. | The close-safety file was byte-identical to stable. | Direct attachment shares the ownership transaction. Stop, force escalation, tombstones and exit reconciliation still use the existing authorization and successor checks. |
+| Browser launches | Roblox's registered handler owned browser dispatch. | RoLauncher reserved startup by PID and forwarded the original browser URI. | Browser origin is keyed by PID and creation time. A unique, process-bound native log can link a saved account for viewing. |
+| Resource Monitor | Verified saved-account metrics and unmanaged process count. | The sampler and resource service matched stable. | The read-only instance registry publishes independently verified Players, separate all-instance totals and history, and PID plus creation time baselines. |
+
+### Evidence and authority
+
+- The account transaction checks generation, operation, tracker and competing claims. Windows verifies creation time, session, liveness and the exact executable selected by installation preparation. Process handles opened for the check have query and synchronization rights.
+- Asynchronous tracker discovery remains available when exact metadata is unavailable and for Supervisor restart, successor detection and Stop. Missing scans never confirm exit. Installation and update checks run before dispatch as before.
+- Browser identity requires a uniquely owned log and a native join marker plus connection evidence. The registry matches numeric User IDs and can cache public username lookups for 30 minutes. Conflicting IDs or an unavailable log leave identity unresolved.
+- Browser and other monitor-only associations grant no Stop, Restart or automatic rejoin authority. They do not test or modify saved credentials, preferences or game targets. Saved-session validation remains part of the existing authorized account flow.
+- Read-only discovery checks the Roblox publisher before listing signed Players outside lifecycle ownership. Known Official, Managed and selected External paths provide installation classification. Origin stays unknown when the Supervisor has no process-bound dispatch evidence.
+- Resource snapshots and history add fields to the existing API. Account resource totals retain their saved-account semantics. Discord announcements and Rich Presence keep their existing inputs.
+
+### Timing and native evidence
+
+The 5s spacing and 8s/35s readiness bounds remain in place. Exact verification improves one stage. Installation integrity, version checks, Roblox flag initialization, connection, graceful exit and handoff have independent timings.
+
+The native comparison used the same Windows host, disposable single-instance profile, authorized saved account, public place and selected Official deployment. Both builds were Cargo debug binaries. Each side ran eight sequential Start/duplicate Start/Stop trials. A Supervisor interruption split the candidate run into five and three trials. Application startup and verification network latency varied across the runs.
+
+| Native metric | Fetched PR head median / p95 | Candidate median / p95 |
+|---|---:|---:|
+| Request to dispatch | 2,587 / 3,492 ms | 2,229 / 19,069 ms |
+| Installation preparation | — | 596 / 8,614 ms |
+| Configuration and final validation | — | 617 / 794 ms |
+| Dispatch to spawn receipt | — | 7 / 12 ms |
+| Dispatch to verified ownership | 2,545 / 2,552 ms | 8 / 14 ms |
+| Ownership to first API poll with PID | 52 / 95 ms | 105 / 133 ms |
+| Dispatch to successful flag loading | — | 7,177 / 13,694 ms |
+| Request to confirmed connection | 36,638 / 37,556 ms (5) | 16,516 / 33,493 ms (8) |
+| Stop to reconciled exit, connected trials | 7,657 / 9,071 ms (5) | 3,472 / 4,128 ms (8) |
+| OS exit to observation | — | 185 / 305 ms |
+| Exit observation to reconciliation | — | 1,289 / 1,300 ms (7) |
+| Journaled broad process scans per trial | 11 / 14 | 10 / 12 |
+| WMI worker submissions per trial | — | 1 / 1 |
+| Last Resource Monitor sample duration | 22 / 31 ms | 15 / 19 ms |
+| Supervisor working set | 45.0 / 45.4 MiB | 55.0 / 55.8 MiB |
+
+A dash indicates no comparable baseline measurement. Results with no explicit sample size use all eight trials. Exit reconciliation excludes one invalid pair of journal events from the resumed run. API polling occurred at 125 ms intervals, so the observed publication delay includes polling.
+
+Both sides dispatched once per trial, returned the same operation ID for duplicate Starts, and reached Stop with no remaining Player. Three baseline starts exited before connecting. All candidate Official starts connected and no candidate Official startup fatal was observed in this sample.
+
+Supervisor CPU time averaged 7.4% of one logical processor over the baseline run. The two candidate batches averaged 11.5% and 10.6%. The benchmark includes managed lifecycle polling, HTTP traffic and resource requests, and ran alongside development work. It is insufficient to isolate the cost of 250 ms exit polling or characterize idle overhead.
+
+Candidate Official samples returned one distinct Player row. The optimized journal provides phase and scan measurements for future matched runs. A matched native Auto Rejoin benchmark and a discovery-latency distribution for separately opened Players remain open.
+
+[Acceptance and regression status](BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-player-lifecycle-follow-up)

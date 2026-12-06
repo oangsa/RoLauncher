@@ -23,6 +23,7 @@ pub fn render(
     let stream_err = app.resource_stream_error.clone();
     let sort_by = app.resource_sort_by.clone();
     let sort_desc = app.resource_sort_desc;
+    let instance_filter = app.resource_instance_filter.clone();
     let history = app.resource_history.clone();
 
     let mut top_bar = div()
@@ -326,7 +327,116 @@ pub fn render(
             }),
         ));
 
-    let sorted = sort_instances(&res.accounts, &sort_by, sort_desc);
+    let all_instances = res.all_instances.as_ref();
+    let filter_bar = all_instances.map(|total| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(segmented_control(
+                "res-instance-filter",
+                &[
+                    ("all", "All"),
+                    ("linked", "Linked"),
+                    ("unlinked", "Unlinked"),
+                    ("owned", "RoLauncher-owned"),
+                    ("monitor", "Monitor only"),
+                ],
+                &instance_filter,
+                false,
+                &theme,
+                &density,
+                on_select(cx, |this, val, _w, cx| {
+                    this.resource_instance_filter = val;
+                    cx.notify();
+                }),
+            ))
+            .child(
+                div()
+                    .text_size(px(density.font_caption))
+                    .text_color(theme.text_secondary)
+                    .child(if total.discovery_available {
+                        format!(
+                            "{} observed · {} RAM · CPU {}",
+                            total.observed_instances,
+                            total
+                                .working_set_bytes
+                                .map(format_bytes)
+                                .unwrap_or_else(|| "Unavailable".into()),
+                            format_percent_metric(total.cpu_percent, "available", "Unavailable")
+                        )
+                    } else {
+                        "Instance discovery unavailable".into()
+                    }),
+            )
+    });
+    let observed = res
+        .instances
+        .iter()
+        .filter(|instance| match instance_filter.as_str() {
+            "linked" => instance.saved_account_id.is_some(),
+            "unlinked" => instance.saved_account_id.is_none(),
+            "owned" => instance.lifecycle_owned,
+            "monitor" => !instance.lifecycle_owned,
+            _ => true,
+        })
+        .map(|instance| {
+            let owned = res.accounts.iter().find(|account| {
+                instance.lifecycle_owned
+                    && account.pid == Some(instance.pid)
+                    && account.creation_time.as_ref() == Some(&instance.creation_time)
+            });
+            let username = instance
+                .username
+                .clone()
+                .unwrap_or_else(|| "Identity unresolved".into());
+            let mode = match instance.install_mode.as_deref() {
+                Some("existing_official") => "Official",
+                Some("managed") => "Managed",
+                Some("external") => "Selected External",
+                _ => "Installation unknown",
+            };
+            let origin = match instance.launch_origin.as_str() {
+                "browser" => "Browser",
+                "saved_account" => "Saved account",
+                _ => "Origin unknown",
+            };
+            crate::domain::models::ManagedInstanceResource {
+                account_id: instance.saved_account_id.clone().unwrap_or_default(),
+                display_name: owned.map_or(username, |account| account.display_name.clone()),
+                username: format!("{origin} · {mode}"),
+                account_status: owned.map_or_else(
+                    || "monitor_only".into(),
+                    |account| account.account_status.clone(),
+                ),
+                pid: Some(instance.pid),
+                creation_time: Some(instance.creation_time.clone()),
+                cpu_percent: instance.cpu_percent,
+                working_set_bytes: instance.working_set_bytes,
+                private_memory_bytes: instance.private_memory_bytes,
+                gpu_percent: instance.gpu_percent,
+                gpu_availability: if instance.gpu_percent.is_some() {
+                    "available"
+                } else {
+                    "unavailable"
+                }
+                .into(),
+                uptime_seconds: instance.uptime_seconds,
+                sampled_at: res.timestamp,
+                availability: instance.availability.clone(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let sorted = sort_instances(
+        if all_instances.is_some() {
+            &observed
+        } else {
+            &res.accounts
+        },
+        &sort_by,
+        sort_desc,
+    );
     let empty_state = empty_state_copy(
         sorted.len(),
         total_accounts.max(res.aggregates.total_accounts),
@@ -344,7 +454,11 @@ pub fn render(
             .text_size(px(density.font_caption))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(theme.text_secondary)
-            .child(column(135.0).child("Account"))
+            .child(column(135.0).child(if all_instances.is_some() {
+                "Player"
+            } else {
+                "Account"
+            }))
             .child(column(115.0).child("Status"))
             .child(column(55.0).child("PID"))
             .child(column(57.0).child("CPU %"))
@@ -366,18 +480,29 @@ pub fn render(
                         .text_size(px(density.font_section))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
-                        .child(empty_state.title),
+                        .child(if all_instances.is_some() {
+                            "No matching Players"
+                        } else {
+                            empty_state.title
+                        }),
                 )
                 .child(
                     div()
                         .text_size(px(density.font_body))
                         .text_color(theme.text_secondary)
-                        .child(empty_state.hint),
+                        .child(if all_instances.is_some() {
+                            "Verified Players appear here while running."
+                        } else {
+                            empty_state.hint
+                        }),
                 ),
         );
     } else {
         for item in &sorted {
-            let formatted = ResourceInstanceRow::from_item(item);
+            let mut formatted = ResourceInstanceRow::from_item(item);
+            if item.account_status == "monitor_only" {
+                formatted.status = "Monitor only".into();
+            }
             rows_col = rows_col.child(
                 div()
                     .flex()
@@ -475,6 +600,7 @@ pub fn render(
 
     page.child(kpi_row)
         .child(charts_row)
+        .children(filter_bar)
         .child(sort_bar)
         .child(
             card(&theme, &density)

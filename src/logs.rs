@@ -218,9 +218,69 @@ pub struct Tail {
     pending: Vec<u8>,
     discard_line: bool,
     pub last_signal_time: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) instance_evidence: InstanceLogEvidence,
+    pub(crate) flags_loaded_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) task_scheduler_fatal: bool,
     #[cfg(windows)]
     file_id: (u32, u64),
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct InstanceLogEvidence {
+    pub user_id: Option<u64>,
+    pub ambiguous_user: bool,
+    pub connected: Option<bool>,
+    pub connected_once: bool,
+}
+
+impl InstanceLogEvidence {
+    fn observe(&mut self, line: &str, event: Option<LogEvent>) {
+        let id = line.split_once('[').and_then(|(_, tail)| {
+            let (channel, payload) = tail.split_once(']')?;
+            if !matches!(
+                channel,
+                "FLog::GameJoinLoadTime" | "DFLog::GameJoinLoadTime"
+            ) {
+                return None;
+            }
+            let fields = payload
+                .trim_start()
+                .strip_prefix("Report game_join_loadtime:")?;
+            let mut ids = fields
+                .split(',')
+                .filter_map(|field| field.trim().strip_prefix("userid:"));
+            let value = ids.next()?.trim().parse::<u64>().ok().filter(|id| *id > 0);
+            if ids.next().is_some() {
+                self.ambiguous_user = true;
+                return None;
+            }
+            value
+        });
+        if let Some(id) = id {
+            self.ambiguous_user |= self.user_id.is_some_and(|previous| previous != id);
+            self.user_id = Some(id);
+        }
+        if let Some(event) = event {
+            match event.signal {
+                Signal::Connected => {
+                    self.connected = Some(true);
+                    self.connected_once = true;
+                }
+                Signal::Disconnected | Signal::SessionLost(_) | Signal::ConnectionFailed => {
+                    self.connected = Some(false);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn verified_user_id(self) -> Option<u64> {
+        (!self.ambiguous_user && self.connected_once)
+            .then_some(self.user_id)
+            .flatten()
+    }
+}
+
 impl Tail {
     pub fn new(path: PathBuf, from_end: bool) -> std::io::Result<Self> {
         let offset = if from_end {
@@ -234,6 +294,9 @@ impl Tail {
             pending: Vec::new(),
             discard_line: false,
             last_signal_time: None,
+            instance_evidence: InstanceLogEvidence::default(),
+            flags_loaded_at: None,
+            task_scheduler_fatal: false,
             #[cfg(windows)]
             file_id: windows_file_id(&File::open(&path)?)?,
         })
@@ -259,6 +322,7 @@ impl Tail {
             self.offset = 0;
             self.pending.clear();
             self.discard_line = false;
+            self.instance_evidence = InstanceLogEvidence::default();
         }
         // Current state matters more than replaying megabytes of old game output.
         // Drop the partial first line after a seek so embedded tags cannot become authoritative.
@@ -284,7 +348,25 @@ impl Tail {
         if let Some(end) = self.pending.iter().rposition(|b| *b == b'\n') {
             for line in self.pending[..=end].split(|b| *b == b'\n') {
                 let line = String::from_utf8_lossy(line);
-                if let Some(event) = parse_event(&line) {
+                if let Some((_, tagged)) = line.split_once('[')
+                    && let Some((tag, message)) = tagged.split_once(']')
+                    && matches!(
+                        tag,
+                        "FLog::FlagFetchingStarterModule" | "DFLog::FlagFetchingStarterModule"
+                    )
+                    && message
+                        .trim_start()
+                        .starts_with("Successfully loaded flags")
+                {
+                    self.flags_loaded_at = timestamp(&line);
+                }
+                if line.contains("Can't initialize the TaskScheduler before flags have been loaded")
+                {
+                    self.task_scheduler_fatal = true;
+                }
+                let event = parse_event(&line);
+                self.instance_evidence.observe(&line, event);
+                if let Some(event) = event {
                     if let Some(time) = timestamp(&line) {
                         self.last_signal_time =
                             Some(self.last_signal_time.map_or(time, |last| last.max(time)));
@@ -328,6 +410,27 @@ pub fn timestamp(line: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_identity_requires_connection_and_rejects_conflicting_or_spoofed_join_markers() {
+        let mut evidence = InstanceLogEvidence::default();
+        let join = "[FLog::GameJoinLoadTime] Report game_join_loadtime: placeid:1, userid:7,";
+        evidence.observe(join, None);
+        assert_eq!(evidence.verified_user_id(), None);
+        let connected = "[FLog::Network] Connection accepted";
+        evidence.observe(connected, parse_event(connected));
+        assert_eq!(evidence.verified_user_id(), Some(7));
+        evidence.observe(
+            "[FLog::Output] [FLog::GameJoinLoadTime] Report game_join_loadtime: userid:8,",
+            None,
+        );
+        assert_eq!(evidence.verified_user_id(), Some(7));
+        evidence.observe(
+            "[FLog::GameJoinLoadTime] Report game_join_loadtime: userid:8,",
+            None,
+        );
+        assert_eq!(evidence.verified_user_id(), None);
+    }
     #[cfg(windows)]
     #[test]
     fn rotated_windows_path_requires_new_ownership_before_reading_any_signal() {

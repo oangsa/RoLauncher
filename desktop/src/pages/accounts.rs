@@ -408,8 +408,17 @@ pub fn render(
                     "—".to_string()
                 }
             };
-            let err_text =
-                format_waiting_detail_with_lifecycle(acct, lifecycle, network_suspended, now);
+            let browser_session = app
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.browser_monitor_accounts.contains(&acct.id));
+            let browser_monitor_only =
+                browser_session && !acct.desired_running && acct.process.is_none();
+            let err_text = if browser_monitor_only {
+                "Browser session · Monitor only".into()
+            } else {
+                format_waiting_detail_with_lifecycle(acct, lifecycle, network_suspended, now)
+            };
             let aid_chk = acct.id.clone();
             let aid_row = acct.id.clone();
             let aid_start = acct.id.clone();
@@ -605,7 +614,7 @@ pub fn render(
                                 }),
                             )
                         })
-                        .child(icon_button(
+                        .when(!browser_monitor_only, |actions| actions.child(icon_button(
                                 ("acct-row-stop", idx), "\u{e71a}", "Stop this account",
                             ButtonVariant::Subtle,
                             busy,
@@ -626,7 +635,7 @@ pub fn render(
                             on_action(cx, move |this, _w, cx| {
                                 this.run_account_command(&aid_restart, "restart", cx);
                             }),
-                        ))
+                        )))
                         .child(icon_button(
                                 ("acct-row-edit", idx), "\u{e70f}", "Edit account",
                             ButtonVariant::Subtle,

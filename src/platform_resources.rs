@@ -12,6 +12,61 @@ const GPU_REBUILD_MIN_INTERVAL: Duration = Duration::from_secs(5);
 const GPU_PERIODIC_REBUILD: Duration = Duration::from_secs(30);
 const GPU_FAILURE_BACKOFF: Duration = Duration::from_secs(60);
 
+// Cache Authenticode decisions for monitor-only images. A changed file identity
+// or timestamp forces revalidation and this cache grants no lifecycle rights.
+#[derive(PartialEq, Eq)]
+struct ImageStamp {
+    file_id: (u32, u64),
+    modified: std::time::SystemTime,
+    size: u64,
+}
+
+fn signed_monitor_image(handle: HANDLE) -> bool {
+    struct CachedImage {
+        stamp: ImageStamp,
+        checked: Instant,
+        signed: bool,
+    }
+    static IMAGES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, CachedImage>>> =
+        std::sync::LazyLock::new(Default::default);
+
+    let stamp = |path: &std::path::Path| -> Option<ImageStamp> {
+        let file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        Some(ImageStamp {
+            file_id: crate::logs::windows_file_id(&file).ok()?,
+            modified: metadata.modified().ok()?,
+            size: metadata.len(),
+        })
+    };
+    let Some(path) = image_path(handle).and_then(|path| path.canonicalize().ok()) else {
+        return false;
+    };
+    let Some(before) = stamp(&path) else {
+        return false;
+    };
+    if let Ok(cache) = IMAGES.lock()
+        && let Some(entry) = cache.get(&path)
+        && entry.stamp == before
+        && entry.checked.elapsed() < Duration::from_secs(60)
+    {
+        return entry.signed;
+    }
+    let signed = crate::bootstrapper::integrity::verify_authenticode_publisher(
+        &path,
+        "Roblox Corporation",
+    )
+    .is_ok()
+        && stamp(&path).as_ref() == Some(&before);
+    if let Ok(mut cache) = IMAGES.lock() {
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(path, CachedImage { stamp: before, checked: Instant::now(), signed });
+    }
+    signed
+}
+
 struct PdhQuery(PDH_HQUERY);
 unsafe impl Send for PdhQuery {}
 impl Drop for PdhQuery {
@@ -398,6 +453,7 @@ fn sample_resources_with(
     targets: &[ProcessIdentity],
     collect_gpu: bool,
     verify: impl Fn(HANDLE) -> bool + Copy,
+    verify_observed: impl Fn(HANDLE) -> bool + Copy,
 ) -> NativeResourceScan {
     let mut sys_info: SYSTEM_INFO = unsafe { zeroed() };
     unsafe {
@@ -436,20 +492,34 @@ fn sample_resources_with(
         .map(|id| sample_process_with(id, now_100ns, verify))
         .collect();
 
-    let (unmanaged_processes, inaccessible_processes) = match native_players(verify) {
-        Ok(scan) => {
-            let managed_keys: HashSet<(u32, &str)> = targets
+    let (instances, unmanaged_processes, inaccessible_processes) = match native_players(verify_observed) {
+        Ok(mut scan) => {
+            let managed: HashMap<(u32, &str), &NativeProcessCounters> = targets
                 .iter()
-                .map(|t| (t.pid, t.creation_time.as_str()))
+                .zip(&processes)
+                .map(|(t, reading)| ((t.pid, t.creation_time.as_str()), reading))
                 .collect();
-            let unmanaged = scan
-                .players
-                .iter()
-                .filter(|p| !managed_keys.contains(&(p.pid, p.creation_time.as_str())))
-                .count();
-            (Some(unmanaged), Some(scan.inaccessible))
+            let mut unmanaged = 0;
+            let instances = scan.players.into_iter().filter_map(|player| {
+                let executable = scan.images.remove(&player.pid)?;
+                let counters = if let Some(reading) = managed.get(&(player.pid, player.creation_time.as_str())) {
+                    (*reading).clone()
+                } else {
+                    unmanaged += 1;
+                    sample_process_with(&player.identity(Uuid::nil()), now_100ns, |handle| {
+                        image_path(handle).as_ref() == Some(&executable)
+                    })
+                };
+                Some(super::NativePlayerSample {
+                    install_mode: player_install_mode(&executable),
+                    player,
+                    executable,
+                    counters,
+                })
+            }).collect::<Vec<_>>();
+            (instances, Some(unmanaged), Some(scan.inaccessible))
         }
-        Err(_) => (None, None),
+        Err(_) => (Vec::new(), None, None),
     };
 
     let gpu = if collect_gpu {
@@ -458,6 +528,9 @@ fn sample_resources_with(
             .zip(&processes)
             .filter(|(_, sample)| sample.status == NativeProcessStatus::Alive)
             .map(|(id, _)| id.pid)
+            .chain(instances.iter()
+                .filter(|row| row.counters.status == NativeProcessStatus::Alive)
+                .map(|row| row.player.pid))
             .collect();
         match GPU_PDH.lock() {
             Ok(mut guard) => guard.sample(&verified_pids),
@@ -479,11 +552,12 @@ fn sample_resources_with(
         gpu,
         unmanaged_processes,
         inaccessible_processes,
+        instances,
     }
 }
 
 pub fn sample_native_resources(targets: &[ProcessIdentity], collect_gpu: bool) -> NativeResourceScan {
-    sample_resources_with(targets, collect_gpu, valid_player_image)
+    sample_resources_with(targets, collect_gpu, valid_player_image, signed_monitor_image)
 }
 
 pub fn reset_native_resources() {
@@ -495,7 +569,7 @@ pub(crate) fn sample_native_resources_fixture(
     targets: &[ProcessIdentity],
     collect_gpu: bool,
 ) -> NativeResourceScan {
-    sample_resources_with(targets, collect_gpu, fixture_image)
+    sample_resources_with(targets, collect_gpu, fixture_image, fixture_image)
 }
 
 #[cfg(test)]
@@ -610,6 +684,12 @@ mod resource_tests {
             NativeProcessStatus::OwnershipMismatch
         );
         assert!(scan.processes[1].working_set_bytes.is_none());
+        assert_eq!(scan.instances.iter().filter(|sample| sample.player.pid == pid).count(), 1);
+
+        let monitor_only = sample_native_resources_fixture(&[], false);
+        let observed = monitor_only.instances.iter().find(|sample| sample.player.pid == pid).unwrap();
+        assert_eq!(observed.player.creation_time, created);
+        assert!(observed.counters.working_set_bytes.is_some());
 
         // Real installation validator must reject temp fixture binary.
         let prod_scan = sample_native_resources(std::slice::from_ref(&valid), false);

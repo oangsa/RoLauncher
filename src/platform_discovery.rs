@@ -8,11 +8,13 @@ pub struct ProcessScan {
     pub unowned: usize,
     pub uninspected: usize,
     pub metadata_pending: bool,
+    pub metadata_query_started: bool,
     pub metadata_failed: bool,
     pub bootstrapper_active: bool,
     pub uninspected_pids: std::collections::HashSet<u32>,
     pub inaccessible_processes: Vec<InaccessibleProcess>,
     pub bootstrappers: Vec<ObservedBootstrapper>,
+    images: std::collections::HashMap<u32, PathBuf>,
     parents: std::collections::HashMap<u32, u32>,
 }
 impl ProcessScan {
@@ -296,7 +298,7 @@ fn native_players(verify: impl Fn(HANDLE) -> bool) -> Result<ProcessScan, String
                 ) {
                     Ok(handle) => {
                         if unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_TIMEOUT {
-                            if image_path(handle.0).is_none() {
+                            let Some(image) = image_path(handle.0) else {
                                 scan.inaccessible += 1;
                                 scan.inaccessible_processes.push(InaccessibleProcess {
                                     pid: row.th32ProcessID,
@@ -304,9 +306,10 @@ fn native_players(verify: impl Fn(HANDLE) -> bool) -> Result<ProcessScan, String
                                 });
                                 next = unsafe { Process32NextW(snapshot.0, &mut row) } != 0;
                                 continue;
-                            }
+                            };
                             match process_time(handle.0) {
                                 Ok(creation_time) if verify(handle.0) => {
+                                    scan.images.insert(row.th32ProcessID, image);
                                     scan.parents
                                         .insert(row.th32ProcessID, row.th32ParentProcessID);
                                     scan.players.push(Player {
@@ -604,6 +607,7 @@ impl Discovery {
                 })
                 .map_err(|_| "Process metadata worker unavailable")?;
             self.pending = Some(receiver);
+            scan.metadata_query_started = true;
             self.last_query = Some(std::time::Instant::now());
         }
         scan.metadata_pending = self.pending.is_some();

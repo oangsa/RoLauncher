@@ -196,6 +196,8 @@ pub struct AccountLifecycleView {
 pub struct Snapshot {
     #[serde(default)]
     pub browser_launch_pending: bool,
+    #[serde(default)]
+    pub browser_monitor_accounts: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub accounts: Vec<Account>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -404,9 +406,41 @@ pub struct ResourceSnapshotResponse {
     pub aggregates: ManagedAggregates,
     #[serde(default)]
     pub accounts: Vec<ManagedInstanceResource>,
+    #[serde(default)]
+    pub instances: Vec<PlayerInstanceResource>,
+    #[serde(default)]
+    pub all_instances: Option<InstanceAggregates>,
     pub metadata: ResourceMetadata,
     #[serde(default)]
     pub history: Option<Vec<ResourceHistoryPoint>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerInstanceResource {
+    pub pid: u32,
+    pub creation_time: String,
+    pub launch_origin: String,
+    pub install_mode: Option<String>,
+    pub username: Option<String>,
+    pub saved_account_id: Option<String>,
+    pub lifecycle_owned: bool,
+    pub connected: Option<bool>,
+    pub availability: String,
+    pub cpu_percent: Option<f64>,
+    pub working_set_bytes: Option<u64>,
+    pub private_memory_bytes: Option<u64>,
+    pub gpu_percent: Option<f64>,
+    pub uptime_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InstanceAggregates {
+    pub observed_instances: usize,
+    pub discovery_available: bool,
+    pub cpu_percent: Option<f64>,
+    pub working_set_bytes: Option<u64>,
+    pub private_memory_bytes: Option<u64>,
+    pub gpu_percent: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -597,6 +631,13 @@ pub fn format_waiting_detail_with_lifecycle(
         return format!("Rate-limit cooldown · {remaining}s");
     }
     if let Some(lc) = lifecycle {
+        if lc.last_verified_launch_stage.as_deref() == Some("ownership_verified")
+            && account.status == "unknown"
+            && !lc.process_exit_observed
+            && !lc.exit_reconciliation_pending
+        {
+            return "Process verified · Connecting".into();
+        }
         match lc.phase.as_str() {
             "waiting_for_startup" => return "Waiting for Roblox startup".to_string(),
             "waiting_for_ownership" => {

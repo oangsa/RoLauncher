@@ -112,10 +112,22 @@ struct PendingLaunchReadiness {
     stage: LaunchReadinessStage,
     stage_updated_at: Instant,
     observed_pid: Option<u32>,
+    direct_dispatch: bool,
     deferred_logged: bool,
+}
+
+struct DirectLaunchReceipt {
+    spawned: crate::bootstrapper::lifecycle::SpawnedPlayer,
+    operation_id: Option<Uuid>,
+    generation: Uuid,
+    installation_id: Option<String>,
+    dispatched_at: Instant,
 }
 struct PendingBrowserStartup {
     pid: u32,
+    creation_time: Option<String>,
+    #[cfg(test)]
+    fixture_pid_only: bool,
     dispatched_at: Instant,
     managed_version: Option<String>,
 }
@@ -2604,6 +2616,7 @@ impl Engine {
                 return;
             }
         };
+        let installation_preparation_started = self.now();
         let preparation = if account.status == Status::Backoff {
             self.prepare_launch_target(false).await
         } else {
@@ -2629,6 +2642,14 @@ impl Engine {
                 return;
             }
         };
+        self.0.journal.record(
+            "launch_installation_prepared",
+            serde_json::json!({
+                "operation_id": account.operation_id,
+                "generation": account.generation,
+                "duration_ms": self.now().saturating_duration_since(installation_preparation_started).as_millis(),
+            }),
+        );
         let uri = match self.0.roblox.launch_uri(&cookie, &target, &tracker).await {
             Ok(uri) => uri,
             Err(e) => {
@@ -2852,23 +2873,37 @@ impl Engine {
             || {
                 #[cfg(test)]
                 if let Some(hook) = &self.0.launch_hook {
-                    return hook(&uri, &account.id);
+                    return hook(&uri, &account.id).map(|()| None);
                 }
                 #[cfg(test)]
                 if let Some(result) = &self.0.launch_result {
-                    return result.clone();
+                    return result.clone().map(|()| None);
                 }
                 if launch_lease.target.dispatch_direct_executable
                     && let Some(ref exe) = launch_lease.target.executable_path
                 {
-                    platform::launch_managed_player(exe, &uri)
+                    let dispatched_at = self.now();
+                    crate::bootstrapper::lifecycle::launch_player_executable(exe, &uri).map(
+                        |spawned| {
+                            Some(DirectLaunchReceipt {
+                                spawned,
+                                operation_id: current_account.operation_id,
+                                generation: current_account.generation,
+                                installation_id: launch_lease
+                                    .target
+                                    .installation
+                                    .active_installation_id
+                                    .clone(),
+                                dispatched_at,
+                            })
+                        },
+                    )
                 } else {
-                    platform::launch_for(&uri, &account.id)
+                    platform::launch_for(&uri, &account.id).map(|()| None)
                 }
             },
         );
-        drop(launch_lease);
-        if launched.is_ok() {
+        if let Ok(spawned) = &launched {
             let dispatched_at = self.now();
             {
                 let mut state = self.0.state.lock().unwrap();
@@ -2901,7 +2936,8 @@ impl Engine {
                     dispatched_at,
                     stage: LaunchReadinessStage::ProtocolAccepted,
                     stage_updated_at: dispatched_at,
-                    observed_pid: None,
+                    observed_pid: spawned.as_ref().map(|receipt| receipt.spawned.pid),
+                    direct_dispatch: spawned.is_some(),
                     deferred_logged: false,
                 });
             }
@@ -2916,6 +2952,10 @@ impl Engine {
                 }),
             );
             self.0.wake.notify_waiters();
+        }
+        if let Ok(Some(receipt)) = launched {
+            self.verify_direct_launch(&current_account, &receipt);
+            return;
         }
         if let Err(message) = launched
             && !message.starts_with("Launch cancelled before dispatch:")
@@ -2936,7 +2976,49 @@ impl Engine {
                 Failure::new(FailureKind::Unsupported, &message),
             );
         }
-        // Return immediately: shared discovery binds the PID or expires the 90s deadline.
+        // Shared discovery handles protocol launches and any unresolved direct receipt.
+    }
+
+    fn verify_direct_launch(&self, account: &Account, receipt: &DirectLaunchReceipt) {
+        if receipt.generation != account.generation || receipt.operation_id != account.operation_id
+        {
+            return;
+        }
+        self.0.journal.record(
+            "direct_launch_receipt",
+            serde_json::json!({
+                "operation_id": receipt.operation_id,
+                "generation": receipt.generation,
+                "installation_id": receipt.installation_id,
+                "pid": receipt.spawned.pid,
+                "creation_time": receipt.spawned.creation_time,
+            }),
+        );
+        #[cfg(windows)]
+        {
+            let tracker = account.tracker.as_deref().unwrap_or_default();
+            let validated = platform::verify_spawned_player(&receipt.spawned, tracker);
+            if let Some(player) = validated {
+                let identity = player.identity(receipt.generation);
+                let attached = {
+                    // A Stop or replacement that won the dispatch lock stays authoritative.
+                    let _dispatch = self.0.dispatch_lock.lock().unwrap();
+                    self.attach_player_with_evidence(account, identity, &[player], true)
+                        .is_ok()
+                };
+                if attached {
+                    self.0.journal.record(
+                        "direct_launch_published",
+                        serde_json::json!({
+                            "operation_id": receipt.operation_id,
+                            "generation": receipt.generation,
+                            "dispatch_to_publish_ms": self.now().saturating_duration_since(receipt.dispatched_at).as_millis(),
+                        }),
+                    );
+                    self.record_launched_player_image_version(&receipt.spawned.executable);
+                }
+            }
+        }
     }
     #[cfg(test)]
     fn submit_launch(
@@ -2962,7 +3044,13 @@ impl Engine {
             Err(("network_suspended", false))
         } else if retired_blocks_launch(&state.database, &account.id) {
             Err(("retired_launch_pending", false))
-        } else if let Ok(current) = account_mut(&mut state.clone(), &account.id) {
+        } else if let Some(current) = state
+            .database
+            .accounts
+            .iter()
+            .map(|saved| &saved.account)
+            .find(|current| current.id == account.id)
+        {
             if current.generation != account.generation {
                 Err(("generation_changed", false))
             } else if !current.desired_running {
@@ -3095,13 +3183,13 @@ impl Engine {
         }
     }
 
-    fn handle_launch_cancellation(
+    fn handle_launch_cancellation<T>(
         &self,
         account: &Account,
         wait_ms: u128,
         reason: &str,
         is_shutdown: bool,
-    ) -> Result<(), String> {
+    ) -> Result<T, String> {
         let defer_message = match reason {
             "fastflags_busy" => Some(FASTFLAGS_BUSY_WAIT_ERROR),
             "configuration_busy" => Some(CONFIGURATION_BUSY_WAIT_ERROR),
@@ -3160,14 +3248,15 @@ impl Engine {
         Err(format!("Launch cancelled before dispatch: {reason}"))
     }
 
-    fn submit_launch_with_wait(
+    fn submit_launch_with_wait<T>(
         &self,
         account: &Account,
         target: &Target,
         prepared: &bootstrapper::PreparedLaunchTarget,
         wait_ms: u128,
-        effect: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        effect: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let preparation_started = self.now();
         let auth = {
             let state = self.0.state.lock().unwrap();
             Self::check_dispatch_authorization(
@@ -3345,6 +3434,7 @@ impl Engine {
                 "private_destination": target.private_server_link.is_some(),
             }),
         );
+        let dispatch_started = self.now();
         let result = effect();
         self.0.journal.record(
             "launch_result",
@@ -3355,6 +3445,8 @@ impl Engine {
                 "stage": "result",
                 "wait_ms": wait_ms,
                 "accepted_by_os": result.is_ok(),
+                "dispatch_duration_ms": self.now().saturating_duration_since(dispatch_started).as_millis(),
+                "configuration_and_validation_ms": dispatch_started.saturating_duration_since(preparation_started).as_millis(),
                 "fastflags_sync_warning": sync_warning,
                 "reason": result.as_ref().err().map(|e| crate::diagnostics::reason(e)),
                 "error_code": result.as_ref().err().and_then(|e| crate::diagnostics::error_code(e)),
@@ -3410,6 +3502,7 @@ impl Engine {
                     "unowned": scan.unowned,
                     "uninspected": scan.uninspected,
                     "metadata_pending": scan.metadata_pending,
+                    "metadata_query_started": scan.metadata_query_started,
                     "bootstrapper_active": scan.bootstrapper_active,
                     "duration_ms": started.elapsed().as_millis(),
                     "processes": scan
@@ -3433,6 +3526,7 @@ impl Engine {
                 "unowned": scan.unowned,
                 "uninspected": scan.uninspected,
                 "metadata_pending": scan.metadata_pending,
+                "metadata_query_started": scan.metadata_query_started,
                 "bootstrapper_active": scan.bootstrapper_active,
                 "duration_ms": started.elapsed().as_millis(),
                 "processes": scan
@@ -3507,9 +3601,13 @@ impl Engine {
             if complete
                 && !bootstrapper_active
                 && let Some(pending) = coord.browser_startup.as_ref()
-                && (players.iter().any(|player| player.pid == pending.pid)
-                    || now.saturating_duration_since(pending.dispatched_at)
-                        >= self.0.startup_verification_timeout)
+                && (players.iter().any(|player| {
+                    let exact = pending.creation_time.as_ref() == Some(&player.creation_time);
+                    #[cfg(test)]
+                    let exact = exact || pending.fixture_pid_only;
+                    player.pid == pending.pid && exact
+                }) || now.saturating_duration_since(pending.dispatched_at)
+                    >= self.0.startup_verification_timeout)
             {
                 coord.browser_startup = None;
                 self.0.wake.notify_waiters();
@@ -3521,7 +3619,14 @@ impl Engine {
             } else {
                 coord.ambiguous_first_seen.get_or_insert(now);
             }
-            if let Some(prev) = coord.last_dispatched.as_mut() {
+            if let Some(prev) = coord.last_dispatched.as_mut()
+                && matches!(
+                    prev.stage,
+                    LaunchReadinessStage::ProtocolAccepted
+                        | LaunchReadinessStage::BootstrapperStarted
+                        | LaunchReadinessStage::ProcessObserved
+                )
+            {
                 let matching_tracker_pid = players
                     .iter()
                     .find(|p| !p.tracker.is_empty() && p.tracker == prev.tracker)
@@ -3535,7 +3640,7 @@ impl Engine {
                         LaunchReadinessStage::ProcessObserved,
                         Some(pid),
                     ));
-                } else if uninspected > 0 || inaccessible > 0 {
+                } else if !prev.direct_dispatch && (uninspected > 0 || inaccessible > 0) {
                     stage_to_record = Some((
                         prev.account_id.clone(),
                         prev.generation,
@@ -3551,7 +3656,8 @@ impl Engine {
                         LaunchReadinessStage::BootstrapperStarted,
                         None,
                     ));
-                } else if prev.stage == LaunchReadinessStage::ProcessObserved
+                } else if !prev.direct_dispatch
+                    && prev.stage == LaunchReadinessStage::ProcessObserved
                     && let Some(observed_pid) = prev.observed_pid
                 {
                     if !players.iter().any(|p| p.pid == observed_pid) && inaccessible == 0 {
@@ -3677,12 +3783,39 @@ impl Engine {
         }
         attached_any
     }
+    fn record_startup_log_milestones(
+        &self,
+        account: &Account,
+        identity: &ProcessIdentity,
+        tail: &mut crate::logs::Tail,
+    ) {
+        if let Some(timestamp) = tail.flags_loaded_at.take() {
+            self.0.journal.record(
+                "player_flags_loaded",
+                serde_json::json!({
+                    "generation": account.generation,
+                    "process": crate::diagnostics::process(identity),
+                    "source_timestamp": timestamp,
+                }),
+            );
+        }
+        if std::mem::take(&mut tail.task_scheduler_fatal) {
+            self.0.journal.record(
+                "player_task_scheduler_fatal",
+                serde_json::json!({
+                    "generation": account.generation,
+                    "process": crate::diagnostics::process(identity),
+                }),
+            );
+        }
+    }
+
     async fn monitor_loop(&self) {
         let mut tails: HashMap<(u32, String), crate::logs::Tail> = HashMap::new();
         let mut last_discovery: Option<Instant> = None;
         let mut discovery_started: Option<Instant> = None;
         let mut discovery_started_utc = Utc::now();
-        let mut last_log_discovery: Option<Instant> = None;
+        let mut log_attempts: HashMap<(u32, String), (Instant, Instant)> = HashMap::new();
         let mut close_attempts = CloseAttempts::default();
         let mut exit_watches: HashMap<(u32, String), platform::ExitWatch> = HashMap::new();
         let mut pending_exits: HashMap<(u32, String), PendingExit> = HashMap::new();
@@ -3830,18 +3963,13 @@ impl Engine {
                     {
                         self.reconcile_completed_inspection(&scan.players, discovery_started_utc);
                     }
-                    let startup_verified = self.observe_startup_scan(
+                    self.observe_startup_scan(
                         &scan.players,
                         scan.uninspected,
                         scan.inaccessible,
                         scan.metadata_pending,
                         scan.bootstrapper_active,
                     );
-                    if scan.inaccessible == 0 && startup_verified {
-                        // Discover its log now; an empty scan during startup
-                        // must not leave a newly verified player waiting 30s.
-                        last_log_discovery = None;
-                    }
                     if scan.inaccessible > 0 || (scan.uninspected > 0 && !scan.metadata_pending) {
                         self.0
                             .journal
@@ -3907,7 +4035,6 @@ impl Engine {
                                 | ExitReconciliation::SuccessorFound
                         ) {
                             pending_exits.remove(&key);
-                            last_log_discovery = None;
                         }
                     }
                     for old in &retired {
@@ -4006,9 +4133,7 @@ impl Engine {
                 Some(Ok(Ok(players))) => {
                     metadata_pending = false;
                     self.reconcile_completed_inspection(&players, discovery_started_utc);
-                    if self.reconcile_launch_discovery(&players, true) {
-                        last_log_discovery = None;
-                    }
+                    self.reconcile_launch_discovery(&players, true);
                     let scan_started = discovery_started.unwrap_or(now);
                     let eval_now = self.now();
                     for account in self.snapshot().accounts {
@@ -4045,7 +4170,6 @@ impl Engine {
                                 | ExitReconciliation::SuccessorFound
                         ) {
                             pending_exits.remove(&key);
-                            last_log_discovery = None;
                         }
                     }
                     for old in &retired {
@@ -4102,17 +4226,29 @@ impl Engine {
             // Even an unavailable metadata provider must finish the operation's
             // timeout. Retain its tracker so timeout never authorizes a duplicate.
             self.expire_unowned_launches(Utc::now());
-            if log_discovery.is_none()
-                && last_log_discovery.is_none_or(|last| {
-                    self.now().saturating_duration_since(last) >= Duration::from_secs(30)
-                })
-            {
+            if log_discovery.is_none() {
                 let identities: Vec<_> = self
                     .snapshot()
                     .accounts
                     .iter()
-                    .filter_map(|a| a.process.clone())
-                    .filter(|p| !tails.contains_key(&(p.pid, p.creation_time.clone())))
+                    .filter_map(|account| {
+                        let process = account.process.as_ref()?;
+                        let key = (process.pid, process.creation_time.clone());
+                        // The log file can appear after the verified process.
+                        (!tails.contains_key(&key)
+                            && log_attempts.get(&key).is_none_or(|(first, last)| {
+                                let starting = account.desired_running
+                                    && account.connected_since.is_none()
+                                    && now.saturating_duration_since(*first)
+                                        < self.0.startup_verification_timeout;
+                                let retry = Duration::from_secs(if starting { 1 } else { 30 });
+                                now.saturating_duration_since(*last) >= retry
+                            }))
+                        .then(|| {
+                            log_attempts.entry(key).or_insert((now, now)).1 = now;
+                            process.clone()
+                        })
+                    })
                     .collect();
                 if !identities.is_empty() {
                     #[cfg(test)]
@@ -4140,7 +4276,6 @@ impl Engine {
                         }
                     }));
                 }
-                last_log_discovery = Some(self.now());
             }
             let discovered_logs = completed_task(&mut log_discovery).await;
             if matches!(discovered_logs, Some(Err(_)) | Some(Ok(Err(_)))) {
@@ -4163,6 +4298,7 @@ impl Engine {
                 .map(|p| (p.pid, p.creation_time.clone()))
                 .collect();
             tails.retain(|key, _| active.contains(key));
+            log_attempts.retain(|key, _| active.contains(key));
             exit_watches.retain(|key, _| active.contains(key));
             pending_exits.retain(|key, _| active.contains(key));
             #[cfg(windows)]
@@ -4213,6 +4349,7 @@ impl Engine {
                                 && account.status != Status::Queued
                                 && let Ok(signals) = tail.read_events()
                             {
+                                self.record_startup_log_milestones(&account, &identity, &mut tail);
                                 for event in signals {
                                     self.observe(
                                         &account.id,
@@ -4296,6 +4433,7 @@ impl Engine {
                                 "clean_exit": clean,
                                 "exit_code": exit_code,
                                 "lifetime_ms": lifetime_ms,
+                                "exit_observation_ms": exit_info.and_then(|info| info.observation_delay_ms),
                                 "connected_before_exit": connected_before_exit,
                                 "launcher_requested_close": launcher_requested_close,
                                 "owned_log_attached": owned_log_attached,
@@ -4335,6 +4473,7 @@ impl Engine {
                 {
                     match tail.read_events() {
                         Ok(signals) => {
+                            self.record_startup_log_milestones(&account, &identity, tail);
                             #[cfg(windows)]
                             {
                                 let progress = log_progress
@@ -4492,7 +4631,7 @@ impl Engine {
                     }
                 }
             }
-            let sleep_duration = if metadata_pending || !pending_exits.is_empty() {
+            let sleep_duration = if metadata_pending || !active.is_empty() {
                 Duration::from_millis(250)
             } else {
                 Duration::from_secs(1)

@@ -39,6 +39,7 @@ pub struct ProcessExitInfo {
     pub clean: bool,
     pub exit_code: Option<u32>,
     pub lifetime_ms: Option<u64>,
+    pub observation_delay_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -83,15 +84,20 @@ pub struct NativeResourceScan {
     pub gpu: NativeGpuReading,
     pub unmanaged_processes: Option<usize>,
     pub inaccessible_processes: Option<usize>,
+    pub instances: Vec<NativePlayerSample>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativePlayerSample {
+    pub player: Player,
+    pub executable: PathBuf,
+    pub install_mode: Option<crate::bootstrapper::InstallMode>,
+    pub counters: NativeProcessCounters,
 }
 
 /// Launches the installed Roblox protocol for the account's request.
 pub fn launch_for(uri: &str, _account_id: &str) -> Result<(), String> {
     launch(uri)
-}
-
-pub fn launch_managed_player(exe_path: &std::path::Path, uri: &str) -> Result<(), String> {
-    crate::bootstrapper::lifecycle::launch_player_executable(exe_path, uri).map(|_| ())
 }
 
 static MANAGED_VERSIONS_ROOT: std::sync::RwLock<Option<std::path::PathBuf>> =
@@ -257,6 +263,40 @@ mod imp {
     fn process_time(handle: HANDLE) -> Result<String, String> {
         Ok(process_times(handle)?.0.to_string())
     }
+
+    pub(crate) fn spawned_player_creation_time(child: &std::process::Child) -> Option<String> {
+        use std::os::windows::io::AsRawHandle;
+
+        process_time(child.as_raw_handle() as HANDLE).ok()
+    }
+
+    pub(crate) fn verify_spawned_player(
+        spawned: &crate::bootstrapper::lifecycle::SpawnedPlayer,
+        tracker: &str,
+    ) -> Option<Player> {
+        let creation_time = spawned.creation_time.as_ref()?;
+        let handle =
+            process_handle(spawned.pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE).ok()?;
+        if !same_session(spawned.pid)
+            || process_time(handle.0).ok()? != *creation_time
+            || unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_TIMEOUT
+        {
+            return None;
+        }
+        let actual = image_path(handle.0)?.canonicalize().ok()?;
+        if !actual
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&spawned.executable.to_string_lossy())
+            || unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_TIMEOUT
+        {
+            return None;
+        }
+        Some(Player {
+            pid: spawned.pid,
+            creation_time: creation_time.clone(),
+            tracker: tracker.to_owned(),
+        })
+    }
     fn process_times(handle: HANDLE) -> Result<(u64, u64), String> {
         let mut created: FILETIME = unsafe { std::mem::zeroed() };
         let mut exited = created;
@@ -351,13 +391,18 @@ mod imp {
             {
                 return None;
             }
-            let lifetime_ms = process_times(self.0.0)
-                .ok()
-                .and_then(|(start, exit)| exit.checked_sub(start).map(|ticks| ticks / 10_000));
+            let times = process_times(self.0.0).ok();
+            let lifetime_ms =
+                times.and_then(|(start, exit)| exit.checked_sub(start).map(|ticks| ticks / 10_000));
             Some(ProcessExitInfo {
                 clean: code == 0,
                 exit_code: Some(code),
                 lifetime_ms,
+                observation_delay_ms: times.and_then(|(_, exit)| {
+                    system_now_100ns()
+                        .checked_sub(exit)
+                        .map(|ticks| ticks / 10_000)
+                }),
             })
         }
         pub fn clean_exit(&self) -> Option<bool> {
@@ -1559,6 +1604,7 @@ mod imp {
             gpu: super::NativeGpuReading::Unavailable,
             unmanaged_processes: None,
             inaccessible_processes: None,
+            instances: Vec::new(),
         }
     }
     pub fn reset_native_resources() {}

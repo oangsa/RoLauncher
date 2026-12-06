@@ -35,13 +35,21 @@ fn valid_player_image(handle: HANDLE) -> bool {
     let Some(path) = image_path(handle) else {
         return false;
     };
+    player_install_mode(&path).is_some()
+}
+
+fn player_install_mode(path: &std::path::Path) -> Option<crate::bootstrapper::InstallMode> {
+    use crate::bootstrapper::InstallMode;
+
     if let Some(local) = std::env::var_os("LOCALAPPDATA")
-        && image_under_root(&path, &PathBuf::from(local).join("Roblox").join("Versions"))
+        && image_under_root(path, &PathBuf::from(local).join("Roblox").join("Versions"))
     {
-        return true;
+        return Some(InstallMode::ExistingOfficial);
     }
-    super::registered_managed_versions_root().is_some_and(|root| image_under_root(&path, &root))
-        || super::registered_external_player_matches(&path)
+    if super::registered_managed_versions_root().is_some_and(|root| image_under_root(path, &root)) {
+        return Some(InstallMode::Managed);
+    }
+    super::registered_external_player_matches(path).then_some(InstallMode::External)
 }
 fn valid_bootstrapper_image(handle: HANDLE) -> bool {
     let Some(path) = image_path(handle) else {
