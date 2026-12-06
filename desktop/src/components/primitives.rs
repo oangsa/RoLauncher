@@ -728,7 +728,7 @@ pub fn segmented_control(
         selected: selected_value.to_owned(),
         disabled,
         theme: *theme,
-        density: density.clone(),
+        density: *density,
         on_select,
     }
     .into_any_element()
