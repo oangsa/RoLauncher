@@ -47,7 +47,7 @@ Manual install, update, and repair reserve the installation lock before publishi
 
 Cache cleanup uses the installation lock and retains raw MD5 package filenames referenced by the active or pending installation. Download futures drop before the lock is released. Managed deployment rejects older numeric version metadata before staging.
 
-If an account launch is cancelled during deployment, it closes active progress before releasing the lock. Managed account and protocol launches return configuration sync errors before process dispatch. ExistingOfficial continues with the existing configuration and records a warning. See the [launch reliability report](LAUNCH-RELIABILITY-REPORT.md).
+If an account launch is cancelled during deployment, it closes active progress before releasing the lock. Managed account and protocol launches return configuration sync errors before process dispatch. ExistingOfficial continues with the existing configuration and records a warning.
 3. **Protocol registry and browser handoff.** Settings and installer opt-in use `update_bootstrapper_settings` to persist the exact prior registry values before writing HKCU. Disable and uninstall use the same restoration transaction and preserve external replacements. Warm browser requests use the authenticated loopback endpoint. Cold requests start the normal Supervisor, then use the same preparation and dispatch path.
 
 Browser dispatch takes the shared launch slot and checks the Supervisor launch gate. The original URI reaches the verified executable without account substitution. Short-lived request identities are held in memory, and recursion is checked using `ROLAUNCHER_PROTOCOL_HANDLING=1`.

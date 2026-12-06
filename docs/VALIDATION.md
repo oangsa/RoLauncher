@@ -3,6 +3,12 @@
 Recorded checks below are historical results, not guarantees of live Roblox compatibility.
 Fixtures use isolated data and simulated accounts unless stated otherwise.
 
+## Open Windows acceptance for 3.0
+
+- Exercise Roblox website Play with RoLauncher open and closed. Verify linked and unlinked accounts, username matching, expired sign-in, and a real parent-to-child handoff that retains Browser origin.
+- Run overlapping Stop and Restart operations on distinct owned Players. Check Managed startup and recovery on a clean Windows host, including the intermittent TaskScheduler fatal.
+- Verify browser registration and rollback on fresh install, upgrade, disable, and uninstall. Exercise live updater gates and the Discord Gateway on the current package.
+
 ## 2.0.0 GPUI rewrite and Resource Monitor — 2026-11-13
 
 - Validated the native Zed GPUI desktop rewrite (`desktop/`) alongside the authenticated Rust supervisor (`src/`), Resource Monitor (`/v1/resources*` HTTP/SSE), Discord `/resources` and `/resources-register`, and v1.9.2 lifecycle guarantees on Windows 11 x64 (`168` DPI).
@@ -30,8 +36,6 @@ Fixtures use isolated data and simulated accounts unless stated otherwise.
 - Both fetched main and the candidate retain 13 RustSec findings; independent security/code review and real Roblox acceptance remain required.
 - Hosted Linux and source-security checks passed on the implementation SHA; earlier scanner-install failures remain recorded, and final-head Windows checks are tracked in the PR.
 
-[Findings, commands, experiment ledger and limitations](INSTANCE-LIFECYCLE-AUDIT.md) · [Exact-path synchronization manifest](INSTANCE-LIFECYCLE-SYNC.json)
-
 ## Upcoming 1.8.0 recovery and diagnostic logs — 2026-10-24
 
 - Passed: 177 Windows Rust tests, 49 identity example tests, 98 desktop checks, formatting, and Clippy; six Rust tests remain explicitly ignored.
@@ -43,8 +47,6 @@ Fixtures use isolated data and simulated accounts unless stated otherwise.
 - Counterexamples retain Stop/Restart, permission pauses, unique ownership, stale-command rejection, retry deadlines, and another account's state.
 - A combined replay covers redirect, handoff, kick, failed/fresh verification, graceful/force closure, final exit, and eligible retry.
 - No live Roblox client was launched or closed; native Linux and real Roblox handoff/rejoin behavior remain unverified locally.
-
-[Historical comparison, incident evidence, and remaining limits](RECOVERY-AUDIT.md)
 
 ## Upcoming 1.7.6 redirect recovery — 2026-10-23
 

@@ -52,7 +52,6 @@ Exports also include desired state, generation, operation ID, and whether shutdo
 Unknown native candidates block ownership decisions; a WMI outage can retain only tracker evidence pinned to the same live process object.
 
 Recovery now defers failed discovery queries and checks for a surviving client before releasing an exited process's launch tracking.
-See [recovery comparison and replay evidence](RECOVERY-AUDIT.md) for the historical behavior and confirmed fixes.
 
 ## Privacy and limits
 

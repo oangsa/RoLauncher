@@ -21,6 +21,6 @@ Exit confirmation requires a fresh process scan and at least five seconds for ha
 An early exit also retains the existing 90-second launch-discovery deadline; a unique surviving client with the same tracker resumes monitoring immediately.
 Access restrictions, updates, retry limits, genuine ownership conflicts, and failed native closes retain their safeguards.
 
-[Recovery comparison and evidence](RECOVERY-AUDIT.md)
+[Recovery validation](VALIDATION.md#upcoming-180-recovery-and-diagnostic-logs--2026-10-24)
 
 [Validation and limits](VALIDATION.md)
