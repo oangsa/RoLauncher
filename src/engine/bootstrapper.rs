@@ -1135,6 +1135,7 @@ impl Engine {
                 *previous = current.clone();
                 changed = true;
             }
+            changed |= current.command != current.registered_command;
             previous
                 .registered_command
                 .clone_from(&current.registered_command);

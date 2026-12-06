@@ -60,7 +60,7 @@ Name: "{userdesktop}\RoLauncher"; Filename: "{app}\RoLauncher.exe"; Tasks: deskt
 
 [Run]
 #ifndef TestInstaller
-Filename: "{app}\RoLauncher.exe"; Parameters: "--register-browser-launcher"; Tasks: browserlauncher; Flags: waituntilterminated skipifsilent
+Filename: "{app}\RoLauncher.exe"; Parameters: "--register-browser-launcher"; Tasks: browserlauncher; Flags: waituntilterminated
 #endif
 Filename: "{app}\RoLauncher.exe"; Description: "Launch RoLauncher"; Flags: nowait postinstall skipifsilent
 

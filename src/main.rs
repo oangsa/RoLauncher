@@ -84,8 +84,10 @@ fn run() -> Result<(), String> {
             Store::new(directory)?,
             "browser-launcher-registration".into(),
         )?;
+        let repair = enabled && engine.bootstrapper_view().protocol_registration_enabled;
         engine.update_bootstrapper_settings(UpdateBootstrapperRequest {
-            protocol_registration_enabled: Some(enabled),
+            protocol_registration_enabled: (!repair).then_some(enabled),
+            restore_protocol_registration: repair,
             ..Default::default()
         })?;
         return Ok(());
