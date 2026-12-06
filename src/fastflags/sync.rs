@@ -575,8 +575,36 @@ pub fn synchronize_client_settings(
                         unrelated_keys.insert(k, v);
                     }
                 }
-                if saved.sync_enabled && !disk_matches_last_apply {
-                    let reason = if prev_sha.is_none() || !same_applied_install {
+                let mut renderer_conflict = false;
+                if saved.sync_enabled {
+                    let renderers = [
+                        "FFlagDebugGraphicsPreferD3D11",
+                        "FFlagDebugGraphicsPreferVulkan",
+                        "FFlagDebugGraphicsPreferOpenGL",
+                    ];
+                    if let Some(selected) = renderers
+                        .iter()
+                        .find(|key| saved.flags.get(**key).is_some_and(|value| value == "True"))
+                    {
+                        let original_len = unrelated_keys.len();
+                        unrelated_keys.retain(|name, value| {
+                            !(renderers
+                                .iter()
+                                .any(|key| key != selected && name.eq_ignore_ascii_case(key))
+                                && normalize_bool_value(value).as_deref() == Some("True"))
+                        });
+                        renderer_conflict = unrelated_keys.len() != original_len;
+                    }
+                    if renderer_conflict && policy == ConflictPolicy::RequireClean {
+                        return Err(SyncError::ExternalModification(
+                            "An external Roblox renderer preference conflicts with this configuration. Back up & overwrite to apply your renderer.".into(),
+                        ));
+                    }
+                }
+                if saved.sync_enabled && (!disk_matches_last_apply || renderer_conflict) {
+                    let reason = if disk_matches_last_apply {
+                        "pre_renderer_overwrite"
+                    } else if prev_sha.is_none() || !same_applied_install {
                         "pre_first_apply"
                     } else {
                         "pre_external_overwrite"
@@ -623,27 +651,6 @@ pub fn synchronize_client_settings(
     }
 
     if saved.sync_enabled {
-        // Unowned settings can also contain a renderer preference. Refuse to write
-        // a conflicting pair while preserving those settings for the user.
-        let renderers = [
-            "FFlagDebugGraphicsPreferD3D11",
-            "FFlagDebugGraphicsPreferVulkan",
-            "FFlagDebugGraphicsPreferOpenGL",
-        ];
-        if let Some(selected) = renderers
-            .iter()
-            .find(|key| saved.flags.get(**key).is_some_and(|value| value == "True"))
-            && unrelated_keys.iter().any(|(name, value)| {
-                renderers
-                    .iter()
-                    .any(|key| key != selected && name.eq_ignore_ascii_case(key))
-                    && normalize_bool_value(value).as_deref() == Some("True")
-            })
-        {
-            return Err(SyncError::ExternalModification(
-                "An external Roblox renderer preference conflicts with this configuration. Review the installation's ClientAppSettings.json before applying.".into(),
-            ));
-        }
         let mut merged = unrelated_keys;
         for (k, v) in &saved.flags {
             merged.insert(k.clone(), Value::String(v.clone()));

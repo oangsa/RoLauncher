@@ -403,16 +403,17 @@ fn safe_sync_preserves_unrelated_keys_detects_conflicts_and_rolls_back_atomicall
 }
 
 #[test]
-fn sync_refuses_a_renderer_conflict_with_an_unowned_file_entry() {
+fn sync_resolves_an_external_renderer_conflict_when_overwrite_is_allowed() {
     let root = temp_dir("ff-renderer-versions");
     let data = temp_dir("ff-renderer-data");
     let version = create_player_version(&root, "version-a");
     let dir = version.join("ClientSettings");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("ClientAppSettings.json");
-    let bytes = br#"{"fflagdebuggraphicsprefervulkan":true,"Unrelated":42}"#;
+    let bytes = br#"{"fflagdebuggraphicsprefervulkan":true,"FFlagDebugGraphicsPreferOpenGL":"True","Unrelated":42}"#;
     std::fs::write(&path, bytes).unwrap();
     let installation = discover_installations_in(&root, Some("version-a"));
+    let backups = FastFlagBackupStore::new(&data);
     let previous = SavedFastFlags::default();
     let mut next = SavedFastFlags {
         sync_enabled: true,
@@ -422,7 +423,7 @@ fn sync_refuses_a_renderer_conflict_with_an_unowned_file_entry() {
     let error = synchronize_client_settings(
         &root,
         &installation,
-        &FastFlagBackupStore::new(&data),
+        &backups,
         &previous,
         &mut next,
         ConflictPolicy::RequireClean,
@@ -430,6 +431,36 @@ fn sync_refuses_a_renderer_conflict_with_an_unowned_file_entry() {
     .unwrap_err();
     assert!(matches!(error, SyncError::ExternalModification(_)));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(backups.list().unwrap().is_empty());
+
+    for policy in [
+        ConflictPolicy::BackupAndMerge,
+        ConflictPolicy::BackupAndReplace,
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        synchronize_client_settings(&root, &installation, &backups, &previous, &mut next, policy)
+            .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "FFlagDebugGraphicsPreferD3D11": "True",
+                "Unrelated": 42,
+            })
+        );
+    }
+    let created = backups.list().unwrap();
+    assert_eq!(created.len(), 2);
+    for backup in created {
+        let snapshot = backups.read(&backup.name).unwrap().disk_raw_base64.unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(snapshot)
+                .unwrap(),
+            bytes
+        );
+    }
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(data);
 }

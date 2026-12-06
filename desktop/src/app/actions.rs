@@ -2141,7 +2141,12 @@ impl RoLauncherApp {
     }
 
     pub fn save_fastflags(&mut self, cx: &mut Context<Self>) {
-        self.save_fastflags_with_policy("require_clean", cx);
+        let policy = if self.fastflags.draft_sync_enabled {
+            "backup_and_merge"
+        } else {
+            "require_clean"
+        };
+        self.save_fastflags_with_policy(policy, cx);
     }
 
     pub fn save_fastflags_with_policy(&mut self, conflict_policy: &str, cx: &mut Context<Self>) {
