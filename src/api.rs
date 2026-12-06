@@ -367,8 +367,9 @@ async fn profile_action(
             .apply_profile(id)
             .map(|v| Json(serde_json::json!(v)))
             .map_err(error),
-        "start" => engine
-            .launch_profile(id)
+        "start" => tokio::task::spawn_blocking(move || engine.launch_profile(id))
+            .await
+            .map_err(|_| error("Profile command was interrupted".into()))?
             .map(|v| Json(serde_json::json!(v)))
             .map_err(error),
         _ => Err(error("Unknown profile action".into())),
@@ -466,23 +467,28 @@ struct StatusView {
     snapshot: Snapshot,
     browser_launch_pending: bool,
     browser_monitor_accounts: Vec<String>,
+    monitor_only_accounts: Vec<String>,
 }
 
 async fn status(State(engine): State<Engine>) -> Json<StatusView> {
+    let observed = engine
+        .latest_resources(false)
+        .filter(|snapshot| !snapshot.stale)
+        .map(|snapshot| snapshot.instances)
+        .unwrap_or_default();
     Json(StatusView {
         snapshot: engine.snapshot(),
         browser_launch_pending: engine.browser_launch_pending(),
-        browser_monitor_accounts: engine
-            .latest_resources(false)
-            .filter(|snapshot| !snapshot.stale)
-            .map_or_else(Vec::new, |snapshot| {
-                snapshot
-                    .instances
-                    .into_iter()
-                    .filter(|instance| instance.is_browser_monitor_only())
-                    .filter_map(|instance| instance.saved_account_id)
-                    .collect()
-            }),
+        browser_monitor_accounts: observed
+            .iter()
+            .filter(|instance| instance.is_browser_monitor_only())
+            .filter_map(|instance| instance.saved_account_id.clone())
+            .collect(),
+        monitor_only_accounts: observed
+            .into_iter()
+            .filter(|instance| instance.is_monitor_only())
+            .filter_map(|instance| instance.saved_account_id)
+            .collect(),
     })
 }
 async fn accounts(State(engine): State<Engine>) -> Json<Vec<crate::model::Account>> {
@@ -647,7 +653,10 @@ async fn resources_events(
             // Hold `lease` inside this stream closure so SSE disconnect releases active sampling.
             let _keep = &lease;
             let snapshot = match item {
-                Ok(snap) => Some(snap),
+                Ok(mut snap) => {
+                    recover.annotate_saved_sessions(&mut snap);
+                    Some(snap)
+                }
                 Err(_) => recover.latest_resources(true),
             };
             let event = snapshot.and_then(|snap| {

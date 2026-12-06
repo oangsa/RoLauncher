@@ -32,6 +32,7 @@ use close_safety::{
     CloseAttempts, ExitReconciliation, ExitScan, resume_verified_handoff, stop_ended_session,
 };
 mod server_selection;
+mod session_validation;
 pub use management::{BulkPatch, ProfileSave};
 
 #[derive(Clone, Debug)]
@@ -214,6 +215,7 @@ struct Inner {
     bot_generation: AtomicU64,
     discord: crate::discord::Discord,
     resources: crate::resources::ResourceMonitor,
+    saved_session_checks: Mutex<HashMap<String, session_validation::SavedSessionCheck>>,
     journal: crate::diagnostics::Journal,
     fastflag_sync_lock: Mutex<()>,
     fastflag_runtime: Mutex<FastFlagRuntimeDiagnostics>,
@@ -357,6 +359,8 @@ const OWNERSHIP_TIMEOUT_ERROR: &str = "Launch tracker has no verified instance. 
 const STARTUP_UNRESOLVED_ERROR: &str = "Roblox did not confirm client startup within the readiness window. Automatic launch is paused while watching for a late client; inspect Roblox or use Stop before retrying";
 const FASTFLAGS_BUSY_WAIT_ERROR: &str =
     "Waiting for the FastFlag configuration operation to finish";
+const MONITOR_ONLY_CONFLICT: &str =
+    "This account already has a Roblox session. Close that session in Roblox before launching.";
 const CONFIGURATION_BUSY_WAIT_ERROR: &str =
     "Waiting for the Client Customization configuration operation to finish";
 const LAUNCH_TARGET_CHANGED_WAIT_ERROR: &str =
@@ -1027,6 +1031,7 @@ impl Engine {
             probe_requested: AtomicBool::new(false),
             discord,
             resources: crate::resources::ResourceMonitor::new(),
+            saved_session_checks: Mutex::new(HashMap::new()),
             journal,
             fastflag_sync_lock: Mutex::new(()),
             fastflag_runtime: Mutex::new(FastFlagRuntimeDiagnostics::default()),
@@ -1367,7 +1372,9 @@ impl Engine {
         &self,
         sustain_demand: bool,
     ) -> Option<crate::resources::ResourceSnapshot> {
-        self.0.resources.latest(sustain_demand)
+        let mut snapshot = self.0.resources.latest(sustain_demand)?;
+        self.annotate_saved_sessions(&mut snapshot);
+        Some(snapshot)
     }
     pub async fn resources_snapshot(
         &self,
@@ -1378,11 +1385,12 @@ impl Engine {
         warmup_cold_delta: bool,
     ) -> crate::resources::ResourceSnapshotResponse {
         let accounts = self.snapshot().accounts;
-        let snapshot = self
+        let mut snapshot = self
             .0
             .resources
             .snapshot_or_refresh(&accounts, sustain_demand, collect_gpu, warmup_cold_delta)
             .await;
+        self.annotate_saved_sessions(&mut snapshot);
         crate::resources::ResourceSnapshotResponse {
             snapshot,
             history: include_history.then(|| self.0.resources.history(history_seconds)),
@@ -1671,6 +1679,13 @@ impl Engine {
             return Err("Unknown command".into());
         }
         let _dispatch = self.0.dispatch_lock.lock().unwrap();
+        let monitor_only = if action == "stop" {
+            Vec::new()
+        } else {
+            let sessions = self.monitor_only_sessions();
+            Self::check_monitor_only_conflict(id, &sessions)?;
+            sessions
+        };
         self.transaction(|s| {
             if bot.is_some_and(|b| {
                 !b.enabled
@@ -1713,7 +1728,10 @@ impl Engine {
             #[cfg(windows)]
             if action != "stop" {
                 self.cleanup_launch_conflict(s, |protected| {
-                    platform::close_startup_background_players(protected, true, true)?;
+                    let protected: Vec<_> = protected.iter().cloned()
+                        .chain(monitor_only.iter().map(|(_, process)| process.clone()))
+                        .collect();
+                    platform::close_startup_background_players(&protected, true, true)?;
                     let deadline = Instant::now() + Duration::from_secs(1);
                     while !self.0.launch_allowed.load(Ordering::Acquire) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(25));
@@ -1868,6 +1886,88 @@ impl Engine {
             s.operations.insert(op.id,op.clone()); Ok(op)
         })
     }
+
+    fn check_monitor_only_conflict(
+        id: &str,
+        sessions: &[(u64, ProcessIdentity)],
+    ) -> Result<(), String> {
+        if sessions
+            .iter()
+            .any(|(user, _)| id.parse::<u64>() == Ok(*user))
+        {
+            return Err(MONITOR_ONLY_CONFLICT.into());
+        }
+        Ok(())
+    }
+
+    fn check_live_session_conflict(&self, id: &str) -> Result<(), String> {
+        Self::check_monitor_only_conflict(id, &self.monitor_only_sessions())
+    }
+
+    fn monitor_only_sessions(&self) -> Vec<(u64, ProcessIdentity)> {
+        #[cfg(windows)]
+        {
+            #[cfg(test)]
+            if self.0.discovery_hook.is_none()
+                || self.0.owned_logs_hook.is_none()
+                || self.0.alive_hook.is_none()
+            {
+                return Vec::new();
+            }
+            let owned = {
+                let s = self.0.state.lock().unwrap();
+                s.database
+                    .accounts
+                    .iter()
+                    .filter_map(|saved| saved.account.process.as_ref())
+                    .chain(
+                        s.database
+                            .retired_launches
+                            .iter()
+                            .filter_map(|old| old.process.as_ref()),
+                    )
+                    .map(|process| (process.pid, process.creation_time.clone()))
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            #[cfg(not(test))]
+            let scan = platform::observe_all_players();
+            #[cfg(test)]
+            let scan = self.0.discovery_hook.as_ref().unwrap()();
+            let Ok(scan) = scan else { return Vec::new() };
+            let targets: Vec<_> = scan
+                .players
+                .into_iter()
+                .filter(|player| !owned.contains(&(player.pid, player.creation_time.clone())))
+                .map(|player| player.identity(Uuid::nil()))
+                .collect();
+            if targets.is_empty() {
+                return Vec::new();
+            }
+            #[cfg(not(test))]
+            let tails = platform::owned_log_tails(&targets);
+            #[cfg(test)]
+            let tails = self.0.owned_logs_hook.as_ref().unwrap()(&targets);
+            let Ok(tails) = tails else {
+                return Vec::new();
+            };
+            let mut tails = self.0.resources.read_player_logs(tails);
+            targets
+                .into_iter()
+                .filter_map(|id| {
+                    let tail = tails.remove(&(id.pid, id.creation_time.clone()))?;
+                    let user = tail.instance_evidence.verified_user_id()?;
+                    #[cfg(not(test))]
+                    let alive = platform::alive(&id);
+                    #[cfg(test)]
+                    let alive = self.0.alive_hook.as_ref().unwrap()(&id);
+                    alive.ok()?.then_some((user, id))
+                })
+                .collect()
+        }
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+
     fn update(
         &self,
         id: &str,
@@ -2460,6 +2560,26 @@ impl Engine {
         if !launch_ready(&account, Utc::now()) {
             return;
         }
+        if (account.status == Status::Backoff
+            || account.last_error.as_deref() == Some(MONITOR_ONLY_CONFLICT))
+            && {
+                let engine = self.clone();
+                let id = account.id.clone();
+                tokio::task::spawn_blocking(move || {
+                    engine.check_live_session_conflict(&id).is_err()
+                })
+                .await
+                .unwrap_or(false)
+            }
+        {
+            let _ = self.update(&account.id, account.generation, |current| {
+                if launch_ready(current, Utc::now()) {
+                    current.next_retry = Some(Utc::now() + ChronoDuration::seconds(5));
+                    current.last_error = Some(MONITOR_ONLY_CONFLICT.into());
+                }
+            });
+            return;
+        }
         let snap = self.snapshot();
         if !snap.active_multi_instance
             && snap.accounts.iter().any(|a| {
@@ -2825,6 +2945,7 @@ impl Engine {
                     | Some(LAUNCH_TARGET_CHANGED_WAIT_ERROR)
                     | Some(LAUNCH_TARGET_UPDATED_WAIT_ERROR)
                     | Some(FASTFLAGS_LAUNCH_WARNING)
+                    | Some(MONITOR_ONLY_CONFLICT)
             ) {
                 a.last_error = None;
             }
@@ -2857,10 +2978,12 @@ impl Engine {
                 Ok(current)
             }
         };
-        let current_account = match prepared {
+        let mut current_account = match prepared {
             Ok(acc) => acc,
             Err(_) => return,
         };
+        // Keep the original queue intent so a dispatch deferral can restore backoff.
+        current_account.status = account.status.clone();
         #[cfg(test)]
         if let Some(hook) = &self.0.pre_dispatch_hook {
             hook(&account.id, current_account.generation, &tracker);
@@ -3082,7 +3205,7 @@ impl Engine {
         generation: Uuid,
         tracker: &str,
         operation_id: Option<Uuid>,
-        defer_message: Option<&'static str>,
+        defer: Option<(&'static str, Status)>,
     ) -> Result<(), String> {
         let context = serde_json::json!({
             "account_id": account_id.parse::<u64>().ok(),
@@ -3130,12 +3253,17 @@ impl Engine {
                 if clear_tracker {
                     account.tracker = None;
                     account.ownership_deadline = None;
-                    if let Some(msg) = defer_message {
-                        account.next_retry = Some(Utc::now() + ChronoDuration::seconds(1));
-                        account.last_error = Some(msg.into());
+                    if let Some((msg, _)) = defer.as_ref() {
+                        let delay = if *msg == MONITOR_ONLY_CONFLICT { 5 } else { 1 };
+                        account.next_retry = Some(Utc::now() + ChronoDuration::seconds(delay));
+                        account.last_error = Some((*msg).into());
                     }
                     if account.desired_running && account.status == Status::Launching {
-                        account.status = if state.network_suspended {
+                        account.status = if state.network_suspended
+                            || defer
+                                .as_ref()
+                                .is_some_and(|(_, status)| *status == Status::Backoff)
+                        {
                             Status::Backoff
                         } else {
                             Status::Queued
@@ -3195,6 +3323,7 @@ impl Engine {
             "configuration_busy" => Some(CONFIGURATION_BUSY_WAIT_ERROR),
             "launch_target_mode_changed" => Some(LAUNCH_TARGET_CHANGED_WAIT_ERROR),
             "launch_target_updated" => Some(LAUNCH_TARGET_UPDATED_WAIT_ERROR),
+            "monitor_only_session_active" => Some(MONITOR_ONLY_CONFLICT),
             _ => None,
         };
         if let Some(tracker) = account.tracker.as_deref() {
@@ -3203,7 +3332,7 @@ impl Engine {
                 account.generation,
                 tracker,
                 account.operation_id,
-                defer_message,
+                defer_message.map(|message| (message, account.status.clone())),
             )
             .map_err(|error| {
                 format!("Launch cancelled before dispatch: reservation cleanup failed: {error}")
@@ -3399,6 +3528,15 @@ impl Engine {
             drop(fastflags_guard);
             drop(customization_guard);
             return self.handle_launch_cancellation(account, wait_ms, reason, is_shutdown);
+        }
+
+        if self.check_live_session_conflict(&account.id).is_err() {
+            return self.handle_launch_cancellation(
+                account,
+                wait_ms,
+                "monitor_only_session_active",
+                false,
+            );
         }
 
         if let Err(reason) = self.revalidate_prepared_launch_target(prepared) {

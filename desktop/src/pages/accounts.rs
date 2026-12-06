@@ -412,10 +412,17 @@ pub fn render(
                 .snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.browser_monitor_accounts.contains(&acct.id));
-            let browser_monitor_only =
-                browser_session && !acct.desired_running && acct.process.is_none();
-            let err_text = if browser_monitor_only {
+            let monitor_only_session = browser_session
+                || app
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.monitor_only_accounts.contains(&acct.id));
+            let monitor_only =
+                monitor_only_session && !acct.desired_running && acct.process.is_none();
+            let err_text = if monitor_only && browser_session {
                 "Browser session · Monitor only".into()
+            } else if monitor_only {
+                "Player session · Monitor only".into()
             } else {
                 format_waiting_detail_with_lifecycle(acct, lifecycle, network_suspended, now)
             };
@@ -589,7 +596,7 @@ pub fn render(
                         .items_center()
                         .gap(px(4.0))
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(if retryable {
+                        .when(!monitor_only_session, |actions| actions.child(if retryable {
                             icon_button(
                                 ("acct-row-retry", idx), "\u{e777}", "Retry this account",
                                 ButtonVariant::Subtle,
@@ -613,8 +620,8 @@ pub fn render(
                                     this.run_account_command(&aid_start, "start", cx);
                                 }),
                             )
-                        })
-                        .when(!browser_monitor_only, |actions| actions.child(icon_button(
+                        }))
+                        .when(!monitor_only, |actions| actions.child(icon_button(
                                 ("acct-row-stop", idx), "\u{e71a}", "Stop this account",
                             ButtonVariant::Subtle,
                             busy,
@@ -624,8 +631,8 @@ pub fn render(
                             on_action(cx, move |this, _w, cx| {
                                 this.run_account_command(&aid_stop, "stop", cx);
                             }),
-                        ))
-                        .child(icon_button(
+                        )))
+                        .when(!monitor_only_session, |actions| actions.child(icon_button(
                                 ("acct-row-restart", idx), "\u{e777}", "Restart this account",
                             ButtonVariant::Subtle,
                             busy,

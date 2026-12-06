@@ -212,6 +212,7 @@ pub fn parse_event(line: &str) -> Option<LogEvent> {
     })
 }
 
+#[derive(Clone)]
 pub struct Tail {
     pub path: PathBuf,
     pub offset: u64,
@@ -309,6 +310,10 @@ impl Tail {
     pub(crate) fn matches_file(&self, file_id: (u32, u64)) -> bool {
         self.file_id == file_id
     }
+    #[cfg(windows)]
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        self.path == other.path && self.file_id == other.file_id
+    }
     pub fn read_events(&mut self) -> std::io::Result<Vec<LogEvent>> {
         let mut f = File::open(&self.path)?;
         #[cfg(windows)]
@@ -331,6 +336,10 @@ impl Tail {
             self.offset = length.saturating_sub(256 * 1024);
             self.pending.clear();
             self.discard_line = true;
+            self.instance_evidence = InstanceLogEvidence {
+                ambiguous_user: self.instance_evidence.ambiguous_user,
+                ..Default::default()
+            };
         }
         f.seek(SeekFrom::Start(self.offset))?;
         let previous = self.pending.len();

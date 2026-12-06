@@ -12,7 +12,7 @@ use crate::bootstrapper::download::{cache_stats, clear_cache};
 use crate::bootstrapper::error::{BootstrapperError, ErrorKind};
 use crate::bootstrapper::installation::ManagedLayout;
 use crate::bootstrapper::integrity::{AuthenticodePolicy, verify_installation_files};
-use crate::bootstrapper::lifecycle::launch_player_executable;
+use crate::bootstrapper::lifecycle::launch_player_executable_observed;
 #[cfg(windows)]
 use crate::bootstrapper::official_updater::{self, OfficialUpdater};
 #[cfg(windows)]
@@ -2349,6 +2349,12 @@ impl Engine {
 
         #[cfg(test)]
         let hook = self.0.protocol_launch_hook.lock().unwrap().clone();
+        let launch = || {
+            launch_player_executable_observed(exe, &uri, |spawned| {
+                self.0.resources.record_browser_dispatch(&spawned);
+                spawned
+            })
+        };
         #[cfg(test)]
         let res = if let Some(hook) = &hook {
             hook(exe, &uri).map(|pid| crate::bootstrapper::lifecycle::SpawnedPlayer {
@@ -2357,10 +2363,10 @@ impl Engine {
                 creation_time: None,
             })
         } else {
-            launch_player_executable(exe, &uri)
+            launch()
         };
         #[cfg(not(test))]
-        let res = launch_player_executable(exe, &uri);
+        let res = launch();
 
         if let Ok(spawned) = &res {
             let now = self.now();
@@ -2376,11 +2382,6 @@ impl Engine {
             });
             coordinator.next_allowed_at = now + self.0.launch_spacing;
             drop(coordinator);
-            if let Some(creation_time) = &spawned.creation_time {
-                self.0
-                    .resources
-                    .record_browser_dispatch(spawned.pid, creation_time);
-            }
             self.0.wake.notify_waiters();
             self.0.journal.record(
                 "protocol_launch_dispatched",

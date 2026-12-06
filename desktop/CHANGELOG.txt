@@ -5,7 +5,7 @@
 - Added Roblox browser registration to fresh setup with an option to restore the previous registration.
 - Verify directly launched Players sooner and show when they are still connecting.
 - Show all verified Players in Resource Monitor, including unlinked Players and browser sessions.
-- Show recognized browser sessions alongside saved accounts with monitor-only access and no automatic rejoin.
+- Show recognized browser sessions alongside saved accounts with saved sign-in status and protection against duplicate launches.
 - Added graphics presets and allowlisted FastFlag controls, including Gray Sky and Pause Voxel Lighting.
 - Added FastFlag search, validated JSON import and export, and quarantine for unsupported flags.
 - Added opt-in ClientSettings sync with backups, external-edit detection, and restoration.

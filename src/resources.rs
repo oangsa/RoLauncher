@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify, broadcast};
 
 mod instances;
-pub use instances::{InstanceAggregates, PlayerInstanceResource};
+pub use instances::{InstanceAggregates, PlayerInstanceResource, SavedSessionValidity};
 
 pub const ACTIVE_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 pub const HISTORY_CAPACITY: usize = 60;
@@ -459,13 +459,16 @@ impl ResourceMonitor {
             .await
     }
 
-    pub(crate) fn record_browser_dispatch(&self, pid: u32, creation_time: &str) {
+    pub(crate) fn record_browser_dispatch(
+        &self,
+        spawned: &crate::bootstrapper::lifecycle::SpawnedPlayer,
+    ) {
         self.inner
             .state
             .write()
             .unwrap()
             .instances
-            .browser_dispatch(pid, creation_time);
+            .browser_dispatch(spawned);
         self.inner.wake.notify_one();
     }
 
@@ -746,6 +749,8 @@ impl ResourceMonitor {
                 .then_with(|| a.account_id.cmp(&b.account_id))
         });
 
+        #[cfg(windows)]
+        state.instances.resolve_browser_successors(scan, now_mono);
         let mut observed = HashSet::new();
         let instances: Vec<_> = scan
             .instances

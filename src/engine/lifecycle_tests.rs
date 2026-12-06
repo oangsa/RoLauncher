@@ -8,6 +8,120 @@ use axum::{
 use std::sync::atomic::AtomicUsize;
 
 #[cfg(windows)]
+#[tokio::test]
+async fn monitor_only_account_blocks_commands_profiles_and_recovery_until_verified_exit() {
+    let (mut engine, path) = super::tests::fixture(2);
+    let observation = Arc::new(AtomicUsize::new(0));
+    let discovered = observation.clone();
+    let log = path.join("browser-fixture.log");
+    std::fs::write(
+        &log,
+        concat!(
+            "[FLog::GameJoinLoadTime] Report game_join_loadtime: userid:1,\n",
+            "[FLog::Network] Connection accepted\n"
+        ),
+    )
+    .unwrap();
+    let inner = Arc::get_mut(&mut engine.0).unwrap();
+    inner.discovery_hook = Some(Arc::new(move || {
+        let phase = discovered.load(Ordering::SeqCst);
+        let mut scan = platform::ProcessScan::default();
+        if phase != 3 {
+            scan.players.push(platform::Player {
+                pid: 7100,
+                creation_time: if phase == 2 { "200" } else { "100" }.into(),
+                tracker: String::new(),
+            });
+        }
+        Ok(scan)
+    }));
+    inner.owned_logs_hook = Some(Arc::new(move |targets| {
+        Ok(targets
+            .iter()
+            .filter(|target| target.creation_time == "100")
+            .map(|target| {
+                (
+                    (target.pid, target.creation_time.clone()),
+                    crate::logs::Tail::new(log.clone(), false).unwrap(),
+                )
+            })
+            .collect())
+    }));
+    let liveness = observation.clone();
+    inner.alive_hook = Some(Arc::new(move |_| Ok(liveness.load(Ordering::SeqCst) == 0)));
+
+    let target = engine.snapshot().accounts[0].target.clone().unwrap();
+    let generation = engine.snapshot().accounts[0].generation;
+    engine
+        .update("1", generation, |account| {
+            account.desired_running = true;
+            account.auto_recovery = true;
+            account.status = Status::Backoff;
+            account.next_retry = Some(Utc::now());
+            account.failures = 2;
+        })
+        .unwrap();
+    for action in ["start", "retry", "restart"] {
+        assert_eq!(
+            engine.command("1", action).unwrap_err(),
+            MONITOR_ONLY_CONFLICT
+        );
+    }
+    // GPUI bulk commands submit one Start per selected account through this path.
+    let outcomes = ["1", "2"].map(|id| engine.command(id, "start"));
+    assert_eq!(outcomes[0].as_ref().unwrap_err(), MONITOR_ONLY_CONFLICT);
+    assert!(outcomes[1].is_ok());
+    let profile = engine
+        .save_profile(ProfileSave {
+            id: None,
+            name: "Test profile".into(),
+            account_ids: vec!["1".into(), "2".into()],
+        })
+        .unwrap();
+    let results = engine.launch_profile(profile.id).unwrap();
+    assert_eq!(results[0].error.as_deref(), Some(MONITOR_ONLY_CONFLICT));
+    assert!(results[1].operation.is_some());
+
+    engine
+        .launch_one(engine.snapshot().accounts.remove(0))
+        .await;
+    let waiting = engine.snapshot().accounts.remove(0);
+    assert_eq!(waiting.status, Status::Backoff);
+    assert_eq!(waiting.last_error.as_deref(), Some(MONITOR_ONLY_CONFLICT));
+    assert_eq!(waiting.failures, 2);
+    assert!(waiting.desired_running && waiting.auto_recovery);
+    assert!(waiting.process.is_none() && waiting.close_intent.is_none());
+
+    engine
+        .update("1", generation, |account| {
+            account.status = Status::Launching;
+            account.tracker = Some("5000123".into());
+        })
+        .unwrap();
+    let mut reserved = engine.snapshot().accounts.remove(0);
+    reserved.status = Status::Backoff;
+    let error = engine
+        .submit_launch(&reserved, &target, || {
+            panic!("matching external session reached OS dispatch")
+        })
+        .unwrap_err();
+    assert!(error.contains("monitor_only_session_active"));
+    let deferred = engine.snapshot().accounts.remove(0);
+    assert_eq!(deferred.status, Status::Backoff);
+    assert!(deferred.tracker.is_none());
+
+    observation.store(1, Ordering::SeqCst); // Exited after the process/log observation.
+    assert!(engine.check_live_session_conflict("1").is_ok());
+    observation.store(2, Ordering::SeqCst); // Same PID without the same birth stamp.
+    assert!(engine.check_live_session_conflict("1").is_ok());
+    observation.store(3, Ordering::SeqCst);
+    assert!(engine.command("1", "restart").is_ok());
+    assert!(engine.snapshot().accounts[0].auto_recovery);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[cfg(windows)]
 #[test]
 fn direct_receipt_binds_exact_process_to_current_authorized_operation() {
     use std::os::windows::process::CommandExt;

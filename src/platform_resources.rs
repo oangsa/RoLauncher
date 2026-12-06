@@ -512,6 +512,9 @@ fn sample_resources_with(
                 };
                 Some(super::NativePlayerSample {
                     install_mode: player_install_mode(&executable),
+                    parent_pid: scan.parents.get(&player.pid).copied().filter(|_| {
+                        player.creation_time.parse::<u64>().is_ok_and(|birth| birth <= now_100ns)
+                    }),
                     player,
                     executable,
                     counters,

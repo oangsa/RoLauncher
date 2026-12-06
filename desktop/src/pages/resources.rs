@@ -402,10 +402,21 @@ pub fn render(
                 "saved_account" => "Saved account",
                 _ => "Origin unknown",
             };
+            let session = match instance.saved_session_validity.as_deref() {
+                Some("valid") => "Saved sign-in valid",
+                Some("expired") => "Saved sign-in expired",
+                Some("unchecked") => "Saved sign-in unchecked",
+                Some("unavailable") => "Saved sign-in unavailable",
+                _ => "",
+            };
             crate::domain::models::ManagedInstanceResource {
                 account_id: instance.saved_account_id.clone().unwrap_or_default(),
                 display_name: owned.map_or(username, |account| account.display_name.clone()),
-                username: format!("{origin} · {mode}"),
+                username: if session.is_empty() {
+                    format!("{origin} · {mode}")
+                } else {
+                    format!("{origin} · {mode} · {session}")
+                },
                 account_status: owned.map_or_else(
                     || "monitor_only".into(),
                     |account| account.account_status.clone(),

@@ -18,6 +18,14 @@ pub struct SpawnedPlayer {
 /// # Errors
 /// Returns an error for an unsafe target or if Windows rejects the launch.
 pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<SpawnedPlayer, String> {
+    launch_player_executable_observed(exe_path, uri, |spawned| spawned)
+}
+
+pub(crate) fn launch_player_executable_observed<T>(
+    exe_path: &Path,
+    uri: &str,
+    observe: impl FnOnce(SpawnedPlayer) -> T,
+) -> Result<T, String> {
     if is_reparse_or_symlink(exe_path) || !exe_path.is_file() {
         return Err("Managed Roblox Player executable is missing or unsafe.".to_string());
     }
@@ -62,10 +70,11 @@ pub fn launch_player_executable(exe_path: &Path, uri: &str) -> Result<SpawnedPla
     let creation_time = crate::platform::spawned_player_creation_time(&child);
     #[cfg(not(windows))]
     let creation_time = None;
-    drop(child);
-    Ok(SpawnedPlayer {
+    let result = observe(SpawnedPlayer {
         pid,
         executable: canon,
         creation_time,
-    })
+    });
+    drop(child);
+    Ok(result)
 }

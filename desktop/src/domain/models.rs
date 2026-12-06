@@ -198,6 +198,8 @@ pub struct Snapshot {
     pub browser_launch_pending: bool,
     #[serde(default)]
     pub browser_monitor_accounts: Vec<String>,
+    #[serde(default)]
+    pub monitor_only_accounts: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub accounts: Vec<Account>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -423,6 +425,7 @@ pub struct PlayerInstanceResource {
     pub install_mode: Option<String>,
     pub username: Option<String>,
     pub saved_account_id: Option<String>,
+    pub saved_session_validity: Option<String>,
     pub lifecycle_owned: bool,
     pub connected: Option<bool>,
     pub availability: String,

@@ -90,6 +90,7 @@ pub struct NativeResourceScan {
 #[derive(Clone, Debug)]
 pub struct NativePlayerSample {
     pub player: Player,
+    pub parent_pid: Option<u32>,
     pub executable: PathBuf,
     pub install_mode: Option<crate::bootstrapper::InstallMode>,
     pub counters: NativeProcessCounters,
@@ -407,6 +408,12 @@ mod imp {
         }
         pub fn clean_exit(&self) -> Option<bool> {
             self.exit_info().map(|info| info.clean)
+        }
+        pub(crate) fn exit_time(&self) -> Option<u64> {
+            if unsafe { WaitForSingleObject(self.0.0, 0) } != WAIT_OBJECT_0 {
+                return None;
+            }
+            process_times(self.0.0).ok().map(|(_, exit)| exit)
         }
         pub fn alive(&self, identity: &ProcessIdentity) -> Result<bool, String> {
             if identity != &self.1 {
