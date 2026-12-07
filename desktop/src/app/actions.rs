@@ -2201,8 +2201,13 @@ impl RoLauncherApp {
                 app.busy = false;
                 match res {
                     Ok(view) => {
+                        let message = if view.sync_status.running_roblox_count > 0 {
+                            "FastFlags reset. Restart running Roblox clients to load the change."
+                        } else {
+                            "FastFlags reset."
+                        };
                         app.apply_fastflags_view(view, true, cx);
-                        app.show_info("FastFlags reset to Roblox defaults.", Some(5), cx);
+                        app.show_info(message, Some(5), cx);
                     }
                     Err(err) => app.show_error(err, cx),
                 }
