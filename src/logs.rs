@@ -4,6 +4,10 @@ use std::{
     path::PathBuf,
 };
 
+const READ_CHUNK_BYTES: u64 = 256 * 1024;
+#[cfg(windows)]
+const PRESENCE_SCAN_BYTES: u64 = 8 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     Connected,
@@ -388,7 +392,44 @@ impl Tail {
         self.path == other.path && self.file_id == other.file_id
     }
     pub fn read_events(&mut self) -> std::io::Result<Vec<LogEvent>> {
-        let mut f = File::open(&self.path)?;
+        let (mut file, length) = self.open_log()?;
+        // Recovery needs recent signals, even if that means skipping over older data.
+        // Discard the first partial line so embedded tags cannot become authoritative.
+        if length.saturating_sub(self.offset) > READ_CHUNK_BYTES {
+            self.offset = length.saturating_sub(READ_CHUNK_BYTES);
+            self.pending.clear();
+            self.discard_line = true;
+            self.instance_evidence = InstanceLogEvidence {
+                ambiguous_user: self.instance_evidence.ambiguous_user,
+                ..Default::default()
+            };
+        }
+        file.seek(SeekFrom::Start(self.offset))?;
+        self.read_event_chunk(&mut file, READ_CHUNK_BYTES)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn read_experience(&mut self) -> std::io::Result<Option<(u64, i64)>> {
+        let (mut file, length) = self.open_log()?;
+        let end = length.min(self.offset.saturating_add(PRESENCE_SCAN_BYTES));
+        file.seek(SeekFrom::Start(self.offset))?;
+        // Replay in order because the join may be anywhere in the verified log.
+        // Wait until this snapshot is caught up before publishing a historical join.
+        while self.offset < end {
+            let previous = self.offset;
+            self.read_event_chunk(&mut file, (end - previous).min(READ_CHUNK_BYTES))?;
+            if self.offset == previous {
+                return Ok(None);
+            }
+        }
+        Ok(self
+            .instance_evidence
+            .experience
+            .filter(|_| self.offset == length))
+    }
+
+    fn open_log(&mut self) -> std::io::Result<(File, u64)> {
+        let f = File::open(&self.path)?;
         #[cfg(windows)]
         if windows_file_id(&f)? != self.file_id {
             return Err(std::io::Error::other(
@@ -402,21 +443,12 @@ impl Tail {
             self.discard_line = false;
             self.instance_evidence = InstanceLogEvidence::default();
         }
-        // Current state matters more than replaying megabytes of old game output.
-        // Drop the partial first line after a seek so embedded tags cannot become authoritative.
-        let skipped = length.saturating_sub(self.offset) > 256 * 1024;
-        if skipped {
-            self.offset = length.saturating_sub(256 * 1024);
-            self.pending.clear();
-            self.discard_line = true;
-            self.instance_evidence = InstanceLogEvidence {
-                ambiguous_user: self.instance_evidence.ambiguous_user,
-                ..Default::default()
-            };
-        }
-        f.seek(SeekFrom::Start(self.offset))?;
+        Ok((f, length))
+    }
+
+    fn read_event_chunk(&mut self, file: &mut File, limit: u64) -> std::io::Result<Vec<LogEvent>> {
         let previous = self.pending.len();
-        f.take(256 * 1024).read_to_end(&mut self.pending)?;
+        file.take(limit).read_to_end(&mut self.pending)?;
         self.offset += (self.pending.len() - previous) as u64;
         if self.discard_line {
             if let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
@@ -458,7 +490,7 @@ impl Tail {
             }
             self.pending.drain(..=end);
         }
-        if self.pending.len() > 256 * 1024 {
+        if self.pending.len() as u64 > READ_CHUNK_BYTES {
             self.pending.clear();
             // Keep discarding across reads until this oversized line ends.
             self.discard_line = true;
@@ -492,6 +524,39 @@ pub fn timestamp(line: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn presence_recovers_a_join_before_the_log_backlog() {
+        use std::io::Write;
+
+        let path = std::env::temp_dir().join(format!("presence-{}.log", uuid::Uuid::new_v4()));
+        let mut log = File::create(&path).unwrap();
+        writeln!(
+            log,
+            "2026-12-06T00:00:00Z,1,2,3 [FLog::Output] ! Joining game '00000000-0000-4000-8000-000000000001' place 42 at 127.0.0.1\n\
+             2026-12-06T00:00:01Z,1,2,3 [FLog::Network] serverId: 127.0.0.1|123"
+        )
+        .unwrap();
+        let noise = format!("[FLog::Output] {}\n", "x".repeat(1024));
+        for _ in 0..(PRESENCE_SCAN_BYTES as usize / noise.len() + 1) {
+            log.write_all(noise.as_bytes()).unwrap();
+        }
+
+        let mut tail = Tail::new(path.clone(), false).unwrap();
+        let while_replaying = tail.read_experience().unwrap();
+        let experience = tail.read_experience().unwrap();
+        for _ in 0..300 {
+            log.write_all(noise.as_bytes()).unwrap();
+        }
+        writeln!(log, "[FLog::SingleSurfaceApp] leaveUGCGameInternal").unwrap();
+        let after_leaving = tail.read_experience().unwrap();
+        drop(log);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(while_replaying, None);
+        assert_eq!(experience, Some((42, 1_796_515_201)));
+        assert_eq!(after_leaving, None);
+    }
 
     #[test]
     fn presence_tracks_confirmed_experiences_until_player_leaves() {

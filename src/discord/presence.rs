@@ -47,11 +47,8 @@ pub(crate) async fn run(engine: Engine) {
         if !engine.discord_presence_enabled() {
             continue;
         }
-        refresh_player_logs(&mut tails).await;
-        let Some(app_id) = application_id(
-            current_experience(&tails).is_some(),
-            engine.desktop_running(),
-        ) else {
+        let current = refresh_player_logs(&mut tails).await;
+        let Some(app_id) = application_id(current.is_some(), engine.desktop_running()) else {
             continue;
         };
         if let Ok(Ok(pipe)) = timeout(IPC_TIMEOUT, connect(app_id)).await {
@@ -107,18 +104,13 @@ fn application_id(in_game: bool, desktop_running: bool) -> Option<&'static str> 
     }
 }
 
-fn current_experience(tails: &PlayerLogs) -> Option<(u64, i64)> {
-    tails
-        .values()
-        .filter_map(|tail| tail.instance_evidence.experience)
-        .max_by_key(|&(place, started)| (started, place))
-}
-
-async fn refresh_player_logs(tails: &mut PlayerLogs) {
+async fn refresh_player_logs(tails: &mut PlayerLogs) -> Option<(u64, i64)> {
     let previous = std::mem::take(tails);
-    *tails = tokio::task::spawn_blocking(move || read_player_logs(previous))
+    let (updated, latest) = tokio::task::spawn_blocking(move || read_player_logs(previous))
         .await
         .unwrap_or_default();
+    *tails = updated;
+    latest
 }
 
 async fn publish(
@@ -158,8 +150,7 @@ async fn publish(
                         return Ok(());
                     }
 
-                    refresh_player_logs(tails).await;
-                    let current = current_experience(tails);
+                    let current = refresh_player_logs(tails).await;
                     if application_id(current.is_some(), engine.desktop_running()) != Some(app_id) {
                         if published.is_some() {
                             update_activity(&mut writer, None).await?;
@@ -226,9 +217,9 @@ async fn publish(
     }
 }
 
-fn read_player_logs(mut previous: PlayerLogs) -> PlayerLogs {
+fn read_player_logs(mut previous: PlayerLogs) -> (PlayerLogs, Option<(u64, i64)>) {
     let Ok(scan) = platform::observe_monitor_players() else {
-        return PlayerLogs::new();
+        return (PlayerLogs::new(), None);
     };
     let players: Vec<_> = scan
         .players
@@ -236,15 +227,23 @@ fn read_player_logs(mut previous: PlayerLogs) -> PlayerLogs {
         .map(|player| player.identity(uuid::Uuid::nil()))
         .collect();
     let Ok(mut verified) = platform::owned_log_tails(&players) else {
-        return PlayerLogs::new();
+        return (PlayerLogs::new(), None);
     };
+    let mut latest = None;
     verified.retain(|key, tail| {
         if let Some(old_tail) = previous.remove(key).filter(|old| old.same_file(tail)) {
             *tail = old_tail;
         }
-        tail.read_events().is_ok()
+        let Ok(experience) = tail.read_experience() else {
+            return false;
+        };
+        latest = latest
+            .into_iter()
+            .chain(experience)
+            .max_by_key(|&(place, started)| (started, place));
+        true
     });
-    verified
+    (verified, latest)
 }
 
 fn experience_activity(place: u64, started: i64, name: &str, icon: Option<&str>) -> Value {
