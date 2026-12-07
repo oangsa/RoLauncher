@@ -1,5 +1,9 @@
 # Changelog
 
+## [3.0.1] — 2026-12-07
+
+- Fixed Discord Rich Presence staying on RoLauncher when an active Roblox game's join was earlier in a large log.
+
 ## [3.0.0] — 2026-12-07
 
 - Added a native Roblox bootstrapper with verified downloads, Managed updates, repair, and a download cache.
