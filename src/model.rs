@@ -175,7 +175,7 @@ impl Target {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
-    /// Windows FILETIME or Linux boot ID/start ticks; text preserves integer precision.
+    /// Windows FILETIME; text preserves integer precision.
     pub creation_time: String,
     pub tracker: String,
     pub generation: Uuid,
@@ -369,6 +369,13 @@ pub struct Database {
     pub update_repository: String,
     #[serde(default)]
     pub include_beta_updates: bool,
+    #[serde(default)]
+    pub fastflags: crate::fastflags::SavedFastFlags,
+    #[serde(default)]
+    pub customization: crate::customization::SavedCustomization,
+    // Upgrades and restored backups retain the partial or missing legacy client selection.
+    #[serde(default = "crate::bootstrapper::SavedBootstrapperConfig::legacy")]
+    pub bootstrapper: crate::bootstrapper::SavedBootstrapperConfig,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RetiredLaunch {

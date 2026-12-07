@@ -29,7 +29,7 @@ impl AppearancePreference {
         }
     }
 
-    /// Canonical lowercase storage key matching WinUI `appearance.txt`.
+    /// Canonical lowercase storage key in `appearance.txt`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",

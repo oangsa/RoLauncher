@@ -1,5 +1,4 @@
 use crate::model::ProcessIdentity;
-#[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -40,6 +39,7 @@ pub struct ProcessExitInfo {
     pub clean: bool,
     pub exit_code: Option<u32>,
     pub lifetime_ms: Option<u64>,
+    pub observation_delay_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -84,12 +84,60 @@ pub struct NativeResourceScan {
     pub gpu: NativeGpuReading,
     pub unmanaged_processes: Option<usize>,
     pub inaccessible_processes: Option<usize>,
+    pub instances: Vec<NativePlayerSample>,
 }
 
-/// Windows uses the installed protocol; Linux isolates Sober by saved account.
-#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Debug)]
+pub struct NativePlayerSample {
+    pub player: Player,
+    pub parent_pid: Option<u32>,
+    pub executable: PathBuf,
+    pub install_mode: Option<crate::bootstrapper::InstallMode>,
+    pub counters: NativeProcessCounters,
+}
+
+/// Launches the installed Roblox protocol for the account's request.
 pub fn launch_for(uri: &str, _account_id: &str) -> Result<(), String> {
     launch(uri)
+}
+
+static MANAGED_VERSIONS_ROOT: std::sync::RwLock<Option<std::path::PathBuf>> =
+    std::sync::RwLock::new(None);
+static VERIFIED_EXTERNAL_PLAYER: std::sync::RwLock<Option<std::path::PathBuf>> =
+    std::sync::RwLock::new(None);
+
+/// Registers the RoLauncher-managed Roblox `Versions` directory for read-only process verification.
+pub fn register_managed_versions_root(root: Option<std::path::PathBuf>) {
+    if let Ok(mut guard) = MANAGED_VERSIONS_ROOT.write() {
+        *guard = root;
+    }
+}
+
+pub(crate) fn registered_managed_versions_root() -> Option<std::path::PathBuf> {
+    MANAGED_VERSIONS_ROOT.read().ok().and_then(|g| g.clone())
+}
+
+#[cfg(not(test))]
+pub(crate) fn register_verified_external_player(executable: Option<std::path::PathBuf>) {
+    if let Ok(mut guard) = VERIFIED_EXTERNAL_PLAYER.write() {
+        *guard = executable.and_then(|path| path.canonicalize().ok());
+    }
+}
+
+#[cfg(windows)]
+fn registered_external_player_matches(path: &std::path::Path) -> bool {
+    VERIFIED_EXTERNAL_PLAYER
+        .read()
+        .ok()
+        .is_some_and(|selected| {
+            selected.as_ref().is_some_and(|selected| {
+                path.canonicalize().is_ok_and(|actual| {
+                    actual
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&selected.to_string_lossy())
+                })
+            })
+        })
 }
 
 pub fn tracker_from_command_line(cmd: &str) -> Option<String> {
@@ -123,7 +171,7 @@ pub fn tracker_from_command_line(cmd: &str) -> Option<String> {
 
 // Preserve argument boundaries, including Windows backslash/quote escaping. Reject
 // malformed quoting rather than extracting authority from a partial argument.
-fn command_arguments(cmd: &str) -> Option<Vec<String>> {
+pub(crate) fn command_arguments(cmd: &str) -> Option<Vec<String>> {
     if cmd.contains('\0') {
         return None;
     }
@@ -215,6 +263,40 @@ mod imp {
     }
     fn process_time(handle: HANDLE) -> Result<String, String> {
         Ok(process_times(handle)?.0.to_string())
+    }
+
+    pub(crate) fn spawned_player_creation_time(child: &std::process::Child) -> Option<String> {
+        use std::os::windows::io::AsRawHandle;
+
+        process_time(child.as_raw_handle() as HANDLE).ok()
+    }
+
+    pub(crate) fn verify_spawned_player(
+        spawned: &crate::bootstrapper::lifecycle::SpawnedPlayer,
+        tracker: &str,
+    ) -> Option<Player> {
+        let creation_time = spawned.creation_time.as_ref()?;
+        let handle =
+            process_handle(spawned.pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE).ok()?;
+        if !same_session(spawned.pid)
+            || process_time(handle.0).ok()? != *creation_time
+            || unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_TIMEOUT
+        {
+            return None;
+        }
+        let actual = image_path(handle.0)?.canonicalize().ok()?;
+        if !actual
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&spawned.executable.to_string_lossy())
+            || unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_TIMEOUT
+        {
+            return None;
+        }
+        Some(Player {
+            pid: spawned.pid,
+            creation_time: creation_time.clone(),
+            tracker: tracker.to_owned(),
+        })
     }
     fn process_times(handle: HANDLE) -> Result<(u64, u64), String> {
         let mut created: FILETIME = unsafe { std::mem::zeroed() };
@@ -310,17 +392,28 @@ mod imp {
             {
                 return None;
             }
-            let lifetime_ms = process_times(self.0.0)
-                .ok()
-                .and_then(|(start, exit)| exit.checked_sub(start).map(|ticks| ticks / 10_000));
+            let times = process_times(self.0.0).ok();
+            let lifetime_ms =
+                times.and_then(|(start, exit)| exit.checked_sub(start).map(|ticks| ticks / 10_000));
             Some(ProcessExitInfo {
                 clean: code == 0,
                 exit_code: Some(code),
                 lifetime_ms,
+                observation_delay_ms: times.and_then(|(_, exit)| {
+                    system_now_100ns()
+                        .checked_sub(exit)
+                        .map(|ticks| ticks / 10_000)
+                }),
             })
         }
         pub fn clean_exit(&self) -> Option<bool> {
             self.exit_info().map(|info| info.clean)
+        }
+        pub(crate) fn exit_time(&self) -> Option<u64> {
+            if unsafe { WaitForSingleObject(self.0.0, 0) } != WAIT_OBJECT_0 {
+                return None;
+            }
+            process_times(self.0.0).ok().map(|(_, exit)| exit)
         }
         pub fn alive(&self, identity: &ProcessIdentity) -> Result<bool, String> {
             if identity != &self.1 {
@@ -512,6 +605,10 @@ mod imp {
         }
         Ok(visible)
     }
+    #[cfg(test)]
+    pub(crate) fn test_player_has_visible_window(pid: u32) -> bool {
+        visible_processes().is_ok_and(|visible| visible.contains(&pid))
+    }
     pub fn startup_launch_conflict() -> Result<bool, String> {
         startup_launch_conflict_named("ROBLOX_singletonMutex")
     }
@@ -559,6 +656,13 @@ mod imp {
         close_startup_background_players_at(
             protected,
             &PathBuf::from(local).join("Roblox").join("Versions"),
+            |identity| {
+                let tails = owned_log_tails(std::slice::from_ref(identity))?;
+                match tails.into_values().next() {
+                    Some(mut tail) => tail.has_abandoned_startup().map_err(|error| error.to_string()),
+                    None => Ok(false),
+                }
+            },
         ).map_err(|error: String| format!("Startup inspection unavailable: {error}. Waiting for launch coordination; visible and managed clients stay open."))
     }
     fn close_startup_candidate(
@@ -566,6 +670,7 @@ mod imp {
         root: &str,
         session: u32,
         force: bool,
+        abandoned: &impl Fn(&ProcessIdentity) -> Result<bool, String>,
     ) -> Result<bool, String> {
         // Keep this exact process handle through inspection and forced termination.
         let handle = process_handle(
@@ -595,7 +700,7 @@ mod imp {
                 "Background client identity changed or cannot be verified; left open".into(),
             );
         }
-        if visible_processes()?.contains(&identity.pid) {
+        if !abandoned(identity)? || visible_processes()?.contains(&identity.pid) {
             return Ok(false);
         }
         if force {
@@ -647,6 +752,7 @@ mod imp {
     fn close_startup_background_players_at(
         protected: &[ProcessIdentity],
         root: &std::path::Path,
+        abandoned: impl Fn(&ProcessIdentity) -> Result<bool, String>,
     ) -> Result<usize, String> {
         let root = root.to_string_lossy().to_lowercase() + "\\";
         let mut session = 0;
@@ -737,7 +843,7 @@ mod imp {
         }
         let mut closing = Vec::new();
         for identity in &candidates {
-            if close_startup_candidate(identity, &root, session, false)? {
+            if close_startup_candidate(identity, &root, session, false, &abandoned)? {
                 closing.push(identity);
             }
         }
@@ -758,7 +864,7 @@ mod imp {
             if !alive_with(identity, |h| {
                 image_path(h)
                     .is_some_and(|path| image_under_root(&path, std::path::Path::new(&root)))
-            })? || close_startup_candidate(identity, &root, session, true)?
+            })? || close_startup_candidate(identity, &root, session, true, &abandoned)?
             {
                 closed += 1;
             }
@@ -767,6 +873,25 @@ mod imp {
             return Err("Some background clients could not be inspected; left open".into());
         }
         Ok(closed)
+    }
+    pub fn player_executable_path(pid: u32) -> Option<PathBuf> {
+        let handle = process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        image_path(handle.0)
+    }
+    pub fn player_version_dir(pid: u32) -> Option<String> {
+        let path = player_executable_path(pid)?;
+        let parent = path.parent()?.file_name()?.to_str()?;
+        crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
+    }
+
+    pub(crate) fn owned_player_version_dir(identity: &ProcessIdentity) -> Option<String> {
+        let handle = process_handle(identity.pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+        if process_time(handle.0).ok()? != identity.creation_time || !valid_player_image(handle.0) {
+            return None;
+        }
+        let path = image_path(handle.0)?;
+        let parent = path.parent()?.file_name()?.to_str()?;
+        crate::roblox_install::valid_version_dir_name(parent).then(|| parent.to_string())
     }
     pub fn launch(uri: &str) -> Result<(), String> {
         let result = unsafe {
@@ -1244,8 +1369,15 @@ mod imp {
                 tracker: String::new(),
             }
             .identity(Uuid::nil());
-            let result =
-                close_startup_background_players_at(std::slice::from_ref(&identity), &versions);
+            let leftover_pid = leftover.id();
+            let leftover_birth = process_time(leftover.as_raw_handle() as _).unwrap();
+            let result = close_startup_background_players_at(
+                std::slice::from_ref(&identity),
+                &versions,
+                |candidate| {
+                    Ok(candidate.pid == leftover_pid && candidate.creation_time == leftover_birth)
+                },
+            );
             let protected_alive = protected.try_wait().unwrap().is_none();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while leftover.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
@@ -1431,13 +1563,7 @@ mod imp {
 #[cfg(windows)]
 pub use imp::*;
 
-#[cfg(target_os = "linux")]
-#[path = "platform_linux.rs"]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::*;
-
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 mod imp {
     use super::*;
     pub fn players() -> Result<Vec<Player>, String> {
@@ -1448,6 +1574,12 @@ mod imp {
     }
     pub fn close(_: &ProcessIdentity, _: bool) -> Result<(), String> {
         Err("Windows only".into())
+    }
+    pub fn player_executable_path(_: u32) -> Option<PathBuf> {
+        None
+    }
+    pub fn player_version_dir(_: u32) -> Option<String> {
+        None
     }
     pub fn launch(_: &str) -> Result<(), String> {
         Err("Windows only".into())
@@ -1495,11 +1627,12 @@ mod imp {
             gpu: super::NativeGpuReading::Unavailable,
             unmanaged_processes: None,
             inaccessible_processes: None,
+            instances: Vec::new(),
         }
     }
     pub fn reset_native_resources() {}
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 pub use imp::*;
 
 #[cfg(test)]

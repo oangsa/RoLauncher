@@ -8,6 +8,8 @@ mod bootstrap;
 mod components;
 mod dialogs;
 mod domain;
+mod lookup;
+mod lookup_model;
 mod pages;
 mod platform;
 #[cfg(feature = "ui-smoke")]
@@ -23,6 +25,7 @@ use crate::components::text_input::bind_text_input_keys;
 use crate::platform::process::show_fatal_message_box;
 use crate::platform::window::initial_window_bounds;
 use gpui::{App, Application, TitlebarOptions, WindowOptions, prelude::*};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 fn main() {
@@ -58,6 +61,16 @@ fn main() {
 
     let version_title = format!("RoLauncher {}", bootstrap.version);
     Application::with_platform(Rc::new(platform)).run(move |cx: &mut App| {
+        let fonts: Vec<Cow<'static, [u8]>> = vec![
+            Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Medium.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/Geist-SemiBold.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Bold.ttf")),
+        ];
+        if let Err(err) = cx.text_system().add_fonts(fonts) {
+            eprintln!("Unable to load Geist fonts: {err}");
+        }
+
         bind_text_input_keys(cx);
         bind_shell_keys(cx);
 

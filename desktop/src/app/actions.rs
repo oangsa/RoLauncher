@@ -5,11 +5,18 @@ use crate::components::primitives::BannerTone;
 use crate::components::thumbnail::ThumbnailCache;
 use crate::dialogs::{account_editor, bulk_editor, game_editor, token};
 use crate::domain::cookie_batch::{import_batches, parse_cookie_lines};
+use crate::domain::customization::{
+    AssetPreviewMeta, CustomizationView, ManagedAssetRecord, SaveCustomizationRequest,
+};
 use crate::domain::drafts::EditorDraft;
-use crate::domain::filter::matches_account;
+use crate::domain::fastflags::{
+    FastFlagsView, ImportValidationResponse, SaveFastFlagsRequest, format_flags_json,
+};
+use crate::domain::filter::matches_workspace_account;
 use crate::domain::models::{LaunchProfile, ResourceSnapshotResponse, Snapshot, can_retry};
 use crate::domain::resources::merge_history;
-use crate::state::{ActiveModal, ConfirmAction, FeedbackMessage, NavTab};
+use crate::platform::audio;
+use crate::state::{ActiveModal, ConfirmAction, CustomizationCategory, FeedbackMessage, NavTab};
 use crate::updater::downloader::{
     ReqwestUpdateTransport, UpdateTransport, cached_verified_installer, download_verified_installer,
 };
@@ -89,9 +96,12 @@ impl RoLauncherApp {
         self.refresh_snapshot_tick(true, cx);
         self.refresh_backups(cx);
         self.refresh_activity(cx);
+        self.refresh_fastflags(false, cx);
+        self.refresh_customization(false, cx);
+        self.refresh_bootstrapper(cx);
     }
 
-    fn refresh_snapshot_tick(
+    pub(crate) fn refresh_snapshot_tick(
         &mut self,
         include_activity_on_dashboard: bool,
         cx: &mut Context<Self>,
@@ -102,8 +112,9 @@ impl RoLauncherApp {
         self.refresh_in_flight = true;
         let api = self.api.clone();
         let on_dashboard = self.active_tab == NavTab::Dashboard;
+        let observe_players = self.active_tab == NavTab::Accounts;
         cx.spawn(async move |this, cx| {
-            let status_res = api.status().await;
+            let status_res = api.status(observe_players).await;
             let discord_res = api.discord_settings().await;
             let activity_res = if include_activity_on_dashboard && on_dashboard {
                 Some(api.activity(None).await)
@@ -115,6 +126,8 @@ impl RoLauncherApp {
                 app.refresh_in_flight = false;
                 if let Ok(snap) = status_res {
                     app.apply_snapshot(snap, cx);
+                } else {
+                    app.close_launch_screen(cx);
                 }
                 if let Ok(discord) = discord_res {
                     let sync_fields = !app.bot_loaded;
@@ -140,7 +153,7 @@ impl RoLauncherApp {
         .detach();
     }
 
-    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+    pub(crate) fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
         if snap.network_suspended && !self.network_suspended_notified {
             self.feedback = Some(FeedbackMessage::new(
                 BannerTone::Warning,
@@ -166,14 +179,17 @@ impl RoLauncherApp {
 
         // Seed game metadata cache from saved game profiles and trigger missing lookups (max 4 concurrent).
         for gp in &snap.game_profiles {
-            if !gp.game_name.trim().is_empty() {
-                self.game_cache.resolved.insert(
-                    gp.target.place_id,
-                    crate::domain::models::GameLookupResponse {
+            if !gp.game_name.trim().is_empty()
+                && (gp.thumbnail_url.is_some()
+                    || gp.game_name != format!("Place {}", gp.target.place_id))
+            {
+                self.game_cache
+                    .resolved
+                    .entry(gp.target.place_id)
+                    .or_insert_with(|| crate::domain::models::GameLookupResponse {
                         name: gp.game_name.clone(),
                         thumbnail_url: gp.thumbnail_url.clone(),
-                    },
-                );
+                    });
             }
         }
         let missing_places: Vec<u64> = snap
@@ -189,7 +205,9 @@ impl RoLauncherApp {
         }
 
         self.snapshot = Some(snap);
+        self.sync_launch_screen(cx);
         self.prune_hidden_selection(cx);
+        crate::lookup::refresh_active_session(self, cx);
     }
 
     fn fetch_game_metadata_cached(&mut self, place_id: u64, cx: &mut Context<Self>) {
@@ -358,7 +376,7 @@ impl RoLauncherApp {
         let visible_ids: HashSet<&str> = snap
             .accounts
             .iter()
-            .filter(|a| matches_account(a, query, status, rejoin, group_opt))
+            .filter(|a| matches_workspace_account(snap, a, query, status, rejoin, group_opt))
             .map(|a| a.id.as_str())
             .collect();
         let before = self.selected_account_ids.len();
@@ -382,7 +400,7 @@ impl RoLauncherApp {
         let visible_ids: Vec<String> = snap
             .accounts
             .iter()
-            .filter(|a| matches_account(a, &query, &status, &rejoin, group_opt))
+            .filter(|a| matches_workspace_account(snap, a, &query, &status, &rejoin, group_opt))
             .map(|a| a.id.clone())
             .collect();
         self.selected_account_ids.clear();
@@ -640,10 +658,26 @@ impl RoLauncherApp {
 
     fn dispatch_account_commands(
         &mut self,
-        ids: Vec<String>,
+        mut ids: Vec<String>,
         action: &str,
         cx: &mut Context<Self>,
     ) {
+        if let Some(snapshot) = &self.snapshot {
+            ids.retain(|id| {
+                !snapshot.accounts.iter().any(|account| {
+                    account.id == *id
+                        && (if action == "stop" {
+                            snapshot.is_monitor_only(account) && !account.desired_running
+                        } else {
+                            snapshot.has_monitor_only_session(account)
+                        })
+                })
+            });
+        }
+        if ids.is_empty() {
+            self.show_info("These Roblox sessions are monitor only.", Some(4), cx);
+            return;
+        }
         self.busy = true;
         cx.notify();
         let api = self.api.clone();
@@ -680,49 +714,45 @@ impl RoLauncherApp {
         .detach();
     }
 
-    /// Looks up live place metadata & thumbnail preview inside AccountEditor or GameEditor.
-    pub fn fetch_game_preview_for_modal(&mut self, place_id: u64, cx: &mut Context<Self>) {
-        let api = self.api.clone();
-        cx.spawn(async move |this, cx| {
-            let res = api.game_details(place_id).await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(meta) => {
-                    app.game_cache.resolved.insert(place_id, meta.clone());
-                    match &mut app.modal {
-                        ActiveModal::AccountEditor(ae) => {
-                            ae.lookup_preview = Some(meta);
-                            ae.error = None;
-                        }
-                        ActiveModal::GameEditor(ge) => {
-                            if ge.name_input.read(cx).text().trim().is_empty() {
-                                ge.name_input
-                                    .update(cx, |ti, cx| ti.set_text(meta.name.clone(), cx));
-                            }
-                            ge.lookup = Some(meta);
-                            ge.error = None;
-                        }
-                        _ => {}
-                    }
-                    cx.notify();
-                }
-                Err(err) => {
-                    match &mut app.modal {
-                        ActiveModal::AccountEditor(ae) => ae.error = Some(err),
-                        ActiveModal::GameEditor(ge) => ge.error = Some(err),
-                        _ => {}
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// Validates and saves edits from the single-account editor dialog.
     pub fn submit_account_editor(&mut self, clear_target: bool, cx: &mut Context<Self>) {
         let ActiveModal::AccountEditor(ae) = &self.modal else {
             return;
         };
+        if !clear_target && let Some(ref gp_id) = ae.game_profile_id {
+            let live = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.game_profiles.iter().find(|g| &g.id == gp_id));
+            match live {
+                None => {
+                    if let ActiveModal::AccountEditor(ae) = &mut self.modal {
+                        ae.error = Some(
+                            "The selected saved game is no longer available. Choose another saved game or switch to Custom destination."
+                                .to_string(),
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                Some(gp)
+                    if ae
+                        .selected_game_snapshot
+                        .as_ref()
+                        .is_some_and(|snap| snap != &gp.target) =>
+                {
+                    if let ActiveModal::AccountEditor(ae) = &mut self.modal {
+                        ae.error = Some(
+                            "The selected saved game changed while the editor was open. Re-select it in Choose game… or switch to Custom destination."
+                                .to_string(),
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
         let account_id = ae.account_id.clone();
         let draft = EditorDraft {
             alias: ae.alias_input.read(cx).text().to_string(),
@@ -821,10 +851,13 @@ impl RoLauncherApp {
 
     /// Validates and saves a created or edited game profile.
     pub fn submit_game_editor(&mut self, cx: &mut Context<Self>) {
-        let ActiveModal::GameEditor(ge) = &self.modal else {
+        if self.saving {
+            return;
+        }
+        let ActiveModal::GameEditor(ge) = &mut self.modal else {
             return;
         };
-        let profile = match game_editor::build_game_profile(ge, cx) {
+        let mut profile = match game_editor::build_game_profile(ge, cx) {
             Ok(p) => p,
             Err(err) => {
                 if let ActiveModal::GameEditor(ge) = &mut self.modal {
@@ -834,11 +867,26 @@ impl RoLauncherApp {
                 return;
             }
         };
+        let place = profile.target.place_id;
+        let cached = self.game_cache.resolved.get(&place).cloned();
+        let failed = ge.preview_place == Some(place) && ge.preview_failed;
+        let pending = ge
+            .preview_task
+            .take()
+            .filter(|_| ge.preview_place == Some(place));
         self.saving = true;
         self.busy = true;
         cx.notify();
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
+            let metadata = if cached.is_some() || failed {
+                cached
+            } else if let Some(task) = pending {
+                task.await
+            } else {
+                api.game_details(place).await.ok()
+            };
+            game_editor::apply_metadata(&mut profile, metadata);
             let res = api.save_game_profile(&profile).await;
             let _ = this.update(cx, |app, cx| {
                 app.saving = false;
@@ -1051,7 +1099,7 @@ impl RoLauncherApp {
             let Ok(Ok(Some(dest))) = receiver.await else {
                 return;
             };
-            let snap = match api.status().await {
+            let snap = match api.status(false).await {
                 Ok(s) => s,
                 Err(err) => {
                     entity.update(cx, |app, cx| app.show_error(err, cx));
@@ -1265,6 +1313,30 @@ impl RoLauncherApp {
             ConfirmAction::InstallUpdate => {
                 self.apply_downloaded_update(window, cx);
             }
+            ConfirmAction::ResetFastFlags => {
+                self.reset_fastflags_confirmed(cx);
+            }
+            ConfirmAction::OverwriteExternalFastFlags => {
+                self.save_fastflags_with_policy("backup_and_replace", cx);
+            }
+            ConfirmAction::RestoreFastFlagBackup(name) => {
+                self.restore_fastflag_backup_confirmed(name, cx);
+            }
+            ConfirmAction::ResetCustomization => {
+                self.reset_customization_confirmed(cx);
+            }
+            ConfirmAction::OverwriteExternalCustomization => {
+                self.save_customization_with_policy("backup_and_apply", cx);
+            }
+            ConfirmAction::RestoreCustomizationBackup(name) => {
+                self.restore_customization_backup_confirmed(name, cx);
+            }
+            ConfirmAction::ReinstallRoblox => {
+                self.reinstall_roblox_confirmed(cx);
+            }
+            ConfirmAction::ClearBootstrapperCache => {
+                self.clear_bootstrapper_cache_confirmed(cx);
+            }
         }
     }
 
@@ -1362,6 +1434,28 @@ impl RoLauncherApp {
                     cx.notify();
                 }
                 Err(e) => app.show_error(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_discord_presence(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api
+                .update_discord(serde_json::json!({"presence_enabled": enabled}))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.discord_view = Some(view);
+                        app.show_info("Rich Presence settings saved.", Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
             });
         })
         .detach();
@@ -1883,6 +1977,1189 @@ impl RoLauncherApp {
                     }
                 }
             });
+        })
+        .detach();
+    }
+
+    // ---- Roblox FastFlags Actions ----
+
+    pub fn apply_fastflags_view(
+        &mut self,
+        view: FastFlagsView,
+        force_sync_draft: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let should_overwrite_draft = force_sync_draft || !self.fastflags.has_unsaved_changes();
+        if should_overwrite_draft {
+            self.fastflags.draft_revision = Some(view.revision);
+            self.fastflags.draft_sync_enabled = view.sync_enabled;
+            self.fastflags.draft_flags = view.flags.clone();
+            self.fastflags.unsupported_draft.clear();
+            self.fastflags.validation_issues.clear();
+            self.fastflags.warnings.clear();
+            self.fastflags.edit_flag_name = None;
+            let formatted = format_flags_json(&self.fastflags.draft_flags);
+            self.fastflags
+                .json_editor_input
+                .update(cx, |ti, cx| ti.set_text(formatted, cx));
+        }
+        if self
+            .fastflags
+            .selected_backup
+            .as_ref()
+            .is_none_or(|name| !view.backups.iter().any(|b| &b.name == name))
+        {
+            self.fastflags.selected_backup = view.backups.first().map(|b| b.name.clone());
+        }
+        self.fastflags.view = Some(view);
+        self.fastflags.loaded = true;
+        cx.notify();
+    }
+
+    pub fn refresh_fastflags(&mut self, force_sync_draft: bool, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.fastflags().await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(view) => app.apply_fastflags_view(view, force_sync_draft, cx),
+                Err(err) => {
+                    if app.active_tab == NavTab::Roblox {
+                        app.show_error(err, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_json_editor_from_draft(&mut self, cx: &mut Context<Self>) {
+        let formatted = format_flags_json(&self.fastflags.draft_flags);
+        self.fastflags
+            .json_editor_input
+            .update(cx, |ti, cx| ti.set_text(formatted, cx));
+        cx.notify();
+    }
+
+    pub fn discard_fastflags_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.fastflags.view.clone() {
+            self.apply_fastflags_view(view, true, cx);
+            self.show_info("Discarded unsaved FastFlag draft changes.", Some(4), cx);
+        }
+    }
+
+    pub fn set_draft_flag(&mut self, name: String, value: String, cx: &mut Context<Self>) {
+        self.fastflags.draft_flags.insert(name, value);
+        self.fastflags.validation_issues.clear();
+        self.sync_json_editor_from_draft(cx);
+    }
+
+    pub fn remove_draft_flag(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.fastflags.draft_flags.remove(name);
+        if self.fastflags.edit_flag_name.as_deref() == Some(name) {
+            self.fastflags.edit_flag_name = None;
+        }
+        self.fastflags.validation_issues.clear();
+        self.sync_json_editor_from_draft(cx);
+    }
+
+    pub fn remove_unsupported_draft_flag(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.fastflags.unsupported_draft.remove(name);
+        self.fastflags
+            .validation_issues
+            .retain(|issue| issue.flag.as_deref() != Some(name));
+        cx.notify();
+    }
+
+    pub fn clear_unsupported_draft_flags(&mut self, cx: &mut Context<Self>) {
+        let removed: HashSet<String> = self.fastflags.unsupported_draft.keys().cloned().collect();
+        self.fastflags.unsupported_draft.clear();
+        self.fastflags.validation_issues.retain(|issue| {
+            issue
+                .flag
+                .as_deref()
+                .is_none_or(|flag| !removed.contains(flag))
+        });
+        self.show_info("Removed unsupported flags from draft.", Some(4), cx);
+    }
+
+    pub fn apply_validation_response(
+        &mut self,
+        res: ImportValidationResponse,
+        merge_into_existing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.fastflags.validation_issues = res.errors.clone();
+        if let Some(inspection) = res.inspection {
+            self.fastflags.warnings = inspection.warnings;
+            if merge_into_existing {
+                for (k, v) in inspection.supported {
+                    self.fastflags.draft_flags.insert(k, v);
+                }
+            } else {
+                self.fastflags.draft_flags = inspection.supported;
+            }
+            self.fastflags.unsupported_draft = inspection.unsupported;
+            let formatted = format_flags_json(&self.fastflags.draft_flags);
+            self.fastflags
+                .json_editor_input
+                .update(cx, |ti, cx| ti.set_text(formatted, cx));
+            if self.fastflags.unsupported_draft.is_empty() && res.errors.is_empty() {
+                self.show_info(
+                    "FastFlag JSON validated and loaded into draft.",
+                    Some(4),
+                    cx,
+                );
+            } else {
+                self.show_info(
+                    "Draft updated. Review validation messages and unsupported flags before saving.",
+                    Some(6),
+                    cx,
+                );
+            }
+        } else if let Some(first) = res.errors.first() {
+            self.show_error(first.message.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn apply_json_editor_to_draft(&mut self, cx: &mut Context<Self>) {
+        let raw = self.fastflags.json_editor_input.read(cx).text().to_string();
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.validate_fastflags(&raw).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(validated) => app.apply_validation_response(validated, false, cx),
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_fastflags(&mut self, cx: &mut Context<Self>) {
+        let policy = if self.fastflags.draft_sync_enabled {
+            "backup_and_merge"
+        } else {
+            "require_clean"
+        };
+        self.save_fastflags_with_policy(policy, cx);
+    }
+
+    pub fn save_fastflags_with_policy(&mut self, conflict_policy: &str, cx: &mut Context<Self>) {
+        if !self.fastflags.unsupported_draft.is_empty() {
+            self.show_error(
+                "Remove unsupported flags from the review list before saving.",
+                cx,
+            );
+            return;
+        }
+        let req = SaveFastFlagsRequest {
+            sync_enabled: self.fastflags.draft_sync_enabled,
+            flags: self.fastflags.draft_flags.clone(),
+            expected_revision: self.fastflags.draft_revision,
+            conflict_policy: conflict_policy.to_string(),
+        };
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.save_fastflags(&req).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        let msg = if view.sync_enabled {
+                            if view.sync_status.running_roblox_count > 0 {
+                                "FastFlags saved and applied. Restart running Roblox clients to pick up changes."
+                            } else {
+                                "FastFlags saved and applied to Roblox ClientSettings."
+                            }
+                        } else {
+                            "FastFlag configuration saved."
+                        };
+                        app.apply_fastflags_view(view, true, cx);
+                        app.show_info(msg, Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_fastflags_confirmed(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.reset_fastflags().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_fastflags_view(view, true, cx);
+                        app.show_info("FastFlags reset to Roblox defaults.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_external_fastflags(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.import_external_fastflags().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(validated) => app.apply_validation_response(validated, false, cx),
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_fastflag_backup(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.create_fastflag_backup().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_fastflags_view(view, false, cx);
+                        app.show_info("Created FastFlag backup.", Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn restore_fastflag_backup_confirmed(&mut self, name: String, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.restore_fastflag_backup(&name).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_fastflags_view(view, true, cx);
+                        app.show_info("FastFlag backup restored.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_fastflags_from_file(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let api = self.api.clone();
+        let dir = default_export_dir(&self.data_dir);
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import FastFlag JSON".into()),
+        });
+        let _ = dir;
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let content = match std::fs::metadata(&path)
+                .map_err(|err| format!("Unable to inspect file: {err}"))
+                .and_then(|meta| {
+                    if meta.len() > 64 * 1024 {
+                        Err("FastFlag JSON file exceeds 64 KiB.".to_string())
+                    } else {
+                        std::fs::read_to_string(&path)
+                            .map_err(|err| format!("Unable to read FastFlag JSON: {err}"))
+                    }
+                }) {
+                Ok(text) => text,
+                Err(err) => {
+                    entity.update(cx, |app, cx| app.show_error(err, cx));
+                    return;
+                }
+            };
+            match api.validate_fastflags(&content).await {
+                Ok(validated) => {
+                    entity.update(cx, |app, cx| {
+                        app.fastflags.show_json_editor = true;
+                        app.apply_validation_response(validated, false, cx);
+                    });
+                }
+                Err(err) => {
+                    entity.update(cx, |app, cx| app.show_error(err, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn export_fastflags_to_file(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let dir = default_export_dir(&self.data_dir);
+        let json = format_flags_json(&self.fastflags.draft_flags);
+        let receiver = cx.prompt_for_new_path(&dir, Some("ClientAppSettings.json"));
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(dest))) = receiver.await else {
+                return;
+            };
+            if let Err(err) = std::fs::write(&dest, json) {
+                entity.update(cx, |app, cx| {
+                    app.show_error(format!("Unable to export FastFlag JSON: {err}"), cx);
+                });
+            } else {
+                entity.update(cx, |app, cx| {
+                    app.show_info("FastFlag JSON exported.", Some(4), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ---- Roblox Client Customization Actions ----
+
+    pub fn stop_sound_preview(&mut self) {
+        audio::stop();
+        self.customization.playing_sound_slot = None;
+    }
+
+    pub fn apply_customization_view(
+        &mut self,
+        view: CustomizationView,
+        force_sync_draft: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let should_overwrite = force_sync_draft || !self.customization.has_unsaved_changes();
+        if should_overwrite {
+            self.customization.draft_sync_enabled = view.sync_enabled;
+            self.customization.draft_slots = view.slots.clone();
+            self.customization.draft_font_mapping = view.font_mapping.clone();
+            self.customization.validation_error = None;
+            self.customization.draft_warnings.clear();
+        }
+        if self
+            .customization
+            .selected_backup
+            .as_ref()
+            .is_none_or(|name| !view.backups.iter().any(|b| &b.name == name))
+        {
+            self.customization.selected_backup = view.backups.first().map(|b| b.name.clone());
+        }
+        self.customization.view = Some(view);
+        self.customization.loaded = true;
+        self.trigger_customization_previews(cx);
+        cx.notify();
+    }
+
+    pub fn refresh_customization(&mut self, force_sync_draft: bool, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.customization().await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(view) => app.apply_customization_view(view, force_sync_draft, cx),
+                Err(err) => {
+                    if app.active_tab == NavTab::Roblox {
+                        app.show_error(err, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn trigger_customization_previews(&mut self, cx: &mut Context<Self>) {
+        let records: Vec<ManagedAssetRecord> =
+            self.customization.draft_slots.values().cloned().collect();
+        for rec in records {
+            match rec.preview {
+                AssetPreviewMeta::Image { .. } => {
+                    self.ensure_cursor_preview_loaded(&rec.storage_file, cx);
+                }
+                AssetPreviewMeta::Font { .. } => {
+                    self.ensure_font_preview_loaded(&rec, cx);
+                }
+                AssetPreviewMeta::Audio { .. } => {}
+            }
+        }
+        for slot_id in [
+            "cursor_arrow",
+            "cursor_arrow_far",
+            "cursor_ibeam",
+            "cursor_shift_lock",
+        ] {
+            self.ensure_default_cursor_preview_loaded(slot_id, cx);
+        }
+    }
+
+    fn decode_bgra_render_image(bytes: &[u8]) -> Option<Arc<gpui::RenderImage>> {
+        let dyn_img = image::load_from_memory(bytes).ok()?;
+        let mut rgba = dyn_img.to_rgba8();
+        for pixel in rgba.pixels_mut() {
+            let [r, g, b, a] = pixel.0;
+            pixel.0 = [b, g, r, a];
+        }
+        Some(Arc::new(gpui::RenderImage::new([image::Frame::new(rgba)])))
+    }
+
+    pub fn ensure_cursor_preview_loaded(&mut self, storage_file: &str, cx: &mut Context<Self>) {
+        if self.customization.preview_images.contains_key(storage_file)
+            || !self
+                .customization
+                .preview_images_loading
+                .insert(storage_file.to_string())
+        {
+            return;
+        }
+        let key = storage_file.to_string();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let decoded = match api.customization_asset_bytes(&key).await {
+                Ok(bytes) => Self::decode_bgra_render_image(&bytes),
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.customization.preview_images_loading.remove(&key);
+                app.customization.preview_images.insert(key, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn ensure_default_cursor_preview_loaded(&mut self, slot_id: &str, cx: &mut Context<Self>) {
+        let cache_key = format!("default:{slot_id}");
+        if self.customization.preview_images.contains_key(&cache_key)
+            || !self
+                .customization
+                .preview_images_loading
+                .insert(cache_key.clone())
+        {
+            return;
+        }
+        let slot = slot_id.to_string();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let decoded = match api.customization_default_preview_bytes(&slot).await {
+                Ok(Some(bytes)) => Self::decode_bgra_render_image(&bytes),
+                _ => None,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.customization.preview_images_loading.remove(&cache_key);
+                app.customization.preview_images.insert(cache_key, decoded);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn ensure_font_preview_loaded(
+        &mut self,
+        record: &ManagedAssetRecord,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .customization
+            .loaded_font_hashes
+            .contains(&record.sha256)
+            || !self
+                .customization
+                .font_loading_hashes
+                .insert(record.sha256.clone())
+        {
+            return;
+        }
+        let hash = record.sha256.clone();
+        let storage = record.storage_file.clone();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let bytes_res = api.customization_asset_bytes(&storage).await;
+            let _ = this.update(cx, |app, cx| {
+                app.customization.font_loading_hashes.remove(&hash);
+                if let Ok(bytes) = bytes_res {
+                    let _ = cx
+                        .text_system()
+                        .add_fonts(vec![std::borrow::Cow::Owned(bytes)]);
+                    app.customization.loaded_font_hashes.insert(hash);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_customization_asset_from_picker(
+        &mut self,
+        slot_id: String,
+        prompt_title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt_title.into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            entity.update(cx, |app, cx| {
+                app.import_customization_asset_path(&slot_id, &path.to_string_lossy(), cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_customization_asset_path(
+        &mut self,
+        slot_id: &str,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.customization.validation_error = None;
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        let slot = slot_id.to_string();
+        let path_owned = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let res = api.import_customization_asset(&slot, &path_owned).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(imported) => {
+                        app.customization.draft_warnings = imported.warnings.clone();
+                        app.customization
+                            .draft_slots
+                            .insert(slot.clone(), imported.asset.clone());
+                        match &imported.asset.preview {
+                            AssetPreviewMeta::Image { .. } => {
+                                app.ensure_cursor_preview_loaded(&imported.asset.storage_file, cx);
+                            }
+                            AssetPreviewMeta::Font { .. } => {
+                                app.ensure_font_preview_loaded(&imported.asset, cx);
+                            }
+                            AssetPreviewMeta::Audio { .. } => {}
+                        }
+                        app.show_info(
+                            format!("Imported '{}' into draft.", imported.asset.display_name),
+                            Some(4),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        app.customization.validation_error = Some(err.clone());
+                        app.show_error(err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_draft_customization_slot(&mut self, slot_id: &str, cx: &mut Context<Self>) {
+        if self.customization.playing_sound_slot.as_deref() == Some(slot_id) {
+            self.stop_sound_preview();
+        }
+        self.customization.draft_slots.remove(slot_id);
+        self.customization.validation_error = None;
+        cx.notify();
+    }
+
+    pub fn reset_customization_category_draft(
+        &mut self,
+        category: CustomizationCategory,
+        cx: &mut Context<Self>,
+    ) {
+        let slot_ids: Vec<String> = self
+            .customization
+            .view
+            .as_ref()
+            .map(|v| {
+                v.catalog
+                    .iter()
+                    .filter(|s| s.category == category.key())
+                    .map(|s| s.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in slot_ids {
+            if self.customization.playing_sound_slot.as_deref() == Some(id.as_str()) {
+                self.stop_sound_preview();
+            }
+            self.customization.draft_slots.remove(&id);
+        }
+        if category == CustomizationCategory::Fonts {
+            self.customization.draft_font_mapping = Default::default();
+        }
+        self.customization.validation_error = None;
+        self.show_info(
+            "Cleared category selections in draft. Save to apply.",
+            Some(4),
+            cx,
+        );
+    }
+
+    pub fn discard_customization_draft(&mut self, cx: &mut Context<Self>) {
+        self.stop_sound_preview();
+        if let Some(view) = self.customization.view.clone() {
+            self.apply_customization_view(view, true, cx);
+            self.show_info("Discarded unsaved customization draft.", Some(4), cx);
+        }
+    }
+
+    pub fn save_customization(&mut self, cx: &mut Context<Self>) {
+        self.save_customization_with_policy("require_clean", cx);
+    }
+
+    pub fn save_customization_with_policy(
+        &mut self,
+        conflict_policy: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let req = SaveCustomizationRequest {
+            sync_enabled: self.customization.draft_sync_enabled,
+            slots: self.customization.draft_slots.clone(),
+            font_mapping: self.customization.draft_font_mapping.clone(),
+            expected_revision: self.customization.view.as_ref().map(|v| v.revision),
+            conflict_policy: conflict_policy.to_string(),
+        };
+        self.customization.validation_error = None;
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.save_customization(&req).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        let msg = if view.sync_enabled {
+                            if view.sync_status.running_roblox_count > 0 {
+                                "Customization saved and applied. Restart running Roblox clients to pick up changes."
+                            } else {
+                                "Customization saved and applied to Roblox."
+                            }
+                        } else {
+                            "Customization configuration saved."
+                        };
+                        app.apply_customization_view(view, true, cx);
+                        app.show_info(msg, Some(5), cx);
+                    }
+                    Err(err) => {
+                        app.customization.validation_error = Some(err.clone());
+                        app.show_error(err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_customization_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.stop_sound_preview();
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.reset_customization().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_customization_view(view, true, cx);
+                        app.show_info("Customization reset to Roblox defaults.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_customization_backup(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.create_customization_backup().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_customization_view(view, false, cx);
+                        app.show_info("Created customization backup.", Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn restore_customization_backup_confirmed(&mut self, name: String, cx: &mut Context<Self>) {
+        self.stop_sound_preview();
+        self.busy = true;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.restore_customization_backup(&name).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.apply_customization_view(view, true, cx);
+                        app.show_info("Customization backup restored.", Some(5), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_customization_package_picker(
+        &mut self,
+        format: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity();
+        let api = self.api.clone();
+        let dir = default_export_dir(&self.data_dir);
+        let suggested = if format == "zip" {
+            "roblox-customization-overlay.zip"
+        } else {
+            "rolauncher-customization.rocustom.json"
+        };
+        let slots = self.customization.draft_slots.clone();
+        let mapping = self.customization.draft_font_mapping.clone();
+        let receiver = cx.prompt_for_new_path(&dir, Some(suggested));
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(dest))) = receiver.await else {
+                return;
+            };
+            let res = api
+                .export_customization_package(
+                    format,
+                    &dest.to_string_lossy(),
+                    Some(&slots),
+                    Some(&mapping),
+                )
+                .await;
+            entity.update(cx, |app, cx| match res {
+                Ok(msg) => app.show_info(msg, Some(4), cx),
+                Err(err) => app.show_error(err, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_customization_package_picker(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let api = self.api.clone();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import customization package (.rocustom.json)".into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let res = api
+                .import_customization_package(&path.to_string_lossy())
+                .await;
+            entity.update(cx, |app, cx| match res {
+                Ok(imported) => {
+                    app.customization.draft_slots = imported.slots;
+                    app.customization.draft_font_mapping = imported.font_mapping;
+                    app.customization.draft_warnings = imported.warnings;
+                    app.customization.validation_error = None;
+                    app.trigger_customization_previews(cx);
+                    app.show_info(
+                        "Imported customization package into draft. Save to apply.",
+                        Some(5),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    app.customization.validation_error = Some(err.clone());
+                    app.show_error(err, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_sound_preview(&mut self, slot_id: &str, cx: &mut Context<Self>) {
+        if self.customization.playing_sound_slot.as_deref() == Some(slot_id) {
+            self.stop_sound_preview();
+            cx.notify();
+            return;
+        }
+        let Some(record) = self.customization.draft_slots.get(slot_id).cloned() else {
+            return;
+        };
+        match audio::play_mp3(&self.data_dir, &record.storage_file) {
+            Ok(()) => {
+                self.customization.playing_sound_slot = Some(slot_id.to_string());
+                cx.notify();
+            }
+            Err(err) => {
+                self.stop_sound_preview();
+                self.show_error(err, cx);
+            }
+        }
+    }
+
+    // ---- Bootstrapper / Client Management Actions ----
+
+    pub fn refresh_bootstrapper(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.bootstrapper().await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(view) => {
+                    let active = view.progress.is_active();
+                    app.bootstrapper.view = Some(view);
+                    app.bootstrapper.loaded = true;
+                    if active && !app.bootstrapper.polling {
+                        app.start_bootstrapper_progress_poll(cx);
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    if app.active_tab == NavTab::Roblox {
+                        app.show_error(err, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn choose_external_roblox_player(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select an installed RobloxPlayerBeta.exe".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                let Some(path) = path.to_str() else {
+                    app.show_error("The selected path cannot be read.", cx);
+                    return;
+                };
+                app.update_bootstrapper(
+                    crate::domain::bootstrapper::UpdateBootstrapperRequest {
+                        install_mode: Some("external".into()),
+                        external_player_path: Some(path.into()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    pub fn update_bootstrapper(
+        &mut self,
+        req: crate::domain::bootstrapper::UpdateBootstrapperRequest,
+        cx: &mut Context<Self>,
+    ) {
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.update_bootstrapper(&req).await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.bootstrapper.view = Some(view);
+                        app.bootstrapper.loaded = true;
+                        app.refresh_fastflags(false, cx);
+                        app.refresh_customization(false, cx);
+                        app.show_info("Updated Roblox client settings.", Some(3), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_bootstrapper_updates(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.bootstrapper.checking = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.check_bootstrapper_updates().await;
+            let _ = this.update(cx, |app, cx| {
+                app.bootstrapper.checking = false;
+                match res {
+                    Ok(view) => {
+                        let up_avail = view.health == "update_available";
+                        app.bootstrapper.view = Some(view);
+                        app.bootstrapper.loaded = true;
+                        let msg = if up_avail {
+                            "A newer Roblox Player version is available."
+                        } else {
+                            "Roblox installation check complete."
+                        };
+                        app.show_info(msg, Some(4), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_bootstrapper_install(
+        &mut self,
+        prefer_official_migration: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let api = self.api.clone();
+        self.run_bootstrapper_operation(
+            async move { api.install_bootstrapper(prefer_official_migration).await },
+            cx,
+        );
+    }
+
+    pub fn start_bootstrapper_repair(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.run_bootstrapper_operation(async move { api.repair_bootstrapper().await }, cx);
+    }
+
+    pub fn confirm_reinstall_roblox(&mut self, cx: &mut Context<Self>) {
+        self.modal = ActiveModal::Confirm(crate::state::ConfirmModal {
+            title: "Reinstall managed Roblox".to_string(),
+            body: "This replaces the managed Roblox Player files cleanly from official packages while keeping your accounts, FastFlags, and Customization intact.".to_string(),
+            confirm_label: "Reinstall".to_string(),
+            dangerous: true,
+            action: ConfirmAction::ReinstallRoblox,
+        });
+        cx.notify();
+    }
+
+    pub fn reinstall_roblox_confirmed(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        self.run_bootstrapper_operation(async move { api.reinstall_bootstrapper().await }, cx);
+    }
+
+    fn run_bootstrapper_operation(
+        &mut self,
+        request: impl std::future::Future<
+            Output = Result<crate::domain::bootstrapper::BootstrapperProgressView, String>,
+        > + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        self.bootstrapper.starting = true;
+        self.modal = ActiveModal::RobloxOperation;
+        self.open_menu = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = request.await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                app.bootstrapper.starting = false;
+                match res {
+                    Ok(progress) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = progress;
+                            view.health = "in_progress".to_string();
+                        }
+                        app.start_bootstrapper_progress_poll(cx);
+                    }
+                    Err(err) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = crate::domain::bootstrapper::BootstrapperProgressView {
+                                phase: "failed".into(),
+                                error: Some(err.clone()),
+                                ..Default::default()
+                            };
+                        }
+                        app.show_error(err, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_bootstrapper_progress(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.modal = ActiveModal::RobloxOperation;
+        if self
+            .bootstrapper
+            .view
+            .as_ref()
+            .is_some_and(|view| view.progress.is_active())
+        {
+            self.start_bootstrapper_progress_poll(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_bootstrapper_operation(&mut self, cx: &mut Context<Self>) {
+        if self.bootstrapper.cancel_pending {
+            return;
+        }
+        self.bootstrapper.cancel_pending = true;
+        self.bootstrapper.progress_error = None;
+        cx.notify();
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            let res = api.cancel_bootstrapper().await;
+            let _ = this.update(cx, |app, cx| {
+                app.bootstrapper.cancel_pending = false;
+                match res {
+                    Ok(progress) => {
+                        if let Some(view) = app.bootstrapper.view.as_mut() {
+                            view.progress = progress;
+                        }
+                    }
+                    Err(error) => app.bootstrapper.progress_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_clear_bootstrapper_cache(&mut self, cx: &mut Context<Self>) {
+        self.modal = ActiveModal::Confirm(crate::state::ConfirmModal {
+            title: "Clear download cache".to_string(),
+            body: "Remove cached Roblox installer packages from disk? Your installed Roblox client is not affected.".to_string(),
+            confirm_label: "Clear cache".to_string(),
+            dangerous: true,
+            action: ConfirmAction::ClearBootstrapperCache,
+        });
+        cx.notify();
+    }
+
+    pub fn clear_bootstrapper_cache_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.modal = ActiveModal::None;
+        let api = self.api.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = api.clear_bootstrapper_cache().await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(view) => {
+                        app.bootstrapper.view = Some(view);
+                        app.show_info("Cleared Roblox download cache.", Some(3), cx);
+                    }
+                    Err(err) => app.show_error(err, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_bootstrapper_progress_poll(&mut self, cx: &mut Context<Self>) {
+        if self.bootstrapper.polling {
+            return;
+        }
+        self.bootstrapper.polling = true;
+        self.bootstrapper.progress_error = None;
+        let api = self.api.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(350))
+                    .await;
+                let res = api.bootstrapper_progress().await;
+                let should_continue = this
+                    .update(cx, |app, cx| match res {
+                        Ok(progress) => {
+                            let active = progress.is_active();
+                            let phase = progress.phase.clone();
+                            let err = progress.error.clone();
+                            if let Some(view) = app.bootstrapper.view.as_mut() {
+                                view.progress = progress;
+                            }
+                            if !active {
+                                app.bootstrapper.polling = false;
+                                app.refresh_bootstrapper(cx);
+                                app.refresh_fastflags(false, cx);
+                                app.refresh_customization(false, cx);
+                                if phase == "ready" {
+                                    app.show_info(
+                                        "Managed Roblox installation is ready.",
+                                        Some(4),
+                                        cx,
+                                    );
+                                } else if let Some(msg) = err {
+                                    app.show_error(msg, cx);
+                                }
+                            }
+                            cx.notify();
+                            active
+                        }
+                        Err(error) => {
+                            app.bootstrapper.polling = false;
+                            app.bootstrapper.progress_error = Some(error);
+                            cx.notify();
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !should_continue {
+                    break;
+                }
+            }
         })
         .detach();
     }

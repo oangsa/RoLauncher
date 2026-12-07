@@ -5,6 +5,12 @@ use std::{collections::VecDeque, sync::Mutex, time::Duration};
 use tokio::sync::{Notify, mpsc};
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
+pub(crate) mod presence;
+
+#[cfg(windows)]
+pub const PRESENCE_SHUTDOWN_TIMEOUT: std::time::Duration = presence::SHUTDOWN_TIMEOUT;
+
 pub(crate) fn escape(value: &str, limit: usize) -> String {
     value
         .chars()
@@ -30,6 +36,8 @@ pub struct SavedDiscord {
     pub notify_recovery: bool,
     #[serde(default)]
     pub bot: crate::discord_bot::SavedBot,
+    #[serde(default = "default_recovery")]
+    pub presence_enabled: bool,
 }
 fn default_recovery() -> bool {
     true
@@ -41,17 +49,19 @@ impl Default for SavedDiscord {
             encrypted_webhook: String::new(),
             notify_recovery: true,
             bot: Default::default(),
+            presence_enabled: true,
         }
     }
 }
 
-// Deliberately no Debug/Serialize: the incoming URL contains a credential.
+// The incoming URL contains a credential.
 #[derive(Deserialize, Default)]
 pub struct DiscordPatch {
     pub enabled: Option<bool>,
     pub webhook_url: Option<String>,
     pub notify_recovery: Option<bool>,
     pub bot: Option<crate::discord_bot::BotPatch>,
+    pub presence_enabled: Option<bool>,
 }
 impl Drop for DiscordPatch {
     fn drop(&mut self) {
@@ -329,6 +339,7 @@ pub struct DiscordView {
     pub delivery_status: String,
     pub recent: Vec<Notice>,
     pub bot: crate::discord_bot::BotView,
+    pub presence_enabled: bool,
 }
 struct Config {
     saved: SavedDiscord,
@@ -358,6 +369,7 @@ impl Discord {
     pub fn new(saved: SavedDiscord) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel(128);
         let client = reqwest::Client::builder()
+            .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
@@ -380,9 +392,17 @@ impl Discord {
             client,
         })
     }
-    pub fn configure(&self, saved: SavedDiscord) {
+    pub fn configure(&self, saved: SavedDiscord, restart_notifications: bool) {
         let mut c = self.config.lock().unwrap();
+        let reset = restart_notifications
+            || c.saved.enabled != saved.enabled
+            || c.saved.encrypted_webhook != saved.encrypted_webhook
+            || c.saved.notify_recovery != saved.notify_recovery
+            || c.saved.bot != saved.bot;
         c.saved = saved;
+        if !reset {
+            return;
+        }
         c.revision += 1;
         c.rejected = false;
         c.status = "Settings saved. Use Send test to check the channel.".into();
@@ -396,6 +416,7 @@ impl Discord {
             notify_recovery: c.saved.notify_recovery,
             delivery_status: c.status.clone(),
             recent: c.recent.iter().cloned().collect(),
+            presence_enabled: c.saved.presence_enabled,
             bot: crate::discord_bot::BotView::new(
                 &c.saved.bot,
                 c.bot_status.clone(),
@@ -403,6 +424,12 @@ impl Discord {
             ),
         }
     }
+    #[cfg(windows)]
+    pub(crate) fn presence_enabled(&self) -> bool {
+        let c = self.config.lock().unwrap();
+        !c.stopped && c.saved.presence_enabled
+    }
+
     pub fn bot_status(&self, state: &str, value: &str) {
         let mut c = self.config.lock().unwrap();
         c.bot_status = value.into();
@@ -871,12 +898,15 @@ mod tests {
                 .is_err()
         );
         assert!(service.record(Notice::test(), true).is_err());
-        service.configure(SavedDiscord {
-            enabled: true,
-            encrypted_webhook: "encrypted-marker".into(),
-            notify_recovery: false,
-            ..Default::default()
-        });
+        service.configure(
+            SavedDiscord {
+                enabled: true,
+                encrypted_webhook: "encrypted-marker".into(),
+                notify_recovery: false,
+                ..Default::default()
+            },
+            false,
+        );
         let mut recovery = Notice::test();
         recovery.recovery = true;
         service.record(recovery, false).unwrap();
@@ -904,7 +934,7 @@ mod tests {
             .try_recv()
             .unwrap();
         assert!(service.current(&q).is_some());
-        service.configure(SavedDiscord::default());
+        service.configure(SavedDiscord::default(), false);
         assert!(service.current(&q).is_none());
         let worker = service.run(None);
         let stop = async {

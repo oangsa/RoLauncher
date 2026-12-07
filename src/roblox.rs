@@ -17,6 +17,7 @@ pub enum FailureKind {
     TargetUnavailable,
     Unsupported,
     Other,
+    Cancelled,
 }
 #[derive(Clone, Debug)]
 pub struct Failure {
@@ -57,10 +58,19 @@ pub struct Roblox {
     pub(crate) ticket_url: Option<String>,
     #[cfg(test)]
     pub(crate) reachability_url: Option<String>,
+    #[cfg(test)]
+    pub(crate) place_universe_url: Option<String>,
+    #[cfg(test)]
+    pub(crate) universe_games_url: Option<String>,
+    #[cfg(test)]
+    pub(crate) game_icons_url: Option<String>,
+    #[cfg(test)]
+    pub(crate) multiget_place_details_url: Option<String>,
 }
 impl Roblox {
     pub fn new() -> Result<Self, String> {
         let client = Client::builder()
+            .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(20))
             .user_agent(concat!("RoLauncher/", env!("CARGO_PKG_VERSION")))
@@ -78,6 +88,14 @@ impl Roblox {
             ticket_url: None,
             #[cfg(test)]
             reachability_url: None,
+            #[cfg(test)]
+            place_universe_url: None,
+            #[cfg(test)]
+            universe_games_url: None,
+            #[cfg(test)]
+            game_icons_url: None,
+            #[cfg(test)]
+            multiget_place_details_url: None,
         })
     }
     fn cookie_header(cookie: &str) -> Result<HeaderValue, Failure> {
@@ -141,14 +159,146 @@ impl Roblox {
             .await
             .is_ok_and(|r| r.status().is_success())
     }
+
+    pub(crate) async fn public_username(&self, user_id: u64) -> Option<String> {
+        let url = format!("https://users.roblox.com/v1/users/{user_id}");
+        let user = self
+            .client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json::<User>()
+            .await
+            .ok()?;
+        (user.id == user_id && !user.name.is_empty()).then_some(user.name)
+    }
+    pub async fn game_details_public(
+        &self,
+        place_id: u64,
+    ) -> Result<(String, Option<String>), Failure> {
+        let default_universe_url =
+            format!("https://apis.roblox.com/universes/v1/places/{place_id}/universe");
+        #[cfg(test)]
+        let universe_url = self
+            .place_universe_url
+            .as_deref()
+            .unwrap_or(&default_universe_url);
+        #[cfg(not(test))]
+        let universe_url = default_universe_url.as_str();
+
+        let universe_resp = self
+            .client
+            .get(universe_url)
+            .send()
+            .await
+            .map_err(|_| Failure::network())?;
+        if universe_resp.status() == StatusCode::NOT_FOUND {
+            return Err(Failure::new(
+                FailureKind::TargetUnavailable,
+                "Game not found",
+            ));
+        }
+        Self::check(universe_resp.status(), "Game lookup")?;
+        let universe_json: serde_json::Value = universe_resp
+            .json()
+            .await
+            .map_err(|_| Failure::new(FailureKind::Other, "Game universe unavailable"))?;
+        let universe = universe_json["universeId"]
+            .as_u64()
+            .filter(|&id| id > 0)
+            .ok_or_else(|| Failure::new(FailureKind::TargetUnavailable, "Game not found"))?;
+
+        let games_url = "https://games.roblox.com/v1/games";
+        #[cfg(test)]
+        let games_url = self.universe_games_url.as_deref().unwrap_or(games_url);
+        let games_fut = self
+            .client
+            .get(games_url)
+            .query(&[("universeIds", universe.to_string())])
+            .send();
+        let icon_fut = self.fetch_game_icon_url(universe, None);
+        let (games_res, thumbnail) = tokio::join!(games_fut, icon_fut);
+        let games_resp = games_res.map_err(|_| Failure::network())?;
+        Self::check(games_resp.status(), "Game lookup")?;
+        let games_json: serde_json::Value = games_resp
+            .json()
+            .await
+            .map_err(|_| Failure::new(FailureKind::Other, "Game details unavailable"))?;
+        let name = games_json["data"][0]["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Failure::new(FailureKind::TargetUnavailable, "Game not found"))?
+            .to_string();
+
+        Ok((name, thumbnail))
+    }
+
+    async fn fetch_game_icon_url(&self, universe: u64, cookie: Option<&str>) -> Option<String> {
+        let icons_url = "https://thumbnails.roblox.com/v1/games/icons";
+        #[cfg(test)]
+        let icons_url = self.game_icons_url.as_deref().unwrap_or(icons_url);
+        let mut req = self.client.get(icons_url).query(&[
+            ("universeIds", universe.to_string()),
+            ("size", "150x150".into()),
+            ("format", "Png".into()),
+            ("isCircular", "false".into()),
+        ]);
+        if let Some(c) = cookie.filter(|s| !s.trim().is_empty()) {
+            req = req.header(COOKIE, Self::cookie_header(c).ok()?);
+        }
+        let response = req.send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let value: serde_json::Value = response.json().await.ok()?;
+        value["data"][0]["imageUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    pub async fn game_details_with_optional_cookie(
+        &self,
+        cookie: Option<&str>,
+        place_id: u64,
+    ) -> Result<(String, Option<String>), Failure> {
+        match self.game_details_public(place_id).await {
+            Ok(meta) => Ok(meta),
+            Err(public_err) => {
+                if let Some(c) = cookie.filter(|s| !s.trim().is_empty())
+                    && matches!(
+                        public_err.kind,
+                        FailureKind::TargetUnavailable
+                            | FailureKind::Permission
+                            | FailureKind::Auth
+                            | FailureKind::Other
+                    )
+                    && let Ok(meta) = self.game_details(c, place_id).await
+                {
+                    return Ok(meta);
+                }
+                Err(public_err)
+            }
+        }
+    }
+
     pub async fn game_details(
         &self,
         cookie: &str,
         place_id: u64,
     ) -> Result<(String, Option<String>), Failure> {
+        let url = "https://games.roblox.com/v1/games/multiget-place-details";
+        #[cfg(test)]
+        let url = self.multiget_place_details_url.as_deref().unwrap_or(url);
         let response = self
             .client
-            .get("https://games.roblox.com/v1/games/multiget-place-details")
+            .get(url)
             .query(&[("placeIds", place_id.to_string())])
             .header(COOKIE, Self::cookie_header(cookie)?)
             .send()
@@ -171,24 +321,7 @@ impl Roblox {
             .as_u64()
             .ok_or_else(|| Failure::new(FailureKind::Other, "Game universe unavailable"))?;
         // A delayed thumbnail must not prevent saving a destination.
-        let thumbnail = async {
-            let response = self
-                .client
-                .get("https://thumbnails.roblox.com/v1/games/icons")
-                .query(&[
-                    ("universeIds", universe.to_string()),
-                    ("size", "150x150".into()),
-                    ("format", "Png".into()),
-                    ("isCircular", "false".into()),
-                ])
-                .header(COOKIE, Self::cookie_header(cookie).ok()?)
-                .send()
-                .await
-                .ok()?;
-            let value: serde_json::Value = response.json().await.ok()?;
-            value["data"][0]["imageUrl"].as_str().map(str::to_string)
-        }
-        .await;
+        let thumbnail = self.fetch_game_icon_url(universe, Some(cookie)).await;
         Ok((name, thumbnail))
     }
     pub async fn launch_uri(
@@ -567,5 +700,123 @@ mod tests {
         assert!(share_invite(&good, 1).is_ok());
         assert!(share_invite(&good, 2).is_err());
         assert!(share_invite(&serde_json::json!({"error":"unknown"}), 1).is_err());
+    }
+
+    async fn spawn_mock_http(
+        responses: std::collections::HashMap<&'static str, (&'static str, String)>,
+    ) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let map = std::sync::Arc::new(responses);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let map = map.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let base_path = path.split('?').next().unwrap_or(path);
+                    let (status, body) = map
+                        .get(base_path)
+                        .cloned()
+                        .unwrap_or(("404 Not Found", "{}".to_string()));
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn public_game_details_succeeds_without_cookie_and_handles_missing_icon() {
+        let base = spawn_mock_http(std::collections::HashMap::from([
+            ("/universe", ("200 OK", r#"{"universeId":1359573625}"#.into())),
+            (
+                "/games",
+                (
+                    "200 OK",
+                    r#"{"data":[{"id":1359573625,"name":"Deepwoken"}]}"#.into(),
+                ),
+            ),
+            (
+                "/icons",
+                (
+                    "200 OK",
+                    r#"{"data":[{"targetId":1359573625,"state":"Completed","imageUrl":"https://tr.rbxcdn.com/test/150/150/Image/Png/noFilter"}]}"#.into(),
+                ),
+            ),
+        ]))
+        .await;
+        let mut rbx = Roblox::new().unwrap();
+        rbx.place_universe_url = Some(format!("{base}/universe"));
+        rbx.universe_games_url = Some(format!("{base}/games"));
+        rbx.game_icons_url = Some(format!("{base}/icons"));
+
+        let (name, thumb) = rbx
+            .game_details_with_optional_cookie(None, 4111023553)
+            .await
+            .unwrap();
+        assert_eq!(name, "Deepwoken");
+        assert_eq!(
+            thumb.as_deref(),
+            Some("https://tr.rbxcdn.com/test/150/150/Image/Png/noFilter")
+        );
+
+        rbx.game_icons_url = Some(format!("{base}/missing-icons"));
+        let (name2, thumb2) = rbx
+            .game_details_with_optional_cookie(None, 4111023553)
+            .await
+            .unwrap();
+        assert_eq!(name2, "Deepwoken");
+        assert!(thumb2.is_none());
+    }
+
+    #[tokio::test]
+    async fn game_details_falls_back_to_authenticated_endpoint_when_public_unavailable() {
+        let base = spawn_mock_http(std::collections::HashMap::from([
+            ("/universe", ("404 Not Found", "{}".into())),
+            (
+                "/multiget",
+                (
+                    "200 OK",
+                    r#"[{"placeId":99,"name":"Private Test","universeId":777}]"#.into(),
+                ),
+            ),
+            (
+                "/icons",
+                (
+                    "200 OK",
+                    r#"{"data":[{"targetId":777,"state":"Completed","imageUrl":"https://tr.rbxcdn.com/priv.png"}]}"#.into(),
+                ),
+            ),
+        ]))
+        .await;
+        let mut rbx = Roblox::new().unwrap();
+        rbx.place_universe_url = Some(format!("{base}/universe"));
+        rbx.multiget_place_details_url = Some(format!("{base}/multiget"));
+        rbx.game_icons_url = Some(format!("{base}/icons"));
+
+        let err = rbx
+            .game_details_with_optional_cookie(None, 99)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, FailureKind::TargetUnavailable);
+
+        let (name, thumb) = rbx
+            .game_details_with_optional_cookie(Some("cookie-val"), 99)
+            .await
+            .unwrap();
+        assert_eq!(name, "Private Test");
+        assert_eq!(thumb.as_deref(), Some("https://tr.rbxcdn.com/priv.png"));
     }
 }

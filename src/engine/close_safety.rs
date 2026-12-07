@@ -345,15 +345,38 @@ impl Engine {
         identity: ProcessIdentity,
         players: &[platform::Player],
     ) -> Result<(), String> {
+        self.attach_player_with_evidence(expected, identity, players, false)
+    }
+
+    pub(super) fn attach_player_with_evidence(
+        &self,
+        expected: &Account,
+        identity: ProcessIdentity,
+        players: &[platform::Player],
+        direct: bool,
+    ) -> Result<(), String> {
         let stage_recording = self.transaction(|state| {
+            if direct {
+                Self::check_dispatch_authorization(
+                    state,
+                    expected,
+                    self.is_shutdown(),
+                    self.0.launch_allowed.load(Ordering::Acquire),
+                )
+                .map_err(|(reason, _)| reason.to_owned())?;
+            }
             let current = account_mut(state, &expected.id)?;
             if current.generation != expected.generation
                 || current.process.is_some()
                 || current.tracker.as_ref() != Some(&identity.tracker)
+                || (direct && current.operation_id != expected.operation_id)
             {
                 return Err("Player attachment superseded".into());
             }
             if !verified_unique(state, &expected.id, &identity, players, false) {
+                if direct {
+                    return Err("Direct launch ownership is ambiguous".into());
+                }
                 let current = account_mut(state, &expected.id)?;
                 current.status = Status::NeedsAttention;
                 current.last_error = Some("Launch ownership is ambiguous; client preserved".into());
@@ -388,9 +411,17 @@ impl Engine {
                     "tracker": identity.tracker.parse::<u64>().ok(),
                     "process": crate::diagnostics::process(&identity),
                     "stage": "ownership_verified",
+                    "evidence": if direct { "direct_dispatch" } else { "tracker_discovery" },
                     "late_after_readiness_timeout": late_after_unresolved,
                 }),
             );
+            if direct {
+                state
+                    .runtime_lifecycle
+                    .entry(expected.id.clone())
+                    .or_default()
+                    .last_verified_launch_stage = Some(LaunchReadinessStage::OwnershipVerified);
+            }
             Ok((current_generation, LaunchReadinessStage::OwnershipVerified))
         })?;
         self.note_launch_stage(

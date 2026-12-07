@@ -7,7 +7,7 @@ description = "Native GPUI desktop shell for RoLauncher"
 
 [features]
 default = []
-ui-smoke = []
+ui-smoke = ["windows-sys/Win32_Storage_Xps"]
 
 [target.'cfg(windows)'.dependencies]
 chrono = { version = "0.4", features = ["serde"] }

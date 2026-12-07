@@ -34,7 +34,7 @@ with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
     for filename in ["Cargo.toml", "Cargo.lock", "AGENTS.md", "README.md", "src/engine/management.rs",
                      "src/updates.rs", "desktop/src/main.rs", "desktop/src/app/mod.rs",
                      "desktop/src/api.rs", "desktop/src/pages/resources.rs", "desktop/Cargo.toml",
-                     "scripts/sober-isolation/options.json", "desktop.linux/MainWindow.Smoke.cs",
+                     "desktop/src/bootstrap.rs", "desktop/src/platform/window.rs",
                      f"docs/RELEASE-{core(version)}.md", "docs/VALIDATION.md", "docs/API.md", "docs/USAGE.md",
                      "docs/DEVELOPMENT.md", "docs/PERFORMANCE.md", "desktop/build.rs", "desktop/app.manifest",
                      "desktop/CHANGELOG.txt", "src/store.rs", "src/platform.rs",
@@ -43,33 +43,19 @@ with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
                      "CHANGELOG.md"]:
         assert filename in paths, filename
         assert source.read(paths[filename]) == (root / filename).read_bytes(), filename
-    for filename in ["desktop.linux/RoLauncher.Linux.csproj", "desktop.linux/packages.lock.json",
-                     "desktop.linux/MainWindow.Platform.cs", "desktop/src/bootstrap.rs", "desktop/src/platform/window.rs",
-                     "src/platform_linux.rs", "src/login_linux.rs", "src/ui_linux.rs", "docs/LINUX.md",
-                     "scripts/build-linux.sh", "scripts/package-linux.py", "scripts/login-linux.py",
-                     "scripts/message-linux.py", "scripts/apply-update-linux.py", "scripts/install-linux.py",
-                     "scripts/test-linux-update.py", "scripts/ui-smoke-linux.py", "scripts/verify-linux-package.py",
-                     "scripts/publish-beta.py", "scripts/test-publish-beta.py", ".github/workflows/beta-release.yml", ".github/workflows/linux.yml"]:
-        assert filename in paths, filename
-        assert source.read(paths[filename]) == (root / filename).read_bytes(), filename
-    for file in (root / "desktop.linux").iterdir():
-        if file.is_file():
-            filename = "desktop.linux/" + file.name
-            assert filename in paths, filename
-            assert source.read(paths[filename]) == file.read_bytes(), filename
     assert not any("/bin/" in p or "/obj/" in p or ".tools/" in p for p in paths)
+    assert not any(Path(p).suffix.lower() in {".cs", ".xaml", ".csproj", ".sln", ".slnx"} for p in paths)
     assert f'version = "{version}"'.encode() in source.read(paths["Cargo.toml"])
     assert re.search(r'name = "rolauncher"\s+version = "' + re.escape(version) + '"', source.read(paths["Cargo.lock"]).decode())
     assert source.read(paths["README.md"]).decode().startswith(f"# RoLauncher {version}")
-    for filename in ["assets/fonts/Inter-Regular.ttf", "assets/fonts/Inter-SemiBold.ttf", "assets/fonts/Inter-Bold.ttf",
-                     "assets/fonts/Inter-Italic.ttf", "assets/fonts/Inter-Regular.ttf.manifest", "assets/fonts/README.md", "licenses/inter-OFL.txt"]:
-        assert source.read(paths[filename]) == (root / filename).read_bytes(), filename
+    assert source.read(paths["licenses/inter-OFL.txt"]) == (root / "licenses/inter-OFL.txt").read_bytes()
     assert not any("RbxTools.Desktop" in p for p in paths)
 with zipfile.ZipFile(dist / f"{name}-windows-x64.zip") as package:
     assert package.testzip() is None
     paths = {p.replace("\\", "/"): p for p in package.namelist()}
     for filename in ["RoLauncher.exe", "WebView2Loader.dll", "AGENTS.md", "README.md", "LICENSE",
                      "THIRD_PARTY_NOTICES.md", "desktop/RoLauncher.Desktop.exe",
+                     "licenses/WebView2-SDK-LICENSE.txt", "licenses/inno-setup.txt",
                      "desktop/CHANGELOG.txt", "desktop/RoLauncher.ico", "desktop/licenses/dependencies.json", "licenses/dependencies.json"]:
         assert f"{name}/{filename}" in paths, filename
     assert package.read(paths[f"{name}/AGENTS.md"]) == (root / "AGENTS.md").read_bytes()
@@ -101,12 +87,13 @@ if args.smoke_shell:
                               available=False, release_url=f"https://github.com/oangsa/RoLauncher/releases/tag/v{version}",
                               download_url="", checksums_url="", installer_url=""))
         def do_GET(self):
-            requests.append(self.path)
-            if self.path == "/v1/status":
+            route = self.path.partition("?")[0]
+            requests.append(route)
+            if route == "/v1/status":
                 body = dict(accounts=[], profiles=[], update_repository="", network_suspended=False, compatibility="Isolated release fixture")
-            elif self.path == "/v1/settings/discord":
+            elif route == "/v1/settings/discord":
                 body = dict(enabled=False, configured=False, notify_recovery=True, delivery_status="Fixture only", recent=[])
-            elif self.path in ("/v1/backups", "/v1/activity"):
+            elif route in ("/v1/backups", "/v1/activity"):
                 body = []
             else:
                 body = {}
@@ -132,6 +119,34 @@ if args.smoke_shell:
         server.shutdown()
     import shutil
     import tempfile
+    import ctypes
+
+    # Exercise the real Supervisor-to-desktop bootstrap with an OS-assigned port.
+    with tempfile.TemporaryDirectory(prefix="rolauncher-release-bridge-") as temporary:
+        bridge_dir = Path(temporary)
+        (bridge_dir / "accounts.json").write_text(json.dumps(dict(
+            accounts=[], encrypted_api_token="", multi_instance_enabled=False,
+        )), encoding="utf-8")
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        title = f"RoLauncher {version}"
+        assert not user32.FindWindowW(None, title), "Close the existing release shell before package smoke"
+        bridge = subprocess.Popen([str(dist / name / "RoLauncher.exe"), "--data-dir", temporary, "--port", "0"])
+        try:
+            deadline = time.monotonic() + 20
+            window = user32.FindWindowW(None, title)
+            while not window and bridge.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+                window = user32.FindWindowW(None, title)
+            assert window and bridge.poll() is None, "Packaged desktop did not open using the bound port"
+            assert int((bridge_dir / "supervisor-port.txt").read_text()) > 0
+            print("Packaged Supervisor started GPUI with an OS-assigned loopback port.")
+        finally:
+            if bridge.poll() is None:
+                subprocess.run(["taskkill", "/pid", str(bridge.pid), "/t", "/f"], capture_output=True)
+                bridge.wait(timeout=10)
+
     diag_dir = Path(tempfile.mkdtemp(prefix="rolauncher-release-diag-"))
     try:
         subprocess.run(

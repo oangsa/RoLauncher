@@ -2,14 +2,18 @@
 
 use crate::components::primitives::BannerTone;
 use crate::components::text_input::TextInput;
-use crate::domain::models::{GameLookupResponse, LaunchProfile};
+use crate::domain::bootstrapper::BootstrapperView;
+use crate::domain::customization::{CustomizationView, FontMappingConfig, ManagedAssetRecord};
+use crate::domain::fastflags::{FastFlagsView, ValidationIssueView};
+use crate::domain::models::{GameLookupResponse, LaunchProfile, Target};
 use crate::platform::appearance::AppearancePreference;
-use gpui::Entity;
-use std::collections::{HashMap, HashSet};
+use gpui::{Entity, FocusHandle, RenderImage, Task};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// Top-level navigation destinations mirroring WinUI grouped sections.
+/// Top-level navigation destinations grouped by section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavTab {
     Accounts,
@@ -19,6 +23,7 @@ pub enum NavTab {
     Presets,
     General,
     Joining,
+    Roblox,
     Discord,
     Backups,
     Updates,
@@ -27,7 +32,7 @@ pub enum NavTab {
 
 impl NavTab {
     /// Ordered navigation items across the fixed sidebar.
-    pub const ALL: [NavTab; 11] = [
+    pub const ALL: [NavTab; 12] = [
         NavTab::Accounts,
         NavTab::Games,
         NavTab::Dashboard,
@@ -35,6 +40,7 @@ impl NavTab {
         NavTab::Presets,
         NavTab::General,
         NavTab::Joining,
+        NavTab::Roblox,
         NavTab::Discord,
         NavTab::Backups,
         NavTab::Updates,
@@ -46,9 +52,12 @@ impl NavTab {
         match self {
             Self::Accounts | Self::Games | Self::Dashboard | Self::Resources => "WORKSPACE",
             Self::Presets => "ACCOUNTS",
-            Self::General | Self::Joining | Self::Discord | Self::Backups | Self::Updates => {
-                "SETTINGS"
-            }
+            Self::General
+            | Self::Joining
+            | Self::Roblox
+            | Self::Discord
+            | Self::Backups
+            | Self::Updates => "SETTINGS",
             Self::Support => "TOOLS",
         }
     }
@@ -63,6 +72,7 @@ impl NavTab {
             Self::Presets => "Account presets",
             Self::General => "General",
             Self::Joining => "Game joining",
+            Self::Roblox => "Roblox",
             Self::Discord => "Discord",
             Self::Backups => "Backups",
             Self::Updates => "Updates",
@@ -80,6 +90,7 @@ impl NavTab {
             Self::Presets | Self::Backups => "\u{e8f1}",
             Self::General => "\u{e713}",
             Self::Joining => "\u{e768}",
+            Self::Roblox => "\u{e9e9}",
             Self::Discord => "\u{e8f2}",
             Self::Updates => "\u{e895}",
             Self::Support => "\u{e90f}",
@@ -122,6 +133,20 @@ pub enum OpenMenu {
     SettingsJoinType,
     SettingsServer,
     SettingsBackup,
+    Info(&'static str, usize),
+    RobloxMsaa,
+    RobloxRenderer,
+    RobloxDpi,
+    RobloxFullscreen,
+    RobloxFrmQuality,
+    RobloxMeshDetail,
+    RobloxGrass,
+    RobloxGraySky,
+    RobloxPauseVoxelLighting,
+    RobloxAddCatalogFlag,
+    RobloxBackup,
+    RobloxCustomizationBackup,
+    RobloxInstallMode,
 }
 
 /// Currently active modal dialog overlay.
@@ -132,6 +157,7 @@ pub enum ActiveModal {
     GameEditor(GameEditorModal),
     PresetLookup(PresetLookupModal),
     PresetReview(PresetReviewModal),
+    RobloxOperation,
     Changelog,
     Token(TokenModal),
     Confirm(ConfirmModal),
@@ -147,9 +173,11 @@ pub struct AccountEditorModal {
     pub private_input: Entity<TextInput>,
     pub group_input: Entity<TextInput>,
     pub game_profile_id: Option<String>,
+    pub saved_game_label: Option<String>,
+    pub selected_game_snapshot: Option<Target>,
+    pub choose_game_focus: FocusHandle,
     pub auto_recovery: bool,
     pub fallback_policy: String,
-    pub lookup_preview: Option<GameLookupResponse>,
     pub error: Option<String>,
 }
 
@@ -183,7 +211,9 @@ pub struct GameEditorModal {
     pub place_input: Entity<TextInput>,
     pub job_input: Entity<TextInput>,
     pub private_input: Entity<TextInput>,
-    pub lookup: Option<GameLookupResponse>,
+    pub preview_place: Option<u64>,
+    pub preview_task: Option<Task<Option<GameLookupResponse>>>,
+    pub preview_failed: bool,
     pub error: Option<String>,
 }
 
@@ -218,6 +248,147 @@ pub enum ConfirmAction {
     ExportPresetsNotice,
     RestoreBackup(String),
     InstallUpdate,
+    ResetFastFlags,
+    OverwriteExternalFastFlags,
+    RestoreFastFlagBackup(String),
+    ResetCustomization,
+    OverwriteExternalCustomization,
+    RestoreCustomizationBackup(String),
+    ReinstallRoblox,
+    ClearBootstrapperCache,
+}
+
+/// Interactive draft & view state for Settings → Roblox (Graphics Settings + FastFlag Editor).
+pub struct RobloxFastFlagsState {
+    pub view: Option<FastFlagsView>,
+    pub loaded: bool,
+    pub draft_sync_enabled: bool,
+    pub draft_flags: BTreeMap<String, String>,
+    pub draft_revision: Option<u64>,
+    pub unsupported_draft: BTreeMap<String, String>,
+    pub validation_issues: Vec<ValidationIssueView>,
+    pub warnings: Vec<String>,
+    pub show_preset_flags: bool,
+    pub show_json_editor: bool,
+    pub selected_catalog_flag: String,
+    pub selected_backup: Option<String>,
+    pub search_input: Entity<TextInput>,
+    pub add_value_input: Entity<TextInput>,
+    pub edit_flag_name: Option<String>,
+    pub edit_value_input: Entity<TextInput>,
+    pub json_editor_input: Entity<TextInput>,
+}
+
+impl RobloxFastFlagsState {
+    pub fn has_unsaved_changes(&self) -> bool {
+        let Some(view) = &self.view else {
+            return !self.draft_flags.is_empty() || !self.unsupported_draft.is_empty();
+        };
+        self.draft_sync_enabled != view.sync_enabled
+            || self.draft_flags != view.flags
+            || !self.unsupported_draft.is_empty()
+    }
+}
+
+/// Top-level sub-section inside Settings → Roblox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RobloxSection {
+    Client,
+    Graphics,
+    FastFlagEditor,
+    Customization,
+}
+
+impl RobloxSection {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+            Self::Graphics => "graphics",
+            Self::FastFlagEditor => "fastflags",
+            Self::Customization => "customization",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "client" => Self::Client,
+            "fastflags" => Self::FastFlagEditor,
+            "customization" => Self::Customization,
+            _ => Self::Graphics,
+        }
+    }
+}
+
+/// Interactive view and live progress state for Settings → Roblox → Client.
+#[derive(Default)]
+pub struct RobloxBootstrapperState {
+    pub view: Option<BootstrapperView>,
+    pub loaded: bool,
+    pub checking: bool,
+    pub polling: bool,
+    pub starting: bool,
+    pub cancel_pending: bool,
+    pub progress_error: Option<String>,
+}
+
+/// Category selector inside Settings → Roblox → Customization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomizationCategory {
+    Cursor,
+    Fonts,
+    Emoji,
+    Sounds,
+}
+
+impl CustomizationCategory {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cursor => "cursor",
+            Self::Fonts => "fonts",
+            Self::Emoji => "emoji",
+            Self::Sounds => "sounds",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "fonts" => Self::Fonts,
+            "emoji" => Self::Emoji,
+            "sounds" => Self::Sounds,
+            _ => Self::Cursor,
+        }
+    }
+}
+
+/// Interactive draft, preview cache, and view state for Settings → Roblox → Customization.
+pub struct RobloxCustomizationState {
+    pub view: Option<CustomizationView>,
+    pub loaded: bool,
+    pub section: RobloxSection,
+    pub category: CustomizationCategory,
+    pub show_advanced: bool,
+    pub draft_sync_enabled: bool,
+    pub draft_slots: BTreeMap<String, ManagedAssetRecord>,
+    pub draft_font_mapping: FontMappingConfig,
+    pub selected_backup: Option<String>,
+    pub preview_images: HashMap<String, Option<Arc<RenderImage>>>,
+    pub preview_images_loading: HashSet<String>,
+    pub loaded_font_hashes: HashSet<String>,
+    pub font_loading_hashes: HashSet<String>,
+    pub playing_sound_slot: Option<String>,
+    pub validation_error: Option<String>,
+    pub draft_warnings: Vec<String>,
+}
+
+impl RobloxCustomizationState {
+    pub fn has_unsaved_changes(&self) -> bool {
+        let Some(view) = &self.view else {
+            return !self.draft_slots.is_empty() || self.draft_sync_enabled;
+        };
+        self.draft_sync_enabled != view.sync_enabled
+            || self.draft_slots != view.slots
+            || self.draft_font_mapping != view.font_mapping
+    }
 }
 
 /// Reusable yes/no confirmation modal state.

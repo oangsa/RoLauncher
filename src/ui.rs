@@ -9,6 +9,56 @@ pub fn message(text: &str) {
         );
     }
 }
+
+pub(crate) fn update_failure_decision(
+    details: &str,
+    may_retry: bool,
+    may_continue: bool,
+) -> crate::engine::bootstrapper::UpdateFailureDecision {
+    use crate::engine::bootstrapper::UpdateFailureDecision;
+    let window_title = wide("RoLauncher");
+    let heading = wide("Roblox update could not be completed");
+    let content = wide(details);
+    let retry = wide("Retry Update");
+    let continue_installed = wide("Continue with Installed Version");
+    let cancel = wide("Cancel Launch");
+    let mut buttons = Vec::new();
+    if may_retry {
+        buttons.push(TASKDIALOG_BUTTON {
+            nButtonID: IDRETRY,
+            pszButtonText: retry.as_ptr(),
+        });
+    }
+    if may_continue {
+        buttons.push(TASKDIALOG_BUTTON {
+            nButtonID: IDCONTINUE,
+            pszButtonText: continue_installed.as_ptr(),
+        });
+    }
+    buttons.push(TASKDIALOG_BUTTON {
+        nButtonID: IDCANCEL,
+        pszButtonText: cancel.as_ptr(),
+    });
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_COMMAND_LINKS,
+        pszWindowTitle: window_title.as_ptr(),
+        pszMainInstruction: heading.as_ptr(),
+        pszContent: content.as_ptr(),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: if may_retry { IDRETRY } else { IDCANCEL },
+        ..Default::default()
+    };
+    let mut button = IDCANCEL;
+    // SAFETY: The input strings and button array stay live for the modal call.
+    let result = unsafe { TaskDialogIndirect(&config, &mut button, null_mut(), null_mut()) };
+    match (result, button) {
+        (0, IDRETRY) if may_retry => UpdateFailureDecision::Retry,
+        (0, IDCONTINUE) if may_continue => UpdateFailureDecision::Continue,
+        _ => UpdateFailureDecision::Cancel,
+    }
+}
 use crate::{
     engine::{AccountPatch, Engine},
     model::{Account, Target},
@@ -284,6 +334,7 @@ impl Ui {
                 Some(url.trim().into())
             },
             bot: None,
+            presence_enabled: None,
         });
         match result {
             Ok(_) => {
@@ -832,6 +883,7 @@ impl Ui {
                     webhook_url: Some(String::new()),
                     notify_recovery: None,
                     bot: None,
+                    presence_enabled: None,
                 });
                 if let Err(error) = result {
                     message(&error);

@@ -187,20 +187,20 @@ impl Engine {
         })
     }
     pub async fn game_details(&self, place_id: u64) -> Result<(String, Option<String>), String> {
-        let encrypted = self
-            .0
-            .state
-            .lock()
-            .unwrap()
-            .database
-            .accounts
-            .first()
-            .map(|a| a.encrypted_session.clone())
-            .ok_or("Add an account to look up games")?;
-        let cookie = platform::unprotect(&encrypted)?;
+        let encrypted = {
+            let state = self.0.state.lock().unwrap();
+            state
+                .database
+                .accounts
+                .iter()
+                .find(|a| a.account.status != crate::model::Status::NeedsAttention)
+                .or_else(|| state.database.accounts.first())
+                .map(|a| a.encrypted_session.clone())
+        };
+        let cookie = encrypted.and_then(|enc| platform::unprotect(&enc).ok());
         self.0
             .roblox
-            .game_details(&cookie, place_id)
+            .game_details_with_optional_cookie(cookie.as_deref().map(String::as_str), place_id)
             .await
             .map_err(|e| e.message)
     }
@@ -221,7 +221,8 @@ impl Engine {
         })
     }
     pub fn retry_now(&self, id: &str) -> Result<Operation, String> {
-        let result = self.transaction(|s| {
+        let _dispatch = self.0.dispatch_lock.lock().unwrap();
+        let result = self.check_live_session_conflict(id).and_then(|()| self.transaction(|s| {
             if s.network_suspended { return Err("Connectivity is suspended; wait for the network to return".into()); }
             let a = account_mut(s, id)?;
             if a.status != Status::Backoff || a.next_retry.is_none() || !a.desired_running || !a.auto_recovery {
@@ -240,7 +241,7 @@ impl Engine {
                 intent.operation_id = Some(op.id);
             }
             s.operations.insert(op.id, op.clone()); Ok(op)
-        });
+        }));
         self.journal_command(id, "retry", "api_or_desktop", &result);
         result
     }

@@ -1,5 +1,12 @@
 //! Authenticated loopback HTTP client and SSE resource stream for the RoLauncher supervisor.
 
+use crate::domain::bootstrapper::{
+    BootstrapperProgressView, BootstrapperView, UpdateBootstrapperRequest,
+};
+use crate::domain::customization::{
+    CustomizationView, ImportAssetResponse, ImportPackageResponse, SaveCustomizationRequest,
+};
+use crate::domain::fastflags::{FastFlagsView, ImportValidationResponse, SaveFastFlagsRequest};
 use crate::domain::models::{
     Account, Activity, DiscordView, GameLookupResponse, GameProfile, LaunchProfile,
     ResourceSnapshotResponse, Snapshot, UpdateView,
@@ -228,8 +235,10 @@ impl ApiClient {
     }
 
     /// Fetches the complete runtime snapshot (`GET /v1/status`).
-    pub async fn status(&self) -> Result<Snapshot, String> {
-        self.send_json::<(), Snapshot>(Method::GET, &["status"], &[], None, None)
+    pub async fn status(&self, observe_players: bool) -> Result<Snapshot, String> {
+        let query = [("observe_players", "true")];
+        let query = if observe_players { &query[..] } else { &[] };
+        self.send_json::<(), Snapshot>(Method::GET, &["status"], query, None, None)
             .await
     }
 
@@ -354,8 +363,14 @@ impl ApiClient {
     /// Looks up place name & thumbnail metadata (`GET /v1/games/{place_id}`).
     pub async fn game_details(&self, place_id: u64) -> Result<GameLookupResponse, String> {
         let id = place_id.to_string();
-        self.send_json::<(), GameLookupResponse>(Method::GET, &["games", &id], &[], None, None)
-            .await
+        self.send_json::<(), GameLookupResponse>(
+            Method::GET,
+            &["games", &id],
+            &[],
+            None,
+            Some(Duration::from_secs(45)),
+        )
+        .await
     }
 
     /// Saves or updates a saved game entry (`POST /v1/game-profiles`).
@@ -551,6 +566,406 @@ impl ApiClient {
         self.send_json::<(), DiscordView>(
             Method::POST,
             &["settings", "discord", "bot", action],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Fetches Roblox FastFlag settings, catalog, and sync status (`GET /v1/settings/fastflags`).
+    pub async fn fastflags(&self) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::GET,
+            &["settings", "fastflags"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Validates raw FastFlag JSON (`POST /v1/settings/fastflags/validate`).
+    pub async fn validate_fastflags(&self, json: &str) -> Result<ImportValidationResponse, String> {
+        let body = serde_json::json!({ "json": json });
+        self.send_json(
+            Method::POST,
+            &["settings", "fastflags", "validate"],
+            &[],
+            Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Saves and optionally synchronizes FastFlags (`PUT /v1/settings/fastflags`).
+    pub async fn save_fastflags(
+        &self,
+        req: &SaveFastFlagsRequest,
+    ) -> Result<FastFlagsView, String> {
+        self.send_json(
+            Method::PUT,
+            &["settings", "fastflags"],
+            &[],
+            Some(req),
+            None,
+        )
+        .await
+    }
+
+    /// Resets managed FastFlags to Roblox defaults (`POST /v1/settings/fastflags/reset`).
+    pub async fn reset_fastflags(&self) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::POST,
+            &["settings", "fastflags", "reset"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Reads and inspects the active disk ClientAppSettings.json (`POST /v1/settings/fastflags/import-external`).
+    pub async fn import_external_fastflags(&self) -> Result<ImportValidationResponse, String> {
+        self.send_json::<(), ImportValidationResponse>(
+            Method::POST,
+            &["settings", "fastflags", "import-external"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Creates a FastFlag configuration backup (`POST /v1/settings/fastflags/backups`).
+    pub async fn create_fastflag_backup(&self) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::POST,
+            &["settings", "fastflags", "backups"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Restores a named FastFlag backup (`POST /v1/settings/fastflags/backups/{name}/restore`).
+    pub async fn restore_fastflag_backup(&self, name: &str) -> Result<FastFlagsView, String> {
+        self.send_json::<(), FastFlagsView>(
+            Method::POST,
+            &["settings", "fastflags", "backups", name, "restore"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Fetches Roblox client customization settings, catalog, and sync status (`GET /v1/settings/customization`).
+    pub async fn customization(&self) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::GET,
+            &["settings", "customization"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Validates and imports a local asset into managed customization storage (`POST /v1/settings/customization/import-asset`).
+    pub async fn import_customization_asset(
+        &self,
+        slot_id: &str,
+        path: &str,
+    ) -> Result<ImportAssetResponse, String> {
+        let body = serde_json::json!({ "slot_id": slot_id, "path": path });
+        self.send_json(
+            Method::POST,
+            &["settings", "customization", "import-asset"],
+            &[],
+            Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Fetches verified bytes for a managed customization asset (`GET /v1/settings/customization/assets/{file}`).
+    pub async fn customization_asset_bytes(&self, storage_file: &str) -> Result<Vec<u8>, String> {
+        let url = self.endpoint(&["settings", "customization", "assets", storage_file], &[])?;
+        let token = self.token.as_str().to_string();
+        let http = self.http.clone();
+        self.runtime
+            .spawn(async move {
+                let resp = http
+                    .get(url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Failed to load customization asset: {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!(
+                        "Asset preview unavailable (HTTP {}).",
+                        resp.status()
+                    ));
+                }
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Failed to read asset bytes: {e}"))?;
+                Ok(bytes.to_vec())
+            })
+            .await
+            .map_err(|_| "Asset preview task failed.".to_string())?
+    }
+
+    /// Fetches default Roblox cursor PNG bytes (`GET /v1/settings/customization/default-preview/{slot}`).
+    pub async fn customization_default_preview_bytes(
+        &self,
+        slot_id: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let url = self.endpoint(
+            &["settings", "customization", "default-preview", slot_id],
+            &[],
+        )?;
+        let token = self.token.as_str().to_string();
+        let http = self.http.clone();
+        self.runtime
+            .spawn(async move {
+                let resp = http
+                    .get(url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Failed to load default cursor preview: {e}"))?;
+                if resp.status() == StatusCode::NO_CONTENT {
+                    return Ok(None);
+                }
+                if !resp.status().is_success() {
+                    return Ok(None);
+                }
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Failed to read default preview bytes: {e}"))?;
+                Ok(Some(bytes.to_vec()))
+            })
+            .await
+            .map_err(|_| "Default preview task failed.".to_string())?
+    }
+
+    /// Saves and optionally synchronizes client customization (`PUT /v1/settings/customization`).
+    pub async fn save_customization(
+        &self,
+        req: &SaveCustomizationRequest,
+    ) -> Result<CustomizationView, String> {
+        self.send_json(
+            Method::PUT,
+            &["settings", "customization"],
+            &[],
+            Some(req),
+            None,
+        )
+        .await
+    }
+
+    /// Resets managed client customization to Roblox defaults (`POST /v1/settings/customization/reset`).
+    pub async fn reset_customization(&self) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::POST,
+            &["settings", "customization", "reset"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Creates a customization backup (`POST /v1/settings/customization/backups`).
+    pub async fn create_customization_backup(&self) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::POST,
+            &["settings", "customization", "backups"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Restores a named customization backup (`POST /v1/settings/customization/backups/{name}/restore`).
+    pub async fn restore_customization_backup(
+        &self,
+        name: &str,
+    ) -> Result<CustomizationView, String> {
+        self.send_json::<(), CustomizationView>(
+            Method::POST,
+            &["settings", "customization", "backups", name, "restore"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Exports customization package or Roblox overlay ZIP (`POST /v1/settings/customization/export`).
+    pub async fn export_customization_package(
+        &self,
+        format: &str,
+        destination_path: &str,
+        slots: Option<
+            &std::collections::BTreeMap<String, crate::domain::customization::ManagedAssetRecord>,
+        >,
+        font_mapping: Option<&crate::domain::customization::FontMappingConfig>,
+    ) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Msg {
+            message: String,
+        }
+        let body = serde_json::json!({
+            "format": format,
+            "destination_path": destination_path,
+            "slots": slots,
+            "font_mapping": font_mapping,
+        });
+        let res: Msg = self
+            .send_json(
+                Method::POST,
+                &["settings", "customization", "export"],
+                &[],
+                Some(&body),
+                None,
+            )
+            .await?;
+        Ok(res.message)
+    }
+
+    /// Imports a `.rocustom.json` customization package into draft (`POST /v1/settings/customization/import-package`).
+    pub async fn import_customization_package(
+        &self,
+        path: &str,
+    ) -> Result<ImportPackageResponse, String> {
+        let body = serde_json::json!({ "path": path });
+        self.send_json(
+            Method::POST,
+            &["settings", "customization", "import-package"],
+            &[],
+            Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Reads the bootstrapper status, installation health, and cache (`GET /v1/settings/bootstrapper`).
+    pub async fn bootstrapper(&self) -> Result<BootstrapperView, String> {
+        self.send_json::<(), BootstrapperView>(
+            Method::GET,
+            &["settings", "bootstrapper"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Updates bootstrapper settings (`PATCH /v1/settings/bootstrapper`).
+    pub async fn update_bootstrapper(
+        &self,
+        req: &UpdateBootstrapperRequest,
+    ) -> Result<BootstrapperView, String> {
+        self.send_json(
+            Method::PATCH,
+            &["settings", "bootstrapper"],
+            &[],
+            Some(req),
+            None,
+        )
+        .await
+    }
+
+    /// Checks official Roblox endpoints for updates (`POST /v1/settings/bootstrapper/check`).
+    pub async fn check_bootstrapper_updates(&self) -> Result<BootstrapperView, String> {
+        self.send_json::<(), BootstrapperView>(
+            Method::POST,
+            &["settings", "bootstrapper", "check"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Starts an asynchronous install/update/migration (`POST /v1/settings/bootstrapper/install`).
+    pub async fn install_bootstrapper(
+        &self,
+        prefer_official_migration: bool,
+    ) -> Result<BootstrapperProgressView, String> {
+        let body = serde_json::json!({
+            "prefer_official_migration": prefer_official_migration,
+        });
+        self.send_json(
+            Method::POST,
+            &["settings", "bootstrapper", "install"],
+            &[],
+            Some(&body),
+            None,
+        )
+        .await
+    }
+
+    /// Starts an asynchronous installation repair (`POST /v1/settings/bootstrapper/repair`).
+    pub async fn repair_bootstrapper(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::POST,
+            &["settings", "bootstrapper", "repair"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Starts a clean Roblox reinstall (`POST /v1/settings/bootstrapper/reinstall`).
+    pub async fn reinstall_bootstrapper(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::POST,
+            &["settings", "bootstrapper", "reinstall"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Requests cancellation of an active bootstrapper operation (`POST /v1/settings/bootstrapper/cancel`).
+    pub async fn cancel_bootstrapper(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::POST,
+            &["settings", "bootstrapper", "cancel"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Clears downloaded package archives (`POST /v1/settings/bootstrapper/cache/clear`).
+    pub async fn clear_bootstrapper_cache(&self) -> Result<BootstrapperView, String> {
+        self.send_json::<(), BootstrapperView>(
+            Method::POST,
+            &["settings", "bootstrapper", "cache", "clear"],
+            &[],
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Polls live bootstrapper operation progress (`GET /v1/settings/bootstrapper/progress`).
+    pub async fn bootstrapper_progress(&self) -> Result<BootstrapperProgressView, String> {
+        self.send_json::<(), BootstrapperProgressView>(
+            Method::GET,
+            &["settings", "bootstrapper", "progress"],
             &[],
             None,
             None,

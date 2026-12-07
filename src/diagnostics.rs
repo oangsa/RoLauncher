@@ -68,16 +68,9 @@ impl Journal {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         if writer.file.is_none() {
-            #[cfg(target_os = "linux")]
-            crate::platform::private_directory(&self.directory).map_err(io::Error::other)?;
             std::fs::create_dir_all(&self.directory)?;
             let mut options = OpenOptions::new();
             options.create(true).append(true).read(true);
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            }
             let mut file = options.open(self.path(0))?;
             writer.bytes = file.metadata()?.len();
             if writer.bytes > 0 {

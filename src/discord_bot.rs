@@ -1522,6 +1522,8 @@ mod tests {
                 exited_or_stale_instances: 0,
             },
             accounts,
+            instances: Vec::new(),
+            all_instances: Default::default(),
             metadata: ResourceMetadata::default(),
         }
     }

@@ -74,19 +74,6 @@ def audit(args):
             command += ["--url", args.database_url]
         completed = run(command, cwd=args.root)
         return evaluate("rust", json.loads(completed.stdout), completed.returncode)
-    if args.kind == "nuget":
-        project = (args.root / args.project).resolve(strict=True)
-        lock = json.loads(project.with_name("packages.lock.json").read_text())
-        dependencies = lock.get("dependencies")
-        if (lock.get("version") != 1 or not isinstance(dependencies, dict) or not dependencies
-                or not all(isinstance(packages, dict) for packages in dependencies.values())):
-            raise ValueError("Incomplete NuGet graph")
-        if all(not packages for packages in dependencies.values()):
-            raise ValueError("Unreviewed empty NuGet graph")
-        command = [args.tool or "dotnet", "list", project, "package", "--vulnerable",
-                   "--include-transitive", "--format", "json", "--output-version", "1"]
-        completed = run(command, cwd=project.parent)
-        return evaluate("nuget", json.loads(completed.stdout), completed.returncode)
     command = [args.tool or "cargo-deny", "--format", "json", "--locked", "--offline",
                "--manifest-path", args.root / "Cargo.toml", "--workspace", "--config", ROOT / "scripts/security-deny.toml",
                "check", "licenses", "sources"]
@@ -153,14 +140,23 @@ def evaluate(kind, report, code, *, now=None):
         findings = vulnerabilities["list"]
         if vulnerabilities["count"] != len(findings) or vulnerabilities["found"] != bool(findings):
             raise ValueError("Incomplete vulnerability report")
-        def advisory(item):
-            return {"advisory": {key: item["advisory"].get(key) for key in
-                    ("id", "title", "url", "date", "aliases", "cvss", "informational")},
+        def advisory(item, *, require_advisory=True):
+            metadata = item["advisory"] if require_advisory else item.get("advisory")
+            if metadata is None:
+                if require_advisory:
+                    raise ValueError("Missing advisory metadata")
+                filtered = None
+            elif isinstance(metadata, dict):
+                filtered = {key: metadata.get(key) for key in
+                            ("id", "title", "url", "date", "aliases", "cvss", "informational")}
+            else:
+                raise ValueError("Invalid advisory metadata")
+            return {"advisory": filtered,
                     "package": {key: item["package"][key] for key in ("name", "version")},
                     "versions": item.get("versions"), "affected": item.get("affected")}
         result = {"status": "findings" if findings or report.get("warnings") else "clean",
                 "database": report["database"], "findings": [advisory(item) for item in findings],
-                "warnings": {key: [advisory(item) for item in items] for key, items in report.get("warnings", {}).items()}}
+                "warnings": {key: [advisory(item, require_advisory=False) for item in items] for key, items in report.get("warnings", {}).items()}}
         assessed_at = now if now is not None else datetime.now(timezone.utc)
         freshness = {"status": "invalid", "assessed_at": assessed_at.isoformat(),
                      "max_age_seconds": int(ADVISORY_MAX_AGE.total_seconds()),
@@ -197,12 +193,11 @@ def main():
     secret.add_argument("--head")
     secret.add_argument("--directory", type=Path, help="Explicit generated package input/output tree, including archives")
     auditing = commands.add_parser("audit")
-    auditing.add_argument("--kind", choices=["rust", "nuget", "licenses"], required=True)
+    auditing.add_argument("--kind", choices=["rust", "licenses"], required=True)
     auditing.add_argument("--root", type=Path, default=ROOT)
     auditing.add_argument("--tool")
     auditing.add_argument("--database", type=Path)
     auditing.add_argument("--database-url")
-    auditing.add_argument("--project")
     args = parser.parse_args()
     try:
         if args.command == "secrets":

@@ -1,6 +1,6 @@
 # User guide
 
-[README](../README.md) · [API](API.md) · [Linux setup](LINUX.md)
+[README](../README.md) · [API](API.md)
 
 ## Install and start
 
@@ -75,7 +75,7 @@ History identifies accounts by alias and username.
 - Process metrics remain read-only and never alter client memory or account lifecycle states.
 
 **Stop** closes the managed client. **Settings → General → Window** chooses tray minimization or full exit.
-Full exit leaves Roblox open and ends supervision; Linux uses taskbar minimization without a tray host.
+Full exit leaves Roblox open and ends supervision.
 The icon beside the version opens the latest two changelog entries.
 
 ## Server selection and joining together
@@ -95,6 +95,39 @@ Under **Settings → General → Game joining**:
 - The first account seeks room for the team; others join its instance after it connects.
 - Hidden friend presence can use the managed peer's own session; the place must match.
 - Missing presence or full servers trigger retry/attention. Roblox enforces access and capacity; slots are not reserved.
+
+## Choose a Roblox client
+
+1. Open **Settings → Roblox → Client** and choose a **Launch client**.
+2. For Froststrap, Bloxstrap, or another existing installation, choose **External installation** and select its installed `RobloxPlayerBeta.exe` from the deployment folder.
+3. Enable **Apply RoLauncher configuration** only if that installation should receive your enabled FastFlags and cosmetics.
+
+Fresh profiles start with **RoLauncher Managed**. Upgrades keep an explicit selection. A database that predates installation modes uses **Official Roblox** until you choose another mode.
+
+RoLauncher verifies the external Player and its deployment before launching it. Update external installations through their own launcher, then select the new executable if the installation path changes. Windows browser defaults are separate.
+
+Turning off **Apply RoLauncher configuration** stops future writes. To undo earlier overrides, restore the matching backups in **Advanced FastFlags** or **Customization** before turning it off.
+
+The **Settings → Roblox → Customization** loading screen shows preparation and initial handoff. It closes when the Supervisor finds the Player or the launch leaves startup. Check **Accounts** for experience connection, recovery, and errors.
+
+## Browser registration
+
+- Fresh setup selects **Register RoLauncher for Roblox browser links** by default. Upgrades leave the task unchecked and retain the existing registration. Interactive setup lets you change the selection. For silent setup, use `/MERGETASKS=!browserlauncher` to skip registration or `/MERGETASKS=browserlauncher` to select it.
+- In **Settings → Roblox → Client**, enabling browser integration saves the prior registration. Disabling it or uninstalling restores entries RoLauncher still owns.
+- Setup skips registration if a third-party app owns either Roblox protocol. With registration enabled, running setup with the task selected repairs missing entries, refreshes the RoLauncher path, or reclaims a verified stock Roblox handler.
+- Check **Settings → Apps → Default apps** in Windows if links open elsewhere. RoLauncher's saved preference tracks its registration request.
+
+## Roblox FastFlags and graphics
+
+Under **Settings → Roblox**:
+
+- Choose **Graphics settings** presets for MSAA, textures, renderer, DPI scaling, fullscreen, FRM quality, mesh detail, and grass.
+- Use the **FastFlag editor** to search, add, edit, or import/export JSON validated against Roblox Player's 18-flag allowlist.
+- **Gray sky** and **Pause voxel lighting** expose allowlisted rendering overrides. Their effects depend on the Player version. Choose **Roblox default** to clear an override.
+- Unsupported imported flags stay in a reviewable draft instead of applying silently.
+- Regular sync stops when it detects external edits after the last apply or a conflicting enabled renderer. Import the external settings for review, or choose **Back up & overwrite** to apply your flags and keep unrelated JSON keys. A selected Direct3D 11, Vulkan, or OpenGL renderer removes conflicting enabled preferences for the other renderers. With malformed JSON, confirming overwrite backs up and replaces the file.
+- Sync saves the original file bytes before merging an existing file on first apply, applying over external changes or renderer conflicts, or replacing malformed JSON. Backup failure stops the write. FastFlags backup restore creates a pre-restore backup and restores saved flags and the sync setting. It restores raw file bytes when the backup has sync off and matches the active installation. A sync-enabled backup reapplies its flags through the merge rules.
+- Settings apply globally to the active Roblox installation at client startup; running clients keep startup flags until restarted.
 
 ## Backups and data
 
@@ -116,6 +149,7 @@ Use `--data-dir FOLDER` for a custom folder.
 - Updates check at startup and every six hours; manual checks live in **Settings → Updates**.
 - **Download → Relaunch** verifies the installer, backs up data, installs, and reopens. Roblox stays open.
 - **Include beta updates** defaults off. Versions 1.0.0/1.1.0 must first install a later stable version to gain this option.
+- **Rich Presence** defaults on. Discord shows RoLauncher while its desktop is running and switches to the most recently joined Roblox experience, with its name, available artwork, and elapsed time. It starts with a generic activity while looking up experience details. Turn it off in **Settings → Discord** to clear activity. Full RoLauncher shutdown also clears activity.
 - For alerts, save a text-channel webhook in **Settings → Discord**, enable notifications, then **Send test**.
 - Saved webhooks show dots: untouched keeps the URL, a new URL replaces it, and **Remove webhook** clears it.
 - Delivery is best effort; **Recent activity** also shows alerts locally. Bot commands include `/action`, `/status-register`, `/resources`, and `/resources-register` ([1.5.0 notes](RELEASE-1.5.0.md#bot-setup)).

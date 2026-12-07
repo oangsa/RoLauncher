@@ -25,8 +25,6 @@ pub struct Store {
 }
 impl Store {
     pub fn new(directory: PathBuf) -> Result<Self, String> {
-        #[cfg(target_os = "linux")]
-        platform::private_directory(&directory)?;
         std::fs::create_dir_all(&directory)
             .map_err(|_| "Unable to create application data folder")?;
         Ok(Self {
@@ -85,11 +83,6 @@ impl Store {
         }
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
         let mut file = options
             .open(&temp)
             .map_err(|_| "Unable to write account database")?;
@@ -241,6 +234,8 @@ impl Store {
         if !db.discord.encrypted_webhook.is_empty() {
             crate::discord::validate_webhook(&platform::unprotect(&db.discord.encrypted_webhook)?)?;
         }
+        crate::fastflags::validate_saved_fastflags(&mut db.fastflags)?;
+        crate::customization::validate_saved_customization(&mut db.customization)?;
         Ok(db)
     }
     /// Explicit offline recovery also works when the current JSON cannot be parsed.
@@ -305,6 +300,65 @@ mod tests {
         );
         std::fs::write(current.join("accounts.json"), b"new database fixture").unwrap();
         assert_eq!(default_directory(&root), current);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fresh_database_defaults_to_managed_and_upgrades_keep_their_client() {
+        use crate::bootstrapper::InstallMode;
+
+        let root =
+            std::env::temp_dir().join(format!("rolauncher-install-mode-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(root.clone()).unwrap();
+        assert_eq!(
+            store.load().unwrap().bootstrapper.install_mode,
+            InstallMode::Managed
+        );
+
+        let cases = [
+            (serde_json::Value::Null, InstallMode::ExistingOfficial),
+            (
+                serde_json::json!({"auto_update": false}),
+                InstallMode::ExistingOfficial,
+            ),
+            (
+                serde_json::json!({"install_mode": "existing_official"}),
+                InstallMode::ExistingOfficial,
+            ),
+            (
+                serde_json::json!({"install_mode": "managed"}),
+                InstallMode::Managed,
+            ),
+            (
+                serde_json::json!({"install_mode": "external", "external_player_path": "fixture.exe", "apply_external_configuration": true}),
+                InstallMode::External,
+            ),
+        ];
+        for (bootstrapper, expected) in cases {
+            let mut saved = serde_json::json!({
+                "version": 2,
+                "accounts": [],
+                "encrypted_api_token": "",
+                "close_to_tray": false,
+            });
+            if !bootstrapper.is_null() {
+                saved["bootstrapper"] = bootstrapper.clone();
+            }
+            std::fs::write(root.join("accounts.json"), saved.to_string()).unwrap();
+            let database = store.load().unwrap();
+            assert_eq!(database.bootstrapper.install_mode, expected);
+            assert!(!database.close_to_tray);
+            if bootstrapper["auto_update"] == false {
+                assert!(!database.bootstrapper.auto_update);
+            }
+            if expected == InstallMode::External {
+                assert_eq!(
+                    database.bootstrapper.external_player_path.as_deref(),
+                    Some("fixture.exe")
+                );
+                assert!(database.bootstrapper.apply_external_configuration);
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

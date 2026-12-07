@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.0.0] — 2026-12-07
+
+- Added a native Roblox bootstrapper with verified downloads, Managed updates, repair, and a download cache.
+- Added Official, Managed, and verified External launch modes. Fresh profiles start in Managed, and upgrades retain their prior selection.
+- Added Roblox browser registration to fresh setup with an option to restore the previous registration.
+- Verify directly launched Players sooner and show when they are still connecting.
+- Show all verified Players in Resource Monitor, including unlinked Players and browser sessions.
+- Show recognized browser accounts online in Accounts and prevent duplicate launches while those sessions are monitored.
+- Added graphics presets and allowlisted FastFlag controls, including Gray Sky and Pause Voxel Lighting.
+- Added FastFlag search, validated JSON import and export, and quarantine for unsupported flags.
+- Added opt-in ClientSettings sync with backups, external-edit detection, and restoration.
+- Added opt-in cursor, font, emoji, and sound customization with previews, package import and export, and original-file restoration.
+- Added searchable saved-game lookup and an inline Edit account action.
+- Added an optional movable startup window for each Roblox launch.
+- Fit the Accounts list to the window and add horizontal navigation on narrow windows.
+- Improved settings layout and wheel scrolling, and animated dropdowns with Windows reduced-motion support.
+- Added progress and cancellation controls for Roblox client operations.
+- Require evidence of a failed startup before automatic background cleanup closes a client.
+- Added Discord Rich Presence for the current Roblox experience, enabled by default.
+
 ## [2.0.4] — 2026-11-23
 
 - Fixed process-exit reconciliation waiting up to 90 seconds or blocking on unrelated accounts' bootstrappers and metadata failures.

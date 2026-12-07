@@ -3,6 +3,8 @@
 use crate::platform::appearance::AppearancePreference;
 use gpui::{Hsla, WindowAppearance, hsla, rgb};
 
+pub(crate) const APP_FONT_FAMILY: &str = "Geist";
+
 /// Semantic color palette resolved from theme preference, OS appearance, and high-contrast mode.
 #[derive(Debug, Clone, Copy)]
 pub struct AppTheme {
@@ -74,7 +76,7 @@ impl AppTheme {
         }
     }
 
-    /// Dark WinUI surface colors on a neutral workspace.
+    /// Dark surface colors on a neutral workspace.
     pub fn dark() -> Self {
         Self {
             bg_app: rgb(0x1b1e28).into(),
@@ -117,7 +119,7 @@ impl AppTheme {
         }
     }
 
-    /// Light WinUI surface colors on a neutral workspace.
+    /// Light surface colors on a neutral workspace.
     pub fn light() -> Self {
         Self {
             bg_app: rgb(0xf0f1f4).into(),
@@ -269,6 +271,9 @@ pub struct DensityTokens {
     pub section_gap: f32,
     pub item_gap: f32,
     pub control_h: f32,
+    pub compact_control_h: f32,
+    pub control_pad: f32,
+    pub dropdown_w: f32,
     pub font_title: f32,
     pub font_section: f32,
     pub font_body: f32,
@@ -278,16 +283,19 @@ pub struct DensityTokens {
 impl Default for DensityTokens {
     fn default() -> Self {
         Self {
-            sidebar_width: 244.0,
-            card_pad: 20.0,
-            row_px: 12.0,
-            row_py: 12.0,
-            section_gap: 16.0,
-            item_gap: 12.0,
-            control_h: 40.0,
-            font_title: 24.0,
-            font_section: 18.0,
-            font_body: 14.0,
+            sidebar_width: 192.0,
+            card_pad: 16.0,
+            row_px: 10.0,
+            row_py: 10.0,
+            section_gap: 14.0,
+            item_gap: 10.0,
+            control_h: 30.0,
+            compact_control_h: 24.0,
+            control_pad: 10.0,
+            dropdown_w: 224.0,
+            font_title: 19.0,
+            font_section: 15.0,
+            font_body: 13.0,
             font_caption: 12.0,
         }
     }

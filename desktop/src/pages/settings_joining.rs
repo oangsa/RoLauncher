@@ -1,8 +1,10 @@
 //! Game joining preferences and Roblox multi-instance / background cleanup configuration.
 
 use crate::app::{RoLauncherApp, on_action};
-use crate::components::menu::settings_dropdown;
-use crate::components::primitives::{badge, card, checkbox, section_title, segmented_control};
+use crate::components::menu::{info_tip, settings_dropdown};
+use crate::components::primitives::{
+    badge, card, section_title, settings_checkbox, settings_row, settings_rows,
+};
 use crate::state::OpenMenu;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
@@ -28,154 +30,88 @@ pub fn render(
     let startup_cleanup = snap.is_some_and(|s| s.external_background_cleanup_enabled);
     let ready = snap.is_some();
 
-    let entity_multi = cx.entity();
     let server_for_join = server_selection.clone();
     let join_for_server = join_type.clone();
 
+    let join_picker = settings_dropdown(
+        "Join type",
+        OpenMenu::SettingsJoinType,
+        app.open_menu,
+        &[("friend", "Friend"), ("random", "Random")],
+        &join_type,
+        busy || !ready,
+        &theme,
+        &density,
+        cx,
+        move |this, value, _, cx| this.set_game_settings(server_for_join.clone(), value, cx),
+    );
+    let server_picker = settings_dropdown(
+        "Server selection",
+        OpenMenu::SettingsServer,
+        app.open_menu,
+        &[
+            ("smart", "Smart"),
+            ("lowest", "Lowest"),
+            ("highest", "Highest"),
+        ],
+        &server_selection,
+        busy || !ready,
+        &theme,
+        &density,
+        cx,
+        move |this, value, _, cx| this.set_game_settings(value, join_for_server.clone(), cx),
+    );
     let joining_card = card(&theme, &density)
-        .child(section_title(
-            "Joining preferences",
-            Some("Saved for future launches and automatic rejoins.".into()),
-            &theme,
-            &density,
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child("Join type"),
-                )
-                .child(settings_dropdown(
-                    OpenMenu::SettingsJoinType,
-                    app.open_menu,
-                    &[("friend", "Friend"), ("random", "Random")],
-                    &join_type,
-                    busy || !ready,
-                    &theme,
-                    &density,
-                    cx,
-                    move |this, value, _window, cx| {
-                        let srv = server_for_join.clone();
-                        this.set_game_settings(srv, value, cx);
-                    },
-                ))
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .text_color(theme.text_muted)
-                        .child("Friend joins managed accounts on the same saved game (requires game access and free slots). Random joins independently."),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child("Server selector"),
-                )
-                .child(settings_dropdown(
-                    OpenMenu::SettingsServer,
-                    app.open_menu,
-                    &[
-                        ("smart", "Smart"),
-                        ("lowest", "Lowest"),
-                        ("highest", "Highest"),
-                    ],
-                    &server_selection,
-                    busy || !ready,
-                    &theme,
-                    &density,
-                    cx,
-                    move |this, value, _window, cx| {
-                        let jt = join_for_server.clone();
-                        this.set_game_settings(value, jt, cx);
-                    },
-                ))
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .text_color(theme.text_muted)
-                        .child("Smart searches available pages for low reported ping and free slots. Lowest / Highest use player count. Searches time out after 2 minutes; Job IDs and private links override."),
-                ),
-        );
+        .child(section_title("Joining", None, &theme, &density))
+        .child(settings_rows([
+            settings_row(
+                "Join type",
+                "Friend joins managed accounts together when possible. Random joins independently.",
+                None, join_picker, &theme, &density,
+            ),
+            settings_row(
+                "Server selection",
+                "Smart looks for low ping and space. Lowest and Highest use player count.",
+                Some(info_tip(
+                    ("joining", 1),
+                    "Job IDs and private links take priority. Searches time out after two minutes.",
+                    app.open_menu, &theme, &density, cx,
+                ).into_any_element()),
+                server_picker, &theme, &density,
+            ),
+        ], &theme, &density));
 
-    let restart_pending = ready && multi_enabled != active_multi;
     let instances_card = card(&theme, &density)
-        .child(section_title(
-            "Roblox instances",
-            Some(if restart_pending {
-                "Restart RoLauncher to apply multi-instance change. Running clients stay open.".into()
-            } else {
-                "Changes apply after restarting RoLauncher. Off launches one managed client at a time.".into()
-            }),
-            &theme,
-            &density,
-        ))
-        .when(restart_pending, |c| {
-            c.child(badge(
-                "Restart required to apply change",
-                theme.warning,
-                theme.warning_bg,
-                theme.warning_border,
-                &density,
-            ))
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(density.font_caption))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_secondary)
-                        .child("Multiple Roblox instances"),
-                )
-                .child(segmented_control(
-                    "multi-instance",
-                    &[("on", "On (default)"), ("off", "Off")],
-                    if multi_enabled { "on" } else { "off" },
-                    busy || !ready,
-                    &theme,
-                    &density,
-                    move |value, _window, cx| {
-                        let on = value == "on";
-                        entity_multi.update(cx, |this, cx| {
-                            this.set_multi_instance(on, cx);
-                        });
-                    },
-                )),
-        )
-        .child(checkbox(
-            "startup-cleanup-check",
-            startup_cleanup,
-            Some("Automatically close conflicting background Roblox instances".into()),
-            busy || !ready,
-            &theme,
-            &density,
-            on_action(cx, move |this, _window, cx| {
-                this.set_startup_cleanup(!startup_cleanup, cx);
-            }),
-        ))
-        .child(
-            div()
-                .pl(px(24.0))
-                .text_size(px(density.font_caption))
-                .text_color(theme.text_muted)
-                .child("Windows only. When enabled, RoLauncher may close hidden Roblox processes outside its management that block startup. Visible game windows stay protected. Runs at startup and when Start is blocked; off by default."),
-        );
+        .child(section_title("Roblox instances", None, &theme, &density))
+        .child(settings_rows([
+            settings_checkbox(
+                "multi-instance", "Allow multiple Roblox instances",
+                "Restart RoLauncher to apply changes.",
+                Some(info_tip(
+                    ("joining", 2),
+                    "Clearing this option limits RoLauncher to one managed Roblox client. Running clients stay open.",
+                    app.open_menu, &theme, &density, cx,
+                ).into_any_element()),
+                multi_enabled, busy || !ready, &theme, &density,
+                on_action(cx, move |this, _, cx| this.set_multi_instance(!multi_enabled, cx)),
+            ),
+            settings_checkbox(
+                "startup-cleanup-check", "Close conflicting background clients",
+                "May close hidden Roblox clients outside RoLauncher.",
+                Some(info_tip(
+                    ("joining", 3),
+                    "Windows only. Runs at startup or when Start is blocked. Visible Roblox windows stay open.",
+                    app.open_menu, &theme, &density, cx,
+                ).into_any_element()),
+                startup_cleanup, busy || !ready, &theme, &density,
+                on_action(cx, move |this, _, cx| this.set_startup_cleanup(!startup_cleanup, cx)),
+            ),
+        ], &theme, &density))
+        .when(ready && multi_enabled != active_multi, |card| {
+            card.child(badge(
+                "Restart RoLauncher", theme.warning, theme.warning_bg, theme.warning_border, &density,
+            ).self_start())
+        });
 
     div()
         .flex()

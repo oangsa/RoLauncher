@@ -1,5 +1,7 @@
 name: Beta release
 
+# Windows prerelease channel. The trusted promotion workflow publishes checked artifacts.
+
 on:
   push:
     tags: ['beta-v*']
