@@ -154,7 +154,9 @@ def hotfix_report(call, base, reviewed):
         require(commit['sha'] == sha, 'Wrong individual commit evidence')
         patch_report(dict(status='ahead', base_commit={'sha': previous}, merge_base_commit={'sha': previous},
                           total_commits=1, commits=[commit], files=commit['files']), previous, sha)
-        require(call(f'/compare/{sha}...dev')['status'] == 'diverged', 'Premium dev commit cannot enter hotfix history')
+        # The comparison uses the hotfix commit as base. A behind dev does not contain it.
+        require(call(f'/compare/{sha}...dev')['status'] in ('behind', 'diverged'),
+                'Premium dev commit cannot enter hotfix history')
         previous = sha
     return report
 

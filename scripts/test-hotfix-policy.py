@@ -10,6 +10,7 @@ import unittest
 import zipfile
 
 from release_promotion import authorize
+from hotfix_policy import hotfix_report
 
 spec = importlib.util.spec_from_file_location("promotion_tests", Path(__file__).with_name("test-release-promotion.py"))
 reference = importlib.util.module_from_spec(spec)
@@ -34,6 +35,7 @@ class HotfixFixture(reference.GitHubFixture):
                        base={"ref": "main", "sha": BASE, "repo": {"full_name": reference.REPO}})
         self.baseline_release = dict(tag_name="v2.3.3", draft=False, prerelease=False)
         self.latest = self.baseline_release
+        self.dev_comparison = "diverged"
         self.baseline_tag = dict(object={"type": "commit", "sha": BASELINE})
         self.review_files = [copy.deepcopy(FILE)]
         self.review_commits = [dict(sha=REVIEWED, parents=[{"sha": BASE}])]
@@ -82,7 +84,7 @@ class HotfixFixture(reference.GitHubFixture):
             return comparison(BASELINE, BASE, [dict(sha=BASE, parents=[{"sha": BASELINE}])], self.governance_files)
         if path.startswith(f"/compare/{BASE}...{REVIEWED}"):
             return comparison(BASE, REVIEWED, self.review_commits, self.review_files)
-        if path.startswith(f"/compare/{REVIEWED}...dev"): return dict(status="diverged")
+        if path.startswith(f"/compare/{REVIEWED}...dev"): return dict(status=self.dev_comparison)
         if path.startswith("/contents/") and f"?ref={BASE}" in path:
             texts = {"Cargo.toml": '[package]\nname="rolauncher"\nversion="2.3.3"\n',
                      "Cargo.lock": '[[package]]\nname="rolauncher"\nversion="2.3.3"\n'}
@@ -182,6 +184,18 @@ class MalformedIntentRecoveryFixture(RecoveryFixture):
 
 
 class HotfixTests(unittest.TestCase):
+    def test_hotfix_commit_must_be_absent_from_dev(self):
+        fixture = HotfixFixture()
+        for status in ("behind", "diverged"):
+            with self.subTest(status=status):
+                fixture.dev_comparison = status
+                self.assertEqual(hotfix_report(fixture, BASE, REVIEWED)["commits"], [REVIEWED])
+        for status in ("ahead", "identical"):
+            with self.subTest(status=status):
+                fixture.dev_comparison = status
+                with self.assertRaisesRegex(ValueError, "Premium dev commit"):
+                    hotfix_report(fixture, BASE, REVIEWED)
+
     def test_exact_windows_sys_features_for_process_checks_do_not_change_dependency_versions(self):
         api = HotfixFixture()
         baseline = '''[package]\nname = "rolauncher"\nversion = "2.3.3"\n\n[target."cfg(windows)".dependencies]\nwindows-sys = { version = "0.61", features = ["Win32_Foundation"] }\n'''
