@@ -1374,7 +1374,7 @@ pub fn render(
                     on_action(cx, |this, _w, cx| {
                         this.modal = ActiveModal::Confirm(ConfirmModal {
                             title: "Reset FastFlags to Roblox defaults?".into(),
-                            body: "Creates a backup if flags are set, clears all managed FastFlags, and removes RoLauncher-managed keys from ClientAppSettings.json.".into(),
+                            body: "Backs up ClientAppSettings.json, clears saved FastFlags, and removes allowlisted overrides from the active Roblox installation. Restart running Roblox clients to load the change.".into(),
                             confirm_label: "Reset to defaults".into(),
                             dangerous: true,
                             action: ConfirmAction::ResetFastFlags,

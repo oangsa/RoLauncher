@@ -1,6 +1,6 @@
 # RoLauncher 3.0.0
 
-Upcoming stable release. Changes are relative to [RoLauncher 2.0.4](https://github.com/oangsa/RoLauncher/releases/tag/v2.0.4).
+Released December 7, 2026. Changes are relative to RoLauncher 2.0.4. [Download 3.0.0](https://github.com/oangsa/RoLauncher/releases/tag/v3.0.0) · [Previous release](https://github.com/oangsa/RoLauncher/releases/tag/v2.0.4)
 
 ## Roblox Bootstrapper & Account Manager
 
@@ -29,4 +29,4 @@ Upcoming stable release. Changes are relative to [RoLauncher 2.0.4](https://gith
 3. Review **Register RoLauncher for Roblox browser links** during setup. Fresh interactive setup preselects this task. Windows Default apps controls the effective handler.
 4. Review **Settings → Discord**. Rich Presence defaults on and shares the most recently joined Roblox experience, available artwork, and elapsed time.
 
-A stable 3.0.0 release can update a 3.0.0 development build when published. See [open Windows acceptance checks](VALIDATION.md#open-windows-acceptance-for-30).
+The stable release can update 3.0.0 development builds. [Windows validation and limits](VALIDATION.md)

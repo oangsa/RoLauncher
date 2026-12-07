@@ -1,6 +1,6 @@
 //! Roblox Player installation discovery, backup management, and safe ClientAppSettings.json sync.
 
-use super::catalog::{FlagRuntimeStatus, lookup_flag};
+use super::catalog::{FlagRuntimeStatus, lookup_case_insensitive, lookup_flag};
 use super::validation::{normalize_bool_value, validate_flags_strict};
 pub use crate::roblox_install::{
     InstallRootKind, ProtocolHandlerInfo, ProtocolHandlerKind, RobloxInstallationReport,
@@ -523,6 +523,47 @@ pub fn synchronize_client_settings(
     saved: &mut SavedFastFlags,
     policy: ConflictPolicy,
 ) -> Result<(), SyncError> {
+    update_client_settings(
+        versions_root,
+        install,
+        backups,
+        previous_saved,
+        saved,
+        SyncMode::Apply(policy),
+    )
+}
+
+pub(crate) fn reset_client_settings(
+    versions_root: &Path,
+    install: &RobloxInstallationReport,
+    backups: &FastFlagBackupStore,
+    previous_saved: &SavedFastFlags,
+    saved: &mut SavedFastFlags,
+    backed_up_bytes: Option<&[u8]>,
+) -> Result<(), SyncError> {
+    update_client_settings(
+        versions_root,
+        install,
+        backups,
+        previous_saved,
+        saved,
+        SyncMode::Reset(backed_up_bytes),
+    )
+}
+
+enum SyncMode<'a> {
+    Apply(ConflictPolicy),
+    Reset(Option<&'a [u8]>),
+}
+
+fn update_client_settings(
+    versions_root: &Path,
+    install: &RobloxInstallationReport,
+    backups: &FastFlagBackupStore,
+    previous_saved: &SavedFastFlags,
+    saved: &mut SavedFastFlags,
+    mode: SyncMode<'_>,
+) -> Result<(), SyncError> {
     let (Some(active_ver), Some(ver_dir)) = (&install.active_version, &install.active_version_dir)
     else {
         return if saved.sync_enabled {
@@ -537,6 +578,18 @@ pub fn synchronize_client_settings(
 
     let (settings_dir, dest) = verified_client_settings_paths(versions_root, ver_dir)?;
     let existing_bytes = read_active_client_settings_raw(versions_root, install)?;
+    let policy = match mode {
+        SyncMode::Apply(policy) => policy,
+        SyncMode::Reset(backed_up_bytes) => {
+            if existing_bytes.as_deref() != backed_up_bytes {
+                return Err(SyncError::ExternalModification(
+                    "ClientAppSettings.json changed during reset. Retry to back up the current file.".into(),
+                ));
+            }
+            ConflictPolicy::BackupAndMerge
+        }
+    };
+    let reset = matches!(mode, SyncMode::Reset(_));
 
     let install_id = SavedFastFlags::installation_id_for(versions_root, install)
         .unwrap_or_else(|| installation_key(install.install_root_kind, versions_root, active_ver));
@@ -553,6 +606,7 @@ pub fn synchronize_client_settings(
 
     let mut unrelated_keys: Map<String, Value> = Map::new();
     let mut disk_matches_last_apply = false;
+    let mut removed_keys = false;
 
     if let Some(bytes) = &existing_bytes {
         let disk_sha = sha256_hex(bytes);
@@ -571,7 +625,11 @@ pub fn synchronize_client_settings(
                     ));
                 }
                 for (k, v) in map {
-                    if !previous_managed_keys.contains(&k) {
+                    if previous_managed_keys.contains(&k)
+                        || (reset && lookup_case_insensitive(&k).is_some())
+                    {
+                        removed_keys = true;
+                    } else {
                         unrelated_keys.insert(k, v);
                     }
                 }
@@ -601,7 +659,7 @@ pub fn synchronize_client_settings(
                         ));
                     }
                 }
-                if saved.sync_enabled && (!disk_matches_last_apply || renderer_conflict) {
+                if !reset && saved.sync_enabled && (!disk_matches_last_apply || renderer_conflict) {
                     let reason = if disk_matches_last_apply {
                         "pre_renderer_overwrite"
                     } else if prev_sha.is_none() || !same_applied_install {
@@ -621,7 +679,7 @@ pub fn synchronize_client_settings(
                 }
             }
             Ok(_) | Err(_) => {
-                if saved.sync_enabled {
+                if saved.sync_enabled || reset {
                     if policy != ConflictPolicy::BackupAndReplace {
                         return Err(SyncError::MalformedExistingJson(
                             "Existing ClientAppSettings.json is malformed or not a JSON object. Back up & replace to overwrite it safely.".into(),
@@ -709,7 +767,8 @@ pub fn synchronize_client_settings(
         Ok(())
     } else {
         // Sync disabled: clean up only keys RoLauncher previously wrote when disk is still clean.
-        if disk_matches_last_apply && !previous_managed_keys.is_empty() {
+        if (reset && removed_keys) || (disk_matches_last_apply && !previous_managed_keys.is_empty())
+        {
             if unrelated_keys.is_empty() {
                 if dest.exists() {
                     std::fs::remove_file(&dest).map_err(|e| {
@@ -1129,6 +1188,21 @@ pub fn inspect_sync_status_with_runtime(
             }
         }
         Ok(Some(bytes)) => {
+            if saved.flags.is_empty()
+                && serde_json::from_slice::<Map<String, Value>>(&bytes).is_ok_and(|settings| {
+                    settings
+                        .keys()
+                        .any(|key| lookup_case_insensitive(key).is_some())
+                })
+            {
+                return make(
+                    SyncStatusKind::WrittenToDisk,
+                    "Local FastFlags remain in ClientAppSettings.json. Use Reset defaults to remove them.".to_string(),
+                    running_roblox_count > 0,
+                    None,
+                    None,
+                );
+            }
             let sha = sha256_hex(&bytes);
             if let Some((_, ref entry)) = applied_entry {
                 if entry.last_applied_sha256.as_deref() == Some(sha.as_str()) {
@@ -1191,7 +1265,7 @@ pub fn inspect_sync_status_with_runtime(
                     Ok(Value::Object(_)) if saved.flags.is_empty() => make(
                         SyncStatusKind::WrittenToDisk,
                         format!(
-                            "Roblox defaults active for {active_ver} (external ClientAppSettings.json preserved)."
+                            "No allowlisted FastFlags configured for {active_ver}. External settings file preserved."
                         ),
                         running_roblox_count > 0,
                         None,
