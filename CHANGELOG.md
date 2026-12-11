@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.0.3] — Unreleased
+
+- Fixed automatic launches selecting a previous Roblox version after a client update completes.
+- Fixed Windows browser link registration losing effect across updates while preserving explicit opt-out and third-party handlers.
+- Updated the browser launch prompt application name to `RoLauncher`.
+
 ## [3.0.2] — Unreleased
 
 - Improved release package validation and installer file integrity checks.
