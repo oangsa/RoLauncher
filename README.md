@@ -1,4 +1,4 @@
-# RoLauncher 3.0.1
+# RoLauncher 3.0.2
 
 **Roblox Bootstrapper & Account Manager.** Manage Roblox installations, save destinations, and rejoin disconnected sessions.
 RoLauncher is a Windows-only application with a Rust and GPUI desktop and an isolated Rust supervisor. See the [architecture and build stack](docs/DEVELOPMENT.md#architecture).
@@ -36,7 +36,7 @@ Confirmed disconnects receive a 30-second reconnect grace period. Replacement cl
 Unexpected launches or paused rejoin: **Support → Export report** includes recent decision logs.
 Full rotating logs and troubleshooting steps: [Diagnostic logs](docs/DIAGNOSTICS.md).
 
-[3.0.1 release notes](docs/RELEASE-3.0.1.md) · [3.0.0 release notes](docs/RELEASE-3.0.0.md) · [User guide](docs/USAGE.md) · [API](docs/API.md) · [Development](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
+[Upcoming 3.0.2 release](docs/RELEASE-3.0.2.md) · [3.0.1 release notes](docs/RELEASE-3.0.1.md) · [3.0.0 release notes](docs/RELEASE-3.0.0.md) · [User guide](docs/USAGE.md) · [API](docs/API.md) · [Development](docs/DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
 
 [Report bugs](https://github.com/oangsa/RoLauncher/issues) · [Validation and limits](docs/VALIDATION.md)
 

@@ -4,6 +4,7 @@ $taskRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $taskRoot
 try {
     . "$PSScriptRoot\environment.ps1"
+    . "$PSScriptRoot\ring-notices.ps1"
     if (-not $UseCurrentVersion) {
         & python "$PSScriptRoot\versioning.py"
         if ($LASTEXITCODE -ne 0) { throw 'Development version stamping failed' }
@@ -36,6 +37,9 @@ try {
     foreach ($taskPackage in $taskMetadata.packages) {
         $taskPackageDir = Split-Path -Parent $taskPackage.manifest_path
         $taskPackageNotices = @(Get-ChildItem -LiteralPath $taskPackageDir -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE)' })
+        if ($taskPackage.name -eq 'ring') {
+            $taskPackageNotices += @(Get-RingComponentNotices $taskPackage.version $taskPackageDir)
+        }
         if ($taskPackageNotices) {
             $taskDestination = Join-Path $taskLicenseDir ($taskPackage.name + '-' + $taskPackage.version)
             New-Item -ItemType Directory -Force -Path $taskDestination | Out-Null

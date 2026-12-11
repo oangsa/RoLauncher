@@ -47,10 +47,14 @@ def inventory(rust_audit):
     members = set(graph["workspace_members"])
     direct = {d["pkg"] for n in graph["resolve"]["nodes"] if n["id"] in members for d in n["deps"]}
     rust = []
+    ring_notices = json.loads((ROOT / "scripts" / "ring-notices.json").read_text(encoding="utf-8"))
     for package in sorted(graph["packages"], key=lambda p: (p["name"], p["version"])):
         directory = Path(package["manifest_path"]).parent
         notices = [{"file": p.name, "sha256": digest(p)} for p in sorted(directory.iterdir())
                    if p.is_file() and p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))]
+        if package["name"] == "ring" and package["version"] == ring_notices["version"]:
+            notices.extend({"file": path, "sha256": digest(directory / path)}
+                           for path in sorted(ring_notices["files"].values()))
         rust.append({"name": package["name"], "version": package["version"],
             "source": package["source"] or "workspace", "license": package["license"],
             "license_file": Path(package["license_file"]).name if package["license_file"] else None,

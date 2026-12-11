@@ -1,0 +1,38 @@
+{
+  "schema": 2,
+  "source": "hotfix",
+  "channel": "stable",
+  "id": "215d205d-c6e2-4a8d-a76e-c9306ae88e55",
+  "version": "3.0.1",
+  "baseline_tag": "v3.0.0",
+  "baseline_sha": "768a6a8f8f910cd3075f1aa1d4feb6c6827aa0a4",
+  "base_sha": "c07a81a5ae62a575b4571edc6100de311d8550ea",
+  "reviewed_sha": "b3bf8eee6ea0a485b479d7abc3b8a2fd9eca3277",
+  "commits": [
+    "b42ea6bd2fbd3a629481d75fa2b826d9e70de1f0",
+    "f3913924f02516ad14198950a506f6c5fd56f57c",
+    "c9395ed9530db7d29ffb0770454b2a0a61cf7ea4",
+    "b3bf8eee6ea0a485b479d7abc3b8a2fd9eca3277"
+  ],
+  "paths": [
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "README.md",
+    "desktop/CHANGELOG.txt",
+    "desktop/src/app/actions.rs",
+    "desktop/src/pages/settings_roblox.rs",
+    "docs/RELEASE-3.0.0.md",
+    "docs/RELEASE-3.0.1.md",
+    "src/discord/presence.rs",
+    "src/engine/fastflags.rs",
+    "src/fastflags/sync.rs",
+    "src/logs.rs"
+  ],
+  "patch_sha256": "a85e20690557331d673d711c7f48d8ef0ff083efbc5a411f72ae1c6bc3d81c65",
+  "review": {
+    "bug": "Approved Discord game presence and local FastFlag reset fixes, with release documentation corrections.",
+    "dependencies": "No dependency changes or external cherry-picks. Root package metadata advances by one patch.",
+    "premium_excluded": true
+  }
+}

@@ -1,5 +1,10 @@
 # Changelog
 
+## [3.0.2] — Unreleased
+
+- Release packages now reject unexpected installer files and unsafe archive paths before distribution.
+- Added license notices for bundled cryptography components to Windows downloads.
+
 ## [3.0.1] — 2026-12-07
 
 - Fixed Discord Rich Presence staying on RoLauncher when an active Roblox game's join was earlier in a large log.
