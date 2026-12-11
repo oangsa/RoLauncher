@@ -287,7 +287,10 @@ impl Engine {
                     return Err(browser_request_expired());
                 }
                 match decision.unwrap_or(UpdateFailureDecision::Cancel) {
-                    UpdateFailureDecision::Retry if may_retry => continue,
+                    UpdateFailureDecision::Retry if may_retry => {
+                        self.invalidate_launch_version_metadata();
+                        continue;
+                    }
                     UpdateFailureDecision::Retry => return Err(error),
                     UpdateFailureDecision::Continue => {
                         let lease = candidate.ok_or(error)?;
@@ -498,8 +501,15 @@ impl Engine {
         )?;
         let http = self.bootstrapper_http_client()?;
         let endpoints = self.bootstrapper_endpoints();
+        let force_refresh = cfg.required_update_versions.contains(guid);
         let latest = self
-            .launch_version_metadata_locked(&http, &endpoints, &channel, Some(&installed))
+            .launch_version_metadata_locked(
+                &http,
+                &endpoints,
+                &channel,
+                Some(&installed),
+                force_refresh,
+            )
             .await?;
         if guid == latest.client_version_upload && installed == latest.version {
             if cfg.required_update_versions.contains(guid) {
@@ -618,6 +628,7 @@ impl Engine {
             ));
         }
         self.ensure_official_update_idle()?;
+        self.bump_launch_target_generation();
         Ok((root.into(), latest.client_version_upload, latest.version))
     }
 
@@ -682,6 +693,18 @@ impl Engine {
             .await
     }
 
+    pub(super) fn invalidate_launch_version_metadata(&self) {
+        *self.0.launch_version_metadata.lock().unwrap() = None;
+    }
+
+    fn cache_launch_version_metadata(&self, channel: &str, version: &ClientVersionInfo) {
+        *self.0.launch_version_metadata.lock().unwrap() = Some(LaunchVersionMetadata {
+            channel: channel.into(),
+            fetched_at: self.now(),
+            version: version.clone(),
+        });
+    }
+
     // The installation operation lock serializes the fetch and cache publication.
     async fn launch_version_metadata_locked(
         &self,
@@ -689,8 +712,10 @@ impl Engine {
         endpoints: &DistributionEndpoints,
         channel: &str,
         installed: Option<&str>,
+        force_refresh: bool,
     ) -> Result<ClientVersionInfo, BootstrapperError> {
-        if let Some(cached) = self.0.launch_version_metadata.lock().unwrap().as_ref()
+        if !force_refresh
+            && let Some(cached) = self.0.launch_version_metadata.lock().unwrap().as_ref()
             && cached.channel == channel
             && self.now().saturating_duration_since(cached.fetched_at) < LAUNCH_METADATA_TTL
             && reject_downgrade(installed, &cached.version).is_ok()
@@ -709,11 +734,7 @@ impl Engine {
                 .map_err(|_| discrepancy)?;
             reject_downgrade(installed, &version)?;
         }
-        *self.0.launch_version_metadata.lock().unwrap() = Some(LaunchVersionMetadata {
-            channel: channel.into(),
-            fetched_at: self.now(),
-            version: version.clone(),
-        });
+        self.cache_launch_version_metadata(channel, &version);
         Ok(version)
     }
 
@@ -1309,7 +1330,8 @@ impl Engine {
                 }
                 Ok(())
             })?;
-            if mode_changed {
+            if mode_changed || next_channel.is_some() {
+                self.invalidate_launch_version_metadata();
                 self.bump_launch_target_generation();
             }
             return Ok(self.bootstrapper_view());
@@ -1553,7 +1575,17 @@ impl Engine {
             .clone();
         let http = self.bootstrapper_http_client()?;
         let endpoints = self.bootstrapper_endpoints();
-        check_for_updates(&self.0.store.directory, &http, &endpoints, &channel).await?;
+        let checked = check_for_updates(&self.0.store.directory, &http, &endpoints, &channel)
+            .await
+            .inspect_err(|_| self.invalidate_launch_version_metadata())?;
+        self.cache_launch_version_metadata(
+            &channel,
+            &ClientVersionInfo {
+                version: checked.remote_client_version,
+                client_version_upload: checked.remote_version_guid,
+                bootstrapper_version: String::new(),
+            },
+        );
         Ok(self.bootstrapper_view())
     }
 
@@ -1703,7 +1735,9 @@ impl Engine {
             &self.0.bootstrapper_cancel,
             &self.0.bootstrapper_progress,
         )
-        .await?;
+        .await
+        .inspect_err(|_| self.invalidate_launch_version_metadata())?;
+        self.cache_launch_version_metadata(&cfg.channel, &target_info);
         self.bump_launch_target_generation();
 
         let install_mode = self
@@ -1922,6 +1956,14 @@ impl Engine {
                 let age = Utc::now().signed_duration_since(ts);
                 age < chrono::Duration::zero() || age > chrono::Duration::minutes(5)
             });
+            let update_required_for_active = state
+                .active_version_guid
+                .as_deref()
+                .is_some_and(|guid| cfg.required_update_versions.contains(guid));
+            let remote_newer = state
+                .latest_remote_guid
+                .as_deref()
+                .is_some_and(|remote| state.active_version_guid.as_deref() != Some(remote));
             #[cfg(windows)]
             let check_required = cfg.auto_update || self.enforce_launch_product_version();
             #[cfg(not(windows))]
@@ -1931,8 +1973,10 @@ impl Engine {
                 InstallHealth::NotInstalled
                     | InstallHealth::RepairNeeded
                     | InstallHealth::UpdateAvailable
-            ) || (check_required && check_stale);
+            ) || update_required_for_active
+                || (check_required && check_stale);
 
+            let mut expected_deployed_guid: Option<String> = None;
             if needs_deploy {
                 {
                     let mut progress = self.0.bootstrapper_progress.lock().unwrap();
@@ -1947,6 +1991,13 @@ impl Engine {
                 }
                 let _progress_on_abort = LaunchDeploymentProgress(&self.0.bootstrapper_progress);
                 let endpoints = self.bootstrapper_endpoints();
+                let force_refresh = matches!(
+                    health,
+                    InstallHealth::NotInstalled
+                        | InstallHealth::RepairNeeded
+                        | InstallHealth::UpdateAvailable
+                ) || update_required_for_active
+                    || remote_newer;
                 let resolved = async {
                     let http = self.bootstrapper_http_client()?;
                     let target_info = self
@@ -1955,6 +2006,7 @@ impl Engine {
                             &endpoints,
                             &cfg.channel,
                             state.active_client_version.as_deref(),
+                            force_refresh,
                         )
                         .await?;
                     let (official_root, official_dl) = official_install_paths();
@@ -2015,16 +2067,10 @@ impl Engine {
                     .await
                     .inspect_err(|error| {
                         // The deployment could have been withdrawn while we were fetching it.
-                        if let Some(cached) =
-                            self.0.launch_version_metadata.lock().unwrap().as_mut()
-                        {
-                            cached.fetched_at = self
-                                .now()
-                                .checked_sub(LAUNCH_METADATA_TTL)
-                                .unwrap_or(cached.fetched_at);
-                        }
+                        self.invalidate_launch_version_metadata();
                         self.finish_launch_preparation_failure(error);
                     })?;
+                    expected_deployed_guid = Some(target_info.client_version_upload.clone());
                     self.bump_launch_target_generation();
                     if let Ok(mut p) = self.0.bootstrapper_progress.lock() {
                         p.phase = BootstrapperPhase::PreparingConfig;
@@ -2060,6 +2106,15 @@ impl Engine {
             let active_guid = final_state
                 .active_version_guid
                 .ok_or_else(|| "Managed Roblox installation has no active version.".to_string())?;
+            if expected_deployed_guid
+                .as_deref()
+                .is_some_and(|expected| expected != active_guid)
+            {
+                return Err(BootstrapperError::new(
+                    ErrorKind::Integrity,
+                    "Managed Roblox deployment did not activate the expected release.",
+                ));
+            }
             let ver_dir = layout.version_dir(&active_guid);
             #[cfg(windows)]
             if cfg.required_update_versions.contains(&active_guid) {
@@ -5363,5 +5418,219 @@ pub(super) mod tests {
             md5_bytes(&orig_cursor_bytes)
         );
         println!("BOOTSTRAPPER_CLEAN_RESET_VERIFIED=true");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn managed_updates_after_check_and_error_280_never_dispatch_stale_version() {
+        let data_dir =
+            std::env::temp_dir().join(format!("bug1-mgr-update-{}", uuid::Uuid::new_v4()));
+        let stock_cursor = make_test_png(16, 16, [255, 255, 255, 255]);
+        let (rt, cdn_guid, endpoints, handle) = start_mock_cdn("version-old", &stock_cursor);
+        let store = Store::new(data_dir.clone()).unwrap();
+        let mut engine = Engine::open(store, "bug1-mgr".into()).unwrap();
+        Arc::get_mut(&mut engine.0).unwrap().product_version_hook =
+            Some(Arc::new(|_| Some("0.749.0.7491426".into())));
+        engine.set_bootstrapper_endpoints_override_for_test(Some(endpoints));
+        engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            test_auth_ok,
+        )));
+
+        // 1. Initial launch deploys `version-old` and warms `launch_version_metadata` (5m TTL).
+        let lease1 = rt.block_on(engine.prepare_launch_target(false)).unwrap();
+        assert_eq!(
+            lease1.target.installation.active_version.as_deref(),
+            Some("version-old")
+        );
+        drop(lease1);
+
+        // 2. Server publishes `version-new`; explicit check writes `latest_remote_guid`.
+        // Next automatic launch within TTL must deploy and target `version-new`, not `version-old`.
+        *cdn_guid.lock().unwrap() = "version-new".into();
+        let checked = rt.block_on(engine.check_bootstrapper_updates()).unwrap();
+        assert_eq!(checked.latest_remote_guid.as_deref(), Some("version-new"));
+        assert_eq!(checked.health, InstallHealth::UpdateAvailable);
+
+        let lease2 = rt.block_on(engine.prepare_launch_target(false)).unwrap();
+        assert_eq!(
+            lease2.target.installation.active_version.as_deref(),
+            Some("version-new")
+        );
+        drop(lease2);
+
+        // 3. Consecutive update + Error 280 (`required_update_versions`) within 5m `last_checked_at`:
+        // must force metadata refresh and deploy `version-newer` immediately.
+        *cdn_guid.lock().unwrap() = "version-newer".into();
+        engine
+            .transaction(|s| {
+                s.database
+                    .bootstrapper
+                    .required_update_versions
+                    .insert("version-new".into());
+                Ok(())
+            })
+            .unwrap();
+        let lease3 = rt.block_on(engine.prepare_launch_target(false)).unwrap();
+        assert_eq!(
+            lease3.target.installation.active_version.as_deref(),
+            Some("version-newer")
+        );
+        assert!(
+            lease3
+                .target
+                .executable_path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(r"version-newer\RobloxPlayerBeta.exe"))
+        );
+        drop(lease3);
+
+        let mut broken_endpoints = engine
+            .0
+            .bootstrapper_endpoints_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        let good_endpoints = broken_endpoints.clone();
+        broken_endpoints.mirrors.clear();
+        engine.set_bootstrapper_endpoints_override_for_test(Some(broken_endpoints));
+        *cdn_guid.lock().unwrap() = "version-missing".into();
+        engine
+            .transaction(|s| {
+                s.database
+                    .bootstrapper
+                    .required_update_versions
+                    .insert("version-newer".into());
+                Ok(())
+            })
+            .unwrap();
+        let failed = rt.block_on(engine.prepare_launch_target(false));
+        assert!(failed.is_err());
+        assert!(engine.0.launch_version_metadata.lock().unwrap().is_none());
+
+        engine.set_bootstrapper_endpoints_override_for_test(Some(good_endpoints));
+        *cdn_guid.lock().unwrap() = "version-fixed".into();
+        let lease4 = rt.block_on(engine.prepare_launch_target(false)).unwrap();
+        assert_eq!(
+            lease4.target.installation.active_version.as_deref(),
+            Some("version-fixed")
+        );
+        drop(lease4);
+
+        handle.abort();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn official_update_bumps_generation_and_invalidates_concurrent_lease() {
+        use axum::{Json, Router, routing::get};
+
+        let (mut engine, path) = super::super::tests::fixture(0);
+        let root = path.join("official");
+        let old_dir = root.join("version-old");
+        populate_complete_player_dir(&old_dir, b"fixture");
+        let installer = old_dir.join("RobloxPlayerInstaller.exe");
+        std::fs::write(&installer, b"fixture installer").unwrap();
+        engine.set_fastflag_test_override(root.clone(), Some("version-old".into()));
+        engine.set_protocol_registry_override_for_test(Some(Arc::new(
+            crate::bootstrapper::protocol::test_support::MemoryProtocolRegistry::default(),
+        )));
+        engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            test_auth_ok,
+        )));
+        let inner = Arc::get_mut(&mut engine.0).unwrap();
+        inner.product_version_hook = Some(Arc::new(|exe| {
+            let version = if exe.parent()?.file_name()? == "version-new" {
+                "0.750.0.7500000"
+            } else {
+                "0.749.0.7491426"
+            };
+            Some(version.into())
+        }));
+        let new_dir = root.join("version-new");
+        let hook_engine: Arc<std::sync::Mutex<Option<Engine>>> = Default::default();
+        let hook_engine_ref = hook_engine.clone();
+        let root_for_hook = root.clone();
+        inner.official_updater_hook = Some(Arc::new(move |_| {
+            populate_complete_player_dir(&new_dir, b"updated");
+            std::fs::remove_file(old_dir.join("RobloxPlayerBeta.exe")).unwrap();
+            if let Some(eng) = hook_engine_ref.lock().unwrap().as_ref() {
+                eng.set_fastflag_test_override(root_for_hook.clone(), Some("version-new".into()));
+            }
+            Ok(())
+        }));
+        *hook_engine.lock().unwrap() = Some(engine.clone());
+
+        let current_remote = Arc::new(std::sync::Mutex::new((
+            "version-old".to_string(),
+            "0.749.0.7491426".to_string(),
+        )));
+        let router = Router::new().route(
+            "/v2/client-version/WindowsPlayer",
+            get({
+                let current_remote = current_remote.clone();
+                move || {
+                    let current_remote = current_remote.clone();
+                    async move {
+                        let (guid, ver) = current_remote.lock().unwrap().clone();
+                        Json(serde_json::json!({
+                            "version": ver,
+                            "clientVersionUpload": guid
+                        }))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        engine.set_bootstrapper_endpoints_override_for_test(Some(DistributionEndpoints {
+            primary_version_base: endpoint.clone(),
+            fallback_version_base: endpoint,
+            mirrors: Vec::new(),
+            allow_insecure_test_http: true,
+        }));
+
+        // 1. Concurrent lease prepared before the update targets `version-old`.
+        let lease_old = engine.prepare_launch_target(false).await.unwrap();
+        assert_eq!(
+            lease_old.target.installation.active_version.as_deref(),
+            Some("version-old")
+        );
+
+        // 2. Roblox publishes `version-new` and `version-old` requires update (Error 280).
+        *current_remote.lock().unwrap() = ("version-new".into(), "0.750.0.7500000".into());
+        engine
+            .transaction(|s| {
+                s.database
+                    .bootstrapper
+                    .required_update_versions
+                    .insert("version-old".into());
+                Ok(())
+            })
+            .unwrap();
+
+        let lease_new = engine.prepare_launch_target(false).await.unwrap();
+        assert_eq!(
+            lease_new.target.installation.active_version.as_deref(),
+            Some("version-new")
+        );
+        assert_eq!(
+            engine.revalidate_prepared_launch_target(&lease_old.target),
+            Err("launch_target_updated")
+        );
+        assert!(
+            engine
+                .revalidate_prepared_launch_target(&lease_new.target)
+                .is_ok()
+        );
+
+        drop(lease_old);
+        drop(lease_new);
+        server.abort();
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }
