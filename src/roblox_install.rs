@@ -326,9 +326,8 @@ pub fn parse_protocol_command(raw_command: &str) -> ProtocolHandlerInfo {
         };
     }
 
-    let is_bootstrapper = ["bloxstrap", "fishstrap", "froststrap", "voidstrap", "strap"]
-        .iter()
-        .any(|needle| file_lower.contains(needle));
+    // Preserve the existing executable-name heuristic for external handlers.
+    let is_bootstrapper = file_lower.contains("strap");
     ProtocolHandlerInfo {
         kind: if is_bootstrapper {
             ProtocolHandlerKind::ExternalBootstrapper
@@ -824,16 +823,15 @@ mod tests {
     #[test]
     fn parses_official_and_external_bootstrapper_protocol_commands() {
         let official = parse_protocol_command(
-            r#""C:\Users\alice\AppData\Local\Roblox\Versions\version-abc123\RobloxPlayerBeta.exe" %1"#,
+            r#""C:\Example\Roblox\Versions\version-abc123\RobloxPlayerBeta.exe" %1"#,
         );
         assert_eq!(official.kind, ProtocolHandlerKind::OfficialPlayer);
         assert_eq!(official.target_version.as_deref(), Some("version-abc123"));
 
-        let frost = parse_protocol_command(
-            r#""C:\Users\alice\AppData\Local\Froststrap\Froststrap.exe" -player "%1""#,
-        );
-        assert_eq!(frost.kind, ProtocolHandlerKind::ExternalBootstrapper);
-        assert!(frost.target_version.is_none());
+        let external =
+            parse_protocol_command(r#""C:\Example\External Client\ExampleStrap.exe" -player "%1""#);
+        assert_eq!(external.kind, ProtocolHandlerKind::ExternalBootstrapper);
+        assert!(external.target_version.is_none());
     }
 
     #[test]
@@ -863,7 +861,7 @@ mod tests {
 
         let ext_proto = ProtocolHandlerInfo {
             kind: ProtocolHandlerKind::ExternalBootstrapper,
-            exe_path: Some(r"C:\Tools\Fishstrap.exe".into()),
+            exe_path: Some(r"C:\Example\ExampleStrap.exe".into()),
             target_version: None,
             versions_root: None,
         };
@@ -876,7 +874,7 @@ mod tests {
                 .mismatch_reason
                 .as_deref()
                 .unwrap()
-                .contains("Fishstrap.exe")
+                .contains("ExampleStrap.exe")
         );
 
         let _ = std::fs::remove_dir_all(root);

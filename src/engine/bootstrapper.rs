@@ -2629,7 +2629,7 @@ pub(super) mod tests {
         let cfg = crate::bootstrapper::SavedBootstrapperConfig::default();
         let external = ProtocolHandlerInfo {
             kind: ProtocolHandlerKind::ExternalBootstrapper,
-            exe_path: Some("Froststrap.exe".into()),
+            exe_path: Some("ExampleStrap.exe".into()),
             ..Default::default()
         };
         for handler in [&external, &ProtocolHandlerInfo::default()] {
