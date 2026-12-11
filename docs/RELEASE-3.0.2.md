@@ -1,6 +1,6 @@
 # RoLauncher 3.0.2
 
-Upcoming Windows stable release.
+<!-- Upcoming Windows stable release. -->
 
 - Improved release package validation and installer file integrity checks.
 - Strengthened archive path validation.
