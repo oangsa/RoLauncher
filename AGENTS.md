@@ -28,6 +28,7 @@ Use MAJOR.MINOR.PATCH for published stable releases. Apply these rules to all fu
 - Builds intended only for local development use MAJOR.MINOR.PATCH-dev.<12 random hexadecimal digits>, for example 1.4.0-dev.a1b2c3d4e5f6. Generate a fresh identity per local build/package, even at the same commit or with uncommitted changes. Keep the upcoming numeric target fixed across local iterations; the suffix is an opaque identity, not a chronological ordering.
 - Use scripts/prepare-release.py KIND to select a development target from GitHub latest stable (or an explicitly verified --base for offline work). scripts/build.ps1 and scripts/package.ps1 stamp a fresh development identity by default. Direct Cargo or desktop builds reuse the current identity; run scripts/versioning.py before a new local build. Use -UseCurrentVersion for nested builds, tests, and CI to keep all outputs consistent.
 - Only prepare a plain stable version for an intentionally requested GitHub release: scripts/prepare-release.py KIND --stable, then package with -UseCurrentVersion. Publishing scripts must reject development identities. The final stable version of the same numeric target must be offered as an update to its development builds.
+- Before performing an actual stable release (`--stable`), verify that `CHANGELOG.md`, `desktop/CHANGELOG.txt`, and `docs/RELEASE-MAJOR.MINOR.PATCH.md` already mark the target version as released with its release date (`YYYY-MM-DD`) and no longer label it `Unreleased` or `Upcoming`. Keep upcoming `-dev.<12 hex>` targets labeled `Unreleased` / `Upcoming` and never describe an unpublished version as publicly released before publication is confirmed.
 - Release notes describe net user-visible changes compared with the latest published stable release. Omit intermediate development iterations, fixes to features that have never shipped, incidental cosmetic adjustments, and capabilities already present in the stable baseline.
 - Consolidate all unpublished iterations under docs/RELEASE-MAJOR.MINOR.PATCH.md and one upcoming entry in both changelogs. Do not create release-note files per random identity or present local iterations as separate stable releases. Preserve already published release history and artifacts.
 - Do not replace already-released artifacts with changed contents under the same version; release the change with a new version.
@@ -48,11 +49,61 @@ This is the project's release convention. It is inspired by Semantic Versioning;
 - Keep CHANGELOG.md and desktop/CHANGELOG.txt aligned. Put detailed setup and validation in linked docs instead of repeating them in release history.
 - Shorten historical wording without dropping released changes, version entries, dates, or compatibility limits. Never modify published release artifacts.
 
-## Public disclosure
+## Public disclosure and private research policy
 
-- Keep internal research, review evidence, screenshots, diagnostics, private plans, and audit reports in approved private storage outside public checkouts. Use synthetic inputs and identifiers in tests and examples.
-- Before sharing a branch or building a package, review the staged diff, commit messages, PR text, media, and package inputs for unnecessary disclosures. Preserve required attribution, dependency notices, and provenance disclosures.
-- Run `python scripts/public_source.py --include-untracked --show-locations` locally and use the checks in [Development](docs/DEVELOPMENT.md). CI checks source content and packaging checks the release ZIPs.
+The project may use external references, research tools, third-party applications, and private interoperability testing where authorized and legally permitted. Keep internal research and testing materials out of the public repository and published artifacts.
+
+### Private research and testing
+
+The following activities remain permitted within their authorized scope:
+
+- Third-party application research and reference architecture analysis.
+- Reverse engineering where legally permitted.
+- Comparative, compatibility, and interoperability testing.
+- Private performance comparisons and private diagnostic workflows.
+
+Keep internal evidence from these activities in authorized private storage outside the public repository.
+
+### Public disclosure restrictions
+
+Do not include unnecessary internal research or testing details in:
+
+- Source code, comments, documentation, test fixtures, and test names.
+- Commit messages, branch names, and pull request titles, descriptions, or comments.
+- Issues, discussions, CI logs, diagnostics, and GitHub Actions artifacts.
+- Release notes, installers, portable packages, corresponding source archives, screenshots, media, and public website content.
+
+Restricted material includes internal research reports, comparison tables, reverse engineering outputs, private tool configurations, analysis evidence, unpublished product plans, machine-specific data, and unnecessary identification of external research or testing targets. Use neutral, technically accurate terminology in public documentation and synthetic test fixtures where application-specific names are unnecessary.
+
+### Required exceptions
+
+Do not remove or conceal:
+
+- Legally required copyright notices, license texts, and required upstream attribution.
+- Material implementation provenance and required corresponding source.
+- Legitimate security disclosures, genuine compatibility requirements, and substantive engineering history.
+- Dependencies, frameworks, and official integrations necessary to document or build the project.
+
+GPUI references remain permitted. Never misrepresent third-party-derived work as independently developed, and never use obfuscation or artificial renaming solely to evade disclosure checks.
+
+### Evidence handling
+
+- Keep private investigation reports, raw testing evidence, screenshots, reverse engineering outputs, and comparative research outside the public working tree.
+- Use synthetic fixtures for public automated regression tests whenever practical.
+- Private testing may use actual third-party applications, while raw evidence and unnecessary application-specific details remain private.
+- Public verification summaries may describe tested behavior, coverage, failures, and limitations without exposing unrelated private research details.
+- Never suppress material test failures or fabricate passing results.
+
+### Mandatory pre-publication review
+
+Before committing, pushing, opening a PR, uploading artifacts, or publishing a release:
+
+1. Review the complete staged diff, newly added files, and public metadata.
+2. Run `python scripts/public_source.py --include-untracked --show-locations` and the secret/release checks in [Development](docs/DEVELOPMENT.md).
+3. Inspect package inputs and generated outputs; CI checks source content and packaging checks the release ZIPs.
+4. Confirm that private evidence is excluded and required licensing and attribution remain intact.
+
+If uncertain whether information belongs in the public repository, keep the underlying private material out of publication and obtain owner approval before disclosing it, subject to mandatory legal and security disclosure obligations. Do not embed a confidential list of research targets in public policy or disclosure checks.
 
 ## Roblox integration constraint
 

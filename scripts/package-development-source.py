@@ -11,7 +11,7 @@ def package(root, output):
     if check_sources(root, names):
         raise SystemExit("Development source contains restricted paths or content. "
                          "Run public_source.py --include-untracked --show-locations locally.")
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
         for name in names:
             source = root / name
             if source.is_symlink() or not source.resolve().is_relative_to(root):

@@ -5,7 +5,11 @@ use std::path::Path;
 use zeroize::Zeroizing;
 
 pub const PROTOCOL_KEYS: &[&str] = &["roblox-player", "roblox"];
+pub const PROTOCOL_FRIENDLY_APP_NAME: &str = "RoLauncher";
 pub const PROTOCOL_HANDLING_ENV: &str = "ROLAUNCHER_PROTOCOL_HANDLING";
+const APPLICATIONS_KEY: &str = "Software\\Classes\\Applications\\RoLauncher.exe";
+const MUI_CACHE_KEY: &str =
+    "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache";
 const MAX_PROTOCOL_URI_LEN: usize = 8192;
 
 pub const REG_SZ_TYPE: u32 = 1;
@@ -37,6 +41,10 @@ pub struct ProtocolKeyBackup {
     #[serde(default)]
     pub shell_open_command_key_existed: bool,
     #[serde(default)]
+    pub application_key_existed: bool,
+    #[serde(default)]
+    pub application_key_existed_captured: bool,
+    #[serde(default)]
     pub description_value: Option<RegistryValueBackup>,
     #[serde(default)]
     pub url_protocol_value: Option<RegistryValueBackup>,
@@ -45,9 +53,63 @@ pub struct ProtocolKeyBackup {
     #[serde(default)]
     pub command_value: Option<RegistryValueBackup>,
     #[serde(default)]
+    pub shell_open_friendly_app_name_value: Option<RegistryValueBackup>,
+    #[serde(default)]
+    pub shell_open_friendly_app_name_captured: bool,
+    #[serde(default)]
+    pub application_name_value: Option<RegistryValueBackup>,
+    #[serde(default)]
+    pub application_name_captured: bool,
+    #[serde(default)]
     pub registered_command: Option<String>,
     #[serde(default)]
     pub registered_icon: Option<String>,
+}
+
+/// Tri-state representation of an optional registry value in [`ProtocolKeyBackup`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CapturedRegistryValue<'a> {
+    /// Original registry value existed when captured.
+    Present(&'a RegistryValueBackup),
+    /// Original registry value was inspected and confirmed absent.
+    Absent,
+    /// Legacy backup omitted capture metadata; original value state is unknown.
+    Unknown,
+}
+
+impl ProtocolKeyBackup {
+    /// Returns the captured state of `shell\open\FriendlyAppName`.
+    pub(crate) fn friendly_app_name_state(&self) -> CapturedRegistryValue<'_> {
+        if let Some(ref value) = self.shell_open_friendly_app_name_value {
+            CapturedRegistryValue::Present(value)
+        } else if self.shell_open_friendly_app_name_captured {
+            CapturedRegistryValue::Absent
+        } else {
+            CapturedRegistryValue::Unknown
+        }
+    }
+
+    /// Returns the captured state of `Application\ApplicationName`.
+    pub(crate) fn application_name_state(&self) -> CapturedRegistryValue<'_> {
+        if let Some(ref value) = self.application_name_value {
+            CapturedRegistryValue::Present(value)
+        } else if self.application_name_captured {
+            CapturedRegistryValue::Absent
+        } else {
+            CapturedRegistryValue::Unknown
+        }
+    }
+
+    /// Returns whether the `Application` subkey pre-existed (`None` if legacy backup omitted it).
+    pub(crate) fn application_key_existed_state(&self) -> Option<bool> {
+        if self.application_key_existed {
+            Some(true)
+        } else if self.application_key_existed_captured {
+            Some(false)
+        } else {
+            None
+        }
+    }
 }
 
 /// Snapshot of previous Windows HKCU protocol registrations captured before RoLauncher changes them.
@@ -98,6 +160,7 @@ pub trait ProtocolRegistryStore: Send + Sync {
     fn delete_value(&self, subkey: &str, value_name: &str) -> Result<(), String>;
     fn delete_tree(&self, subkey: &str) -> Result<(), String>;
     fn delete_key_if_empty(&self, subkey: &str) -> Result<(), String>;
+    fn notify_associations_changed(&self) {}
 }
 
 #[cfg(windows)]
@@ -373,6 +436,19 @@ impl ProtocolRegistryStore for WindowsHkcuRegistry {
         }
         Ok(())
     }
+
+    fn notify_associations_changed(&self) {
+        use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    }
 }
 
 fn read_verified_opt(
@@ -399,12 +475,14 @@ pub fn capture_protocol_backup_with(
     for proto in PROTOCOL_KEYS {
         let base = format!("Software\\Classes\\{proto}");
         let icon_key = format!("{base}\\DefaultIcon");
+        let app_key = format!("{base}\\Application");
         let shell_key = format!("{base}\\shell");
         let open_key = format!("{base}\\shell\\open");
         let cmd_key = format!("{base}\\shell\\open\\command");
 
         let existed = store.key_exists(&base)?;
         let default_icon_key_existed = existed && store.key_exists(&icon_key)?;
+        let application_key_existed = existed && store.key_exists(&app_key)?;
         let shell_key_existed = existed && store.key_exists(&shell_key)?;
         let shell_open_key_existed = shell_key_existed && store.key_exists(&open_key)?;
         let shell_open_command_key_existed =
@@ -430,6 +508,16 @@ pub fn capture_protocol_backup_with(
         } else {
             None
         };
+        let shell_open_friendly_app_name_value = if shell_open_key_existed {
+            store.read_value(&open_key, "FriendlyAppName")?
+        } else {
+            None
+        };
+        let application_name_value = if application_key_existed {
+            store.read_value(&app_key, "ApplicationName")?
+        } else {
+            None
+        };
 
         keys.push(ProtocolKeyBackup {
             protocol: (*proto).to_string(),
@@ -442,10 +530,16 @@ pub fn capture_protocol_backup_with(
             shell_key_existed,
             shell_open_key_existed,
             shell_open_command_key_existed,
+            application_key_existed,
+            application_key_existed_captured: true,
             description_value,
             url_protocol_value,
             default_icon_value,
             command_value: command_value_prev,
+            shell_open_friendly_app_name_value,
+            shell_open_friendly_app_name_captured: true,
+            application_name_value,
+            application_name_captured: true,
             registered_command: Some(command_value.clone()),
             registered_icon: Some(exe_str.to_string()),
         });
@@ -494,6 +588,22 @@ pub fn apply_protocol_registration_with(
                     },
                 ),
                 (
+                    format!("{base}\\Application"),
+                    "ApplicationName",
+                    RegistryValueBackup {
+                        reg_type: REG_SZ_TYPE,
+                        data: PROTOCOL_FRIENDLY_APP_NAME.to_string(),
+                    },
+                ),
+                (
+                    format!("{base}\\shell\\open"),
+                    "FriendlyAppName",
+                    RegistryValueBackup {
+                        reg_type: REG_SZ_TYPE,
+                        data: PROTOCOL_FRIENDLY_APP_NAME.to_string(),
+                    },
+                ),
+                (
                     format!("{base}\\shell\\open\\command"),
                     "",
                     RegistryValueBackup {
@@ -522,6 +632,20 @@ pub fn apply_protocol_registration_with(
             )),
         };
     }
+    let _ = store.write_value(
+        APPLICATIONS_KEY,
+        "FriendlyAppName",
+        &RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: PROTOCOL_FRIENDLY_APP_NAME.to_string(),
+        },
+    );
+    let exe_clean = exe_str.strip_prefix(r"\\?\").unwrap_or(exe_str);
+    let _ = store.delete_value(MUI_CACHE_KEY, &format!("{exe_clean}.FriendlyAppName"));
+    if exe_clean != exe_str {
+        let _ = store.delete_value(MUI_CACHE_KEY, &format!("{exe_str}.FriendlyAppName"));
+    }
+    store.notify_associations_changed();
     Ok(())
 }
 
@@ -540,12 +664,45 @@ fn legacy_or_exact_value(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreOwnershipCheck {
+    MatchRegistered,
+    MatchRegisteredOrPrior,
+    ForceRollback,
+}
+
 /// Restores previous HKCU protocol registrations captured in `backup`, verifying restoration and
 /// refusing to clobber newer external registrations unless `allow_partial_rollback` is set.
 pub fn restore_protocol_handler_with(
     store: &dyn ProtocolRegistryStore,
     backup: &ProtocolBackup,
     allow_partial_rollback: bool,
+) -> Result<ProtocolRestoreOutcome, String> {
+    let ownership = if allow_partial_rollback {
+        RestoreOwnershipCheck::ForceRollback
+    } else {
+        RestoreOwnershipCheck::MatchRegistered
+    };
+    restore_protocol_handler_checked_with(store, backup, ownership)
+}
+
+/// Restores HKCU protocol registrations during `Reapplying` crash recovery, permitting keys that
+/// still hold either our registered command or the prior command before re-apply completed.
+pub(crate) fn restore_protocol_handler_for_reapply_recovery_with(
+    store: &dyn ProtocolRegistryStore,
+    backup: &ProtocolBackup,
+) -> Result<ProtocolRestoreOutcome, String> {
+    restore_protocol_handler_checked_with(
+        store,
+        backup,
+        RestoreOwnershipCheck::MatchRegisteredOrPrior,
+    )
+}
+
+fn restore_protocol_handler_checked_with(
+    store: &dyn ProtocolRegistryStore,
+    backup: &ProtocolBackup,
+    ownership: RestoreOwnershipCheck,
 ) -> Result<ProtocolRestoreOutcome, String> {
     let mut outcome = ProtocolRestoreOutcome::default();
 
@@ -555,34 +712,53 @@ pub fn restore_protocol_handler_with(
         }
         let base = format!("Software\\Classes\\{}", entry.protocol);
         let icon_key = format!("{base}\\DefaultIcon");
+        let app_key = format!("{base}\\Application");
         let shell_key = format!("{base}\\shell");
         let open_key = format!("{base}\\shell\\open");
         let cmd_key = format!("{base}\\shell\\open\\command");
 
-        if !allow_partial_rollback && let Some(expected_cmd) = entry.registered_command.as_deref() {
+        if ownership != RestoreOwnershipCheck::ForceRollback
+            && (entry.registered_command.is_some()
+                || ownership == RestoreOwnershipCheck::MatchRegisteredOrPrior)
+        {
             let base_exists = store.key_exists(&base)?;
-            if !base_exists {
-                if entry.existed {
-                    outcome
-                        .preserved_external_protocols
-                        .push(entry.protocol.clone());
-                    continue;
-                }
+            let current_cmd = if base_exists && store.key_exists(&cmd_key)? {
+                store.read_value(&cmd_key, "")?
             } else {
-                let current_cmd = if store.key_exists(&cmd_key)? {
-                    store.read_value(&cmd_key, "")?
-                } else {
-                    None
-                };
-                let matches_ours = current_cmd
+                None
+            };
+            let matches_registered = entry.registered_command.as_deref().is_some_and(|expected| {
+                current_cmd
                     .as_ref()
-                    .is_some_and(|cur| cur.data.trim().eq_ignore_ascii_case(expected_cmd.trim()));
-                if !matches_ours {
-                    outcome
-                        .preserved_external_protocols
-                        .push(entry.protocol.clone());
-                    continue;
-                }
+                    .is_some_and(|cur| cur.data.trim().eq_ignore_ascii_case(expected.trim()))
+            });
+            let matches_prior = ownership == RestoreOwnershipCheck::MatchRegisteredOrPrior
+                && if entry.existed {
+                    legacy_or_exact_value(
+                        entry.exact_schema_v2,
+                        &entry.command_value,
+                        &entry.command,
+                    )
+                    .is_some_and(|prior| {
+                        current_cmd.as_ref().is_some_and(|cur| {
+                            cur.data.trim().eq_ignore_ascii_case(prior.data.trim())
+                        })
+                    })
+                } else {
+                    current_cmd.is_none()
+                };
+            let matches_ours = if !base_exists && entry.existed {
+                false
+            } else if ownership == RestoreOwnershipCheck::MatchRegistered {
+                matches_registered
+            } else {
+                matches_registered || matches_prior
+            };
+            if !matches_ours {
+                outcome
+                    .preserved_external_protocols
+                    .push(entry.protocol.clone());
+                continue;
             }
         }
 
@@ -640,6 +816,50 @@ pub fn restore_protocol_handler_with(
             store.delete_value(&cmd_key, "")?;
         }
 
+        let friendly_state = entry.friendly_app_name_state();
+        match friendly_state {
+            CapturedRegistryValue::Present(friendly) => {
+                store.write_value(&open_key, "FriendlyAppName", friendly)?;
+            }
+            CapturedRegistryValue::Absent => {
+                if store.key_exists(&open_key)? {
+                    store.delete_value(&open_key, "FriendlyAppName")?;
+                }
+            }
+            CapturedRegistryValue::Unknown => {
+                if store
+                    .read_value(&open_key, "FriendlyAppName")?
+                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+                {
+                    store.delete_value(&open_key, "FriendlyAppName")?;
+                }
+            }
+        }
+
+        let app_name_state = entry.application_name_state();
+        match app_name_state {
+            CapturedRegistryValue::Present(app_name) => {
+                store.write_value(&app_key, "ApplicationName", app_name)?;
+            }
+            CapturedRegistryValue::Absent => {
+                if store.key_exists(&app_key)? {
+                    store.delete_value(&app_key, "ApplicationName")?;
+                }
+            }
+            CapturedRegistryValue::Unknown => {
+                if store
+                    .read_value(&app_key, "ApplicationName")?
+                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+                {
+                    store.delete_value(&app_key, "ApplicationName")?;
+                }
+            }
+        }
+
+        if entry.application_key_existed_state() == Some(false) {
+            store.delete_key_if_empty(&app_key)?;
+        }
+
         if entry.exact_schema_v2 {
             if !entry.default_icon_key_existed {
                 store.delete_key_if_empty(&icon_key)?;
@@ -654,6 +874,37 @@ pub fn restore_protocol_handler_with(
                 store.delete_key_if_empty(&shell_key)?;
             }
 
+            let friendly_verified = match friendly_state {
+                CapturedRegistryValue::Present(v) => {
+                    read_verified_opt(store, &open_key, "FriendlyAppName", Some(v))?
+                }
+                CapturedRegistryValue::Absent => {
+                    !store.key_exists(&open_key)?
+                        || read_verified_opt(store, &open_key, "FriendlyAppName", None)?
+                }
+                CapturedRegistryValue::Unknown => {
+                    !store.key_exists(&open_key)?
+                        || store
+                            .read_value(&open_key, "FriendlyAppName")?
+                            .is_none_or(|v| v.data != PROTOCOL_FRIENDLY_APP_NAME)
+                }
+            };
+            let app_name_verified = match app_name_state {
+                CapturedRegistryValue::Present(v) => {
+                    read_verified_opt(store, &app_key, "ApplicationName", Some(v))?
+                }
+                CapturedRegistryValue::Absent => {
+                    !store.key_exists(&app_key)?
+                        || read_verified_opt(store, &app_key, "ApplicationName", None)?
+                }
+                CapturedRegistryValue::Unknown => {
+                    !store.key_exists(&app_key)?
+                        || store
+                            .read_value(&app_key, "ApplicationName")?
+                            .is_none_or(|v| v.data != PROTOCOL_FRIENDLY_APP_NAME)
+                }
+            };
+
             if !read_verified_opt(store, &base, "", want_desc.as_ref())?
                 || !read_verified_opt(store, &base, "URL Protocol", want_url.as_ref())?
                 || (store.key_exists(&icon_key)?
@@ -664,6 +915,8 @@ pub fn restore_protocol_handler_with(
                     && !read_verified_opt(store, &cmd_key, "", want_cmd.as_ref())?)
                 || (want_cmd.is_some()
                     && !read_verified_opt(store, &cmd_key, "", want_cmd.as_ref())?)
+                || !friendly_verified
+                || !app_name_verified
             {
                 return Err(format!(
                     "Protocol restoration verification failed for '{}'.",
@@ -674,6 +927,7 @@ pub fn restore_protocol_handler_with(
 
         outcome.restored_protocols.push(entry.protocol.clone());
     }
+    store.notify_associations_changed();
     Ok(outcome)
 }
 

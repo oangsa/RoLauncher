@@ -1340,3 +1340,307 @@ fn official_migration_verifies_manifest_and_falls_back_to_cdn_on_tampering_or_mi
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+#[test]
+fn protocol_registration_sets_friendly_app_name_clears_muicache_and_restores_cleanly() {
+    use super::protocol::test_support::MemoryProtocolRegistry;
+    use super::protocol::{
+        PROTOCOL_FRIENDLY_APP_NAME, ProtocolRegistryStore, REG_SZ_TYPE, RegistryValueBackup,
+        apply_protocol_registration_with, capture_protocol_backup_with,
+        restore_protocol_handler_with,
+    };
+
+    let mem = MemoryProtocolRegistry::default();
+    let launcher_exe = Path::new(r"\\?\C:\Apps\RoLauncher\RoLauncher.exe");
+    let muicache_key = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+    let muicache_val = r"C:\Apps\RoLauncher\RoLauncher.exe.FriendlyAppName".to_string();
+    mem.set_raw_value(
+        muicache_key,
+        &muicache_val,
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: "RoLauncher account mananger".into(),
+        },
+    );
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\shell\open\command",
+        "",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: r#""C:\Roblox\RobloxPlayerBeta.exe" "%1""#.into(),
+        },
+    );
+
+    let backup = capture_protocol_backup_with(&mem, launcher_exe).unwrap();
+    apply_protocol_registration_with(&mem, &backup, launcher_exe).unwrap();
+
+    for proto in ["roblox-player", "roblox"] {
+        assert_eq!(
+            mem.read_value(
+                &format!(r"Software\Classes\{proto}\shell\open"),
+                "FriendlyAppName"
+            )
+            .unwrap()
+            .unwrap()
+            .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+        assert_eq!(
+            mem.read_value(
+                &format!(r"Software\Classes\{proto}\Application"),
+                "ApplicationName"
+            )
+            .unwrap()
+            .unwrap()
+            .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+    }
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\Applications\RoLauncher.exe",
+            "FriendlyAppName"
+        )
+        .unwrap()
+        .unwrap()
+        .data,
+        PROTOCOL_FRIENDLY_APP_NAME
+    );
+    assert_eq!(mem.read_value(muicache_key, &muicache_val).unwrap(), None);
+
+    restore_protocol_handler_with(&mem, &backup, false).unwrap();
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\roblox-player\shell\open",
+            "FriendlyAppName"
+        )
+        .unwrap(),
+        None
+    );
+    assert!(
+        !mem.key_exists(r"Software\Classes\roblox-player\Application")
+            .unwrap()
+    );
+    assert!(!mem.key_exists(r"Software\Classes\roblox").unwrap());
+}
+
+#[test]
+fn legacy_v302_protocol_backup_distinguishes_uncaptured_from_confirmed_absent_and_preserves_unknown_values()
+ {
+    use super::protocol::test_support::MemoryProtocolRegistry;
+    use super::protocol::{
+        CapturedRegistryValue, PROTOCOL_FRIENDLY_APP_NAME, ProtocolBackup, ProtocolRegistryStore,
+        REG_EXPAND_SZ_TYPE, REG_SZ_TYPE, RegistryValueBackup, apply_protocol_registration_with,
+        capture_protocol_backup_with, restore_protocol_handler_with,
+    };
+
+    // Actual v3.0.2 serialized backup: `exact_schema_v2 = true`, omitting display-name fields.
+    let v302_json = serde_json::json!({
+        "keys": [
+            {
+                "protocol": "roblox-player",
+                "existed": true,
+                "command": "\"C:\\Roblox\\Versions\\version-old\\RobloxPlayerBeta.exe\" \"%1\"",
+                "default_icon": "C:\\Roblox\\Versions\\version-old\\RobloxPlayerBeta.exe",
+                "description": "URL: Roblox Protocol",
+                "exact_schema_v2": true,
+                "default_icon_key_existed": true,
+                "shell_key_existed": true,
+                "shell_open_key_existed": true,
+                "shell_open_command_key_existed": true,
+                "description_value": { "reg_type": REG_SZ_TYPE, "data": "URL: Roblox Protocol" },
+                "url_protocol_value": { "reg_type": REG_SZ_TYPE, "data": "" },
+                "default_icon_value": {
+                    "reg_type": REG_SZ_TYPE,
+                    "data": "C:\\Roblox\\Versions\\version-old\\RobloxPlayerBeta.exe"
+                },
+                "command_value": {
+                    "reg_type": REG_SZ_TYPE,
+                    "data": "\"C:\\Roblox\\Versions\\version-old\\RobloxPlayerBeta.exe\" \"%1\""
+                },
+                "registered_command": "\"C:\\Apps\\RoLauncher\\RoLauncher.exe\" --protocol-launch \"%1\"",
+                "registered_icon": "C:\\Apps\\RoLauncher\\RoLauncher.exe"
+            }
+        ]
+    });
+    let legacy_backup: ProtocolBackup = serde_json::from_value(v302_json).unwrap();
+    let legacy_entry = &legacy_backup.keys[0];
+    assert_eq!(
+        legacy_entry.friendly_app_name_state(),
+        CapturedRegistryValue::Unknown
+    );
+    assert_eq!(
+        legacy_entry.application_name_state(),
+        CapturedRegistryValue::Unknown
+    );
+    assert_eq!(legacy_entry.application_key_existed_state(), None);
+
+    // 1. Unknown values present in registry (plus unrelated Application value) must be preserved.
+    let mem = MemoryProtocolRegistry::default();
+    let reg_cmd = "\"C:\\Apps\\RoLauncher\\RoLauncher.exe\" --protocol-launch \"%1\"";
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\shell\open\command",
+        "",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: reg_cmd.into(),
+        },
+    );
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\shell\open",
+        "FriendlyAppName",
+        RegistryValueBackup {
+            reg_type: REG_EXPAND_SZ_TYPE,
+            data: "Roblox Player Custom".into(),
+        },
+    );
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\Application",
+        "ApplicationName",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: "Roblox".into(),
+        },
+    );
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\Application",
+        "AppUserModelID",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: "Roblox.Client".into(),
+        },
+    );
+    restore_protocol_handler_with(&mem, &legacy_backup, false).unwrap();
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\roblox-player\shell\open",
+            "FriendlyAppName"
+        )
+        .unwrap()
+        .unwrap(),
+        RegistryValueBackup {
+            reg_type: REG_EXPAND_SZ_TYPE,
+            data: "Roblox Player Custom".into(),
+        }
+    );
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\roblox-player\Application",
+            "ApplicationName"
+        )
+        .unwrap()
+        .unwrap()
+        .data,
+        "Roblox"
+    );
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\roblox-player\Application",
+            "AppUserModelID"
+        )
+        .unwrap()
+        .unwrap()
+        .data,
+        "Roblox.Client"
+    );
+
+    // 2. When Registry currently holds "RoLauncher" while backup state is Unknown, restore
+    // deletes only the RoLauncher values and preserves any unknown empty Application key.
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\shell\open\command",
+        "",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: reg_cmd.into(),
+        },
+    );
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\shell\open",
+        "FriendlyAppName",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: PROTOCOL_FRIENDLY_APP_NAME.into(),
+        },
+    );
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\Application",
+        "ApplicationName",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: PROTOCOL_FRIENDLY_APP_NAME.into(),
+        },
+    );
+    mem.delete_value(
+        r"Software\Classes\roblox-player\Application",
+        "AppUserModelID",
+    )
+    .unwrap();
+    restore_protocol_handler_with(&mem, &legacy_backup, false).unwrap();
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\roblox-player\shell\open",
+            "FriendlyAppName"
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\roblox-player\Application",
+            "ApplicationName"
+        )
+        .unwrap(),
+        None
+    );
+    assert!(
+        mem.key_exists(r"Software\Classes\roblox-player\Application")
+            .unwrap()
+    );
+
+    // 3. Freshly captured backup confirms absent display names and deletes created empty Application key,
+    // while keeping pre-existing empty Application key on `roblox`.
+    mem.remove_raw_tree(r"Software\Classes\roblox-player\Application");
+    mem.ensure_empty_key(r"Software\Classes\roblox\Application");
+    mem.set_raw_value(
+        r"Software\Classes\roblox\shell\open\command",
+        "",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: "\"C:\\Roblox\\Versions\\version-old\\RobloxPlayerBeta.exe\" \"%1\"".into(),
+        },
+    );
+    let launcher_exe = Path::new(r"C:\Apps\RoLauncher\RoLauncher.exe");
+    let fresh_backup = capture_protocol_backup_with(&mem, launcher_exe).unwrap();
+    assert_eq!(
+        fresh_backup.keys[0].friendly_app_name_state(),
+        CapturedRegistryValue::Absent
+    );
+    assert_eq!(
+        fresh_backup.keys[0].application_name_state(),
+        CapturedRegistryValue::Absent
+    );
+    assert_eq!(
+        fresh_backup.keys[0].application_key_existed_state(),
+        Some(false)
+    );
+    assert_eq!(
+        fresh_backup.keys[1].application_key_existed_state(),
+        Some(true)
+    );
+
+    apply_protocol_registration_with(&mem, &fresh_backup, launcher_exe).unwrap();
+    restore_protocol_handler_with(&mem, &fresh_backup, false).unwrap();
+    assert!(
+        !mem.key_exists(r"Software\Classes\roblox-player\Application")
+            .unwrap()
+    );
+    assert!(
+        mem.key_exists(r"Software\Classes\roblox\Application")
+            .unwrap()
+    );
+    assert_eq!(
+        mem.read_value(r"Software\Classes\roblox\Application", "ApplicationName")
+            .unwrap(),
+        None
+    );
+}

@@ -322,6 +322,8 @@ fn run() -> Result<(), String> {
         .unwrap_or_else(|_| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let engine = Engine::open_with_launch_gate(store, compatibility, launch_gate)?;
     #[cfg(windows)]
+    engine.reconcile_protocol_registration_on_startup();
+    #[cfg(windows)]
     engine.record_startup_conflict(startup_classification, startup_closed_count);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

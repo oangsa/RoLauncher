@@ -4799,7 +4799,7 @@ impl Engine {
         identity: &ProcessIdentity,
         observation: Observation,
     ) {
-        let accepted = self
+        let (accepted, update_required) = self
             .transaction(|state| {
                 let network_suspended = state.network_suspended;
                 let account = account_mut(state, id)?;
@@ -4821,7 +4821,7 @@ impl Engine {
                     || account.process.as_ref() != Some(identity)
                     || !account.desired_running
                 {
-                    return Ok(false);
+                    return Ok((false, false));
                 }
                 if account.recovery_process.as_ref() != Some(identity) {
                     account.recovery_evidence = RecoveryEvidence::Unavailable;
@@ -4878,15 +4878,24 @@ impl Engine {
                     op.error = error;
                 }
                 #[cfg(windows)]
-                if confirmed
+                let update_required = if confirmed
                     && signal == Signal::ClientUpdateRequired
                     && let Some(version) = platform::owned_player_version_dir(identity)
                 {
                     state.database.bootstrapper.required_update_versions.insert(version);
-                }
-                Ok(connected)
+                    true
+                } else {
+                    false
+                };
+                #[cfg(not(windows))]
+                let update_required = false;
+                Ok((connected, update_required))
             })
-            .unwrap_or(false);
+            .unwrap_or((false, false));
+        #[cfg(windows)]
+        if update_required {
+            self.invalidate_launch_version_metadata();
+        }
         if accepted {
             self.note_launch_stage(
                 id,

@@ -69,6 +69,8 @@ pub struct SavedBootstrapperConfig {
     pub max_download_concurrency: usize,
     #[serde(default)]
     pub protocol_registration_enabled: bool,
+    #[serde(default = "default_true")]
+    pub protocol_registration_explicitly_set: bool,
     #[serde(default)]
     pub previous_protocol_backup: Option<ProtocolBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +103,7 @@ impl SavedBootstrapperConfig {
     pub(crate) fn legacy() -> Self {
         Self {
             install_mode: legacy_install_mode(),
+            protocol_registration_explicitly_set: true,
             ..Self::default()
         }
     }
@@ -116,6 +119,7 @@ impl Default for SavedBootstrapperConfig {
             auto_update: true,
             max_download_concurrency: default_concurrency(),
             protocol_registration_enabled: false,
+            protocol_registration_explicitly_set: false,
             previous_protocol_backup: None,
             protocol_reapply_snapshot: None,
             protocol_restore_after_reapply: None,

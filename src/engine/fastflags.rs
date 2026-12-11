@@ -212,6 +212,30 @@ impl Engine {
         (root, read_registry_player_version())
     }
 
+    fn saved_official_protocol_version_hint(&self, root: &std::path::Path) -> Option<String> {
+        let cfg = &self.0.state.lock().unwrap().database.bootstrapper;
+        if !cfg.protocol_registration_enabled {
+            return None;
+        }
+        let backup = cfg
+            .protocol_restore_after_reapply
+            .as_ref()
+            .or(cfg.previous_protocol_backup.as_ref())?;
+        let command = backup
+            .keys
+            .iter()
+            .find(|entry| entry.protocol == "roblox-player")
+            .and_then(|entry| entry.command.as_deref())?;
+        let parsed = crate::roblox_install::parse_protocol_command(command);
+        let expected_root = crate::roblox_install::canonical_root_path_string(root);
+        (parsed.kind == ProtocolHandlerKind::OfficialPlayer
+            && parsed.versions_root.as_deref().is_some_and(|r| {
+                crate::roblox_install::canonical_root_path_string(r) == expected_root
+            }))
+        .then_some(parsed.target_version)
+        .flatten()
+    }
+
     pub(super) fn discover_official_installations(
         &self,
     ) -> (Option<PathBuf>, RobloxInstallationReport) {
@@ -246,8 +270,16 @@ impl Engine {
         };
         match root_resolved {
             Some(root) => {
-                let report =
-                    discover_installations_with_protocol(&root, hint.as_deref(), Some(&protocol));
+                let effective_hint = if protocol.kind == ProtocolHandlerKind::RoLauncher {
+                    self.saved_official_protocol_version_hint(&root).or(hint)
+                } else {
+                    hint
+                };
+                let report = discover_installations_with_protocol(
+                    &root,
+                    effective_hint.as_deref(),
+                    Some(&protocol),
+                );
                 (Some(root), report)
             }
             None => (
