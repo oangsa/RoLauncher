@@ -171,7 +171,7 @@ Local policy must match the trusted workflow checkout's policy digest exactly.
 ## Enrollment and revocation — separate owner actions
 
 1. Independently review this implementation and complete the [sandbox lifecycle plan](SANDBOX-RELEASE-LIFECYCLE.md) after separate test authorization.
-2. Separately approve public disclosure and create/designate the production inbox; do not reuse sandbox Issue #1.
+2. Separately approve public disclosure and designate a production inbox distinct from the sandbox inbox.
 3. On a trusted owner workstation, create a **new dedicated encrypted Ed25519 signing key**, after explicit provisioning approval; never reuse the sandbox or unit-test keys.
 4. Inspect its public key and fingerprint using `ssh-keygen -lf PATH.pub`; verify out of band during review.
 5. Locally collect the complete controls snapshot without signing/posting; independently inspect **every** inventory/detail/branch/settings field for confidential information, including unrelated/inactive/inherited Rulesets.
@@ -215,7 +215,7 @@ The new suite uses temporary, automatically deleted unit-test keys and in-memory
 Release/version consistency and `git diff --check` also passed.
 
 Coverage includes both staged live gates, unapproved/revoked/tampered/wrong-namespace signatures, nested source/run/attempt/intent/receipt bindings, freshness/replay, missing arrays/unauthorized actors, conflicts/edits/timeouts, immutable settings/readback, interrupted upload and lost publish response reconciliation.
-Earlier [sandbox protocol run](https://github.com/oangsa/RoLauncher-release-sandbox/actions/runs/39030105254) proved Windows-to-Ubuntu transport for the sandbox implementation only.
+An earlier sandbox protocol run proved Windows-to-Ubuntu transport for the sandbox implementation.
 Current production-shaped full lifecycle, real publishing permissions, native immutable mutation denial and production transport are not yet proven.
 
 Read-only owner-helper API collection also passed against production: all five Rulesets (`25257022`, `25257602`, `25257860`, `25257891`, `25257968`) exposed explicit bypass arrays, and unchanged strict protection validation passed.

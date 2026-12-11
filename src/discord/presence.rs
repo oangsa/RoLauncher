@@ -11,7 +11,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval, timeout},
 };
 
-// The public Roblox Discord application also used by Froststrap for Player presence.
+// The public Roblox Discord application used for Player presence.
 const ROBLOX_APPLICATION_ID: &str = "363445589247131668";
 const ROLAUNCHER_APPLICATION_ID: &str = "1578977374056353874";
 // Discord's image proxy needs a public URL. Pin the artwork to its Git revision.

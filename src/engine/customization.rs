@@ -1550,7 +1550,7 @@ mod tests {
 
         let proto = crate::roblox_install::ProtocolHandlerInfo {
             kind: crate::roblox_install::ProtocolHandlerKind::ExternalBootstrapper,
-            exe_path: Some(r"C:\Tools\Froststrap.exe".into()),
+            exe_path: Some(r"C:\Example\ExampleStrap.exe".into()),
             target_version: None,
             versions_root: None,
         };
@@ -1587,7 +1587,7 @@ mod tests {
             status.kind,
             crate::customization::CustomizationSyncStatusKind::InstallationMismatch
         );
-        assert!(status.message.contains("Froststrap.exe"));
+        assert!(status.message.contains("ExampleStrap.exe"));
 
         std::fs::remove_dir_all(root).unwrap();
     }

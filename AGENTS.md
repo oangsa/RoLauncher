@@ -5,7 +5,7 @@
 - Windows is the sole supported platform. Desktop UI uses Rust and GPUI. The supervisor, core engine, and native Roblox bootstrapper use Rust.
 - Windows integration uses `windows-sys`, async execution uses Tokio, and networking uses Reqwest.
 - Inno Setup builds the installer. Build and test tooling uses Rust, Python, and PowerShell. GitHub Actions runs CI/CD.
-- Linux, Sober, Uno, WinUI, C#, and .NET are discontinued production architectures. Reintroducing them requires explicit owner authorization. Use Git history for historical implementations and current source for architecture decisions.
+- Linux support and the former Uno, WinUI, C#, and .NET desktop implementations are discontinued. Reintroducing them requires explicit owner authorization. Use Git history for historical implementations and current source for architecture decisions.
 
 ## Before starting a new feature
 
@@ -47,6 +47,12 @@ This is the project's release convention. It is inspired by Semantic Versioning;
 - Describe net changes since the latest published stable. Omit local iterations, commit narratives, implementation details, test logs, and fixes to unshipped features.
 - Keep CHANGELOG.md and desktop/CHANGELOG.txt aligned. Put detailed setup and validation in linked docs instead of repeating them in release history.
 - Shorten historical wording without dropping released changes, version entries, dates, or compatibility limits. Never modify published release artifacts.
+
+## Public disclosure
+
+- Keep internal research, review evidence, screenshots, diagnostics, private plans, and audit reports in approved private storage outside public checkouts. Use synthetic inputs and identifiers in tests and examples.
+- Before sharing a branch or building a package, review the staged diff, commit messages, PR text, media, and package inputs for unnecessary disclosures. Preserve required attribution, dependency notices, and provenance disclosures.
+- Run `python scripts/public_source.py --include-untracked --show-locations` locally and use the checks in [Development](docs/DEVELOPMENT.md). CI checks source content and packaging checks the release ZIPs.
 
 ## Roblox integration constraint
 
