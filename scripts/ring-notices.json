@@ -1,0 +1,8 @@
+{
+  "version": "0.17.14",
+  "files": {
+    "LICENSE-fiat-crypto": "third_party/fiat/LICENSE",
+    "LICENSE-once_cell-APACHE": "src/polyfill/once_cell/LICENSE-APACHE",
+    "LICENSE-once_cell-MIT": "src/polyfill/once_cell/LICENSE-MIT"
+  }
+}
