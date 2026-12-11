@@ -1,6 +1,6 @@
 # RoLauncher 3.0.3
 
-<!-- Upcoming Windows stable release. -->
+Stable release dated December 12, 2026.
 
 - Fixed automatic Roblox launches selecting a previous Roblox version after a client update completes.
 - Fixed Windows browser link registration failing to persist across Roblox and RoLauncher updates while preserving explicit opt-out and third-party handlers.
