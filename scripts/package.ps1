@@ -4,6 +4,7 @@ $taskRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $taskRoot
 try {
     . "$PSScriptRoot\environment.ps1"
+    . "$PSScriptRoot\zip-timestamps.ps1"
     if (-not $UseCurrentVersion) {
         & python "$PSScriptRoot\versioning.py"
         if ($LASTEXITCODE -ne 0) { throw 'Development version stamping failed' }
@@ -35,6 +36,7 @@ try {
     if (Test-Path -LiteralPath $taskDistribution) { throw "Distribution directory already exists: $taskDistribution" }
     & "$PSScriptRoot\build.ps1" -UseCurrentVersion -OutputDirectory $taskDistribution
     Copy-Item -LiteralPath 'AGENTS.md' -Destination $taskDistribution
+    Normalize-ZipTimestamps $taskDistribution
     Compress-Archive -LiteralPath $taskDistribution -DestinationPath $taskBinaryCandidate
     & python "$PSScriptRoot\public_source.py" --archive $taskBinaryCandidate
     if ($LASTEXITCODE -ne 0) { throw 'Portable archive disclosure check failed' }

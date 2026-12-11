@@ -15,6 +15,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Hotfix policy checks failed' }
     & python "$PSScriptRoot\test-owner-evidence.py"
     if ($LASTEXITCODE -ne 0) { throw 'Owner evidence checks failed' }
+    & "$PSScriptRoot\test-package-timestamps.ps1"
+    if ($LASTEXITCODE -ne 0) { throw 'ZIP timestamp normalization checks failed' }
     & cargo test --workspace --locked
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
     & cargo fmt --check
