@@ -15,12 +15,17 @@ use crate::bootstrapper::integrity::{AuthenticodePolicy, verify_installation_fil
 use crate::bootstrapper::lifecycle::launch_player_executable_observed;
 #[cfg(windows)]
 use crate::bootstrapper::official_updater::{self, OfficialUpdater};
+#[cfg(not(windows))]
+use crate::bootstrapper::protocol::PROTOCOL_FRIENDLY_APP_NAME;
 #[cfg(windows)]
-use crate::bootstrapper::protocol::WindowsHkcuRegistry;
 use crate::bootstrapper::protocol::{
-    PROTOCOL_FRIENDLY_APP_NAME, PROTOCOL_HANDLING_ENV, PROTOCOL_KEYS, ProtocolBackup,
-    ProtocolKeyBackup, ProtocolRegistryStore, apply_protocol_registration_with,
-    capture_protocol_backup_with, restore_protocol_handler_with, validate_protocol_uri,
+    CapturedRegistryValue, PROTOCOL_FRIENDLY_APP_NAME, WindowsHkcuRegistry,
+    restore_protocol_handler_for_reapply_recovery_with,
+};
+use crate::bootstrapper::protocol::{
+    PROTOCOL_HANDLING_ENV, PROTOCOL_KEYS, ProtocolBackup, ProtocolKeyBackup, ProtocolRegistryStore,
+    apply_protocol_registration_with, capture_protocol_backup_with, restore_protocol_handler_with,
+    validate_protocol_uri,
 };
 use crate::bootstrapper::recovery::recover_interrupted_installs_with_policy;
 use crate::bootstrapper::repair::inspect_managed_health;
@@ -1056,11 +1061,18 @@ impl Engine {
             } else {
                 backup
             };
-            Some(restore_protocol_handler_with(
-                &*store,
-                backup,
-                allow_partial,
-            )?)
+            Some(if pending == PendingProtocolOperation::Reapplying {
+                #[cfg(windows)]
+                {
+                    restore_protocol_handler_for_reapply_recovery_with(&*store, backup)?
+                }
+                #[cfg(not(windows))]
+                {
+                    restore_protocol_handler_with(&*store, backup, false)?
+                }
+            } else {
+                restore_protocol_handler_with(&*store, backup, allow_partial)?
+            })
         } else {
             None
         };
@@ -1160,6 +1172,96 @@ impl Engine {
     }
 
     #[cfg(windows)]
+    fn backfill_legacy_display_name_backup(
+        previous: &mut ProtocolKeyBackup,
+        current: &ProtocolKeyBackup,
+    ) -> bool {
+        if !previous.existed {
+            return false;
+        }
+        let mut updated = false;
+        if previous.friendly_app_name_state() == CapturedRegistryValue::Unknown
+            && current
+                .shell_open_friendly_app_name_value
+                .as_ref()
+                .is_none_or(|v| v.data != PROTOCOL_FRIENDLY_APP_NAME)
+        {
+            previous
+                .shell_open_friendly_app_name_value
+                .clone_from(&current.shell_open_friendly_app_name_value);
+            previous.shell_open_friendly_app_name_captured = true;
+            updated = true;
+        }
+        if previous.application_name_state() == CapturedRegistryValue::Unknown
+            && current
+                .application_name_value
+                .as_ref()
+                .is_none_or(|v| v.data != PROTOCOL_FRIENDLY_APP_NAME)
+        {
+            previous
+                .application_name_value
+                .clone_from(&current.application_name_value);
+            previous.application_name_captured = true;
+            updated = true;
+        }
+        if previous.application_key_existed_state().is_none()
+            && (!current.application_key_existed
+                || current
+                    .application_name_value
+                    .as_ref()
+                    .is_none_or(|v| v.data != PROTOCOL_FRIENDLY_APP_NAME))
+        {
+            previous.application_key_existed = current.application_key_existed;
+            previous.application_key_existed_captured = true;
+            updated = true;
+        }
+        updated
+    }
+
+    #[cfg(windows)]
+    fn sanitize_rolauncher_display_names_with_prior(
+        entry: &mut ProtocolKeyBackup,
+        prior: Option<&ProtocolKeyBackup>,
+    ) {
+        let prior = prior.filter(|p| p.existed);
+        if entry
+            .shell_open_friendly_app_name_value
+            .as_ref()
+            .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+        {
+            if let Some(prev) = prior {
+                entry
+                    .shell_open_friendly_app_name_value
+                    .clone_from(&prev.shell_open_friendly_app_name_value);
+                entry.shell_open_friendly_app_name_captured =
+                    prev.shell_open_friendly_app_name_captured;
+            } else {
+                entry.shell_open_friendly_app_name_value = None;
+                entry.shell_open_friendly_app_name_captured = false;
+            }
+        }
+        if entry
+            .application_name_value
+            .as_ref()
+            .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+        {
+            if let Some(prev) = prior {
+                entry
+                    .application_name_value
+                    .clone_from(&prev.application_name_value);
+                entry.application_name_captured = prev.application_name_captured;
+                entry.application_key_existed = prev.application_key_existed;
+                entry.application_key_existed_captured = prev.application_key_existed_captured;
+            } else {
+                entry.application_name_value = None;
+                entry.application_name_captured = false;
+                entry.application_key_existed = false;
+                entry.application_key_existed_captured = false;
+            }
+        }
+    }
+
+    #[cfg(windows)]
     fn reapply_browser_registration(
         &self,
         cfg: &crate::bootstrapper::SavedBootstrapperConfig,
@@ -1185,6 +1287,9 @@ impl Engine {
                             protocol: current.protocol.clone(),
                             existed: false,
                             exact_schema_v2: true,
+                            application_key_existed_captured: true,
+                            shell_open_friendly_app_name_captured: true,
+                            application_name_captured: true,
                             registered_command: current.registered_command.clone(),
                             registered_icon: current.registered_icon.clone(),
                             ..Default::default()
@@ -1203,21 +1308,7 @@ impl Engine {
                     }
                 }
                 let mut entry = current.clone();
-                if entry
-                    .shell_open_friendly_app_name_value
-                    .as_ref()
-                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
-                {
-                    entry.shell_open_friendly_app_name_value = None;
-                }
-                if entry
-                    .application_name_value
-                    .as_ref()
-                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
-                {
-                    entry.application_name_value = None;
-                    entry.application_key_existed = false;
-                }
+                Self::sanitize_rolauncher_display_names_with_prior(&mut entry, None);
                 keys.push(entry);
             }
             ProtocolBackup { keys }
@@ -1255,25 +1346,15 @@ impl Engine {
                     }
                     return Err("Another application owns a Roblox protocol. Choose your preferred handler in Windows Settings > Apps > Default apps.".into());
                 }
+                let prior = previous.clone();
                 *previous = current.clone();
-                if previous
-                    .shell_open_friendly_app_name_value
-                    .as_ref()
-                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
-                {
-                    previous.shell_open_friendly_app_name_value = None;
-                }
-                if previous
-                    .application_name_value
-                    .as_ref()
-                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
-                {
-                    previous.application_name_value = None;
-                    previous.application_key_existed = false;
-                }
+                Self::sanitize_rolauncher_display_names_with_prior(previous, Some(&prior));
                 changed = true;
-            } else if is_other_rolauncher {
-                changed = true;
+            } else {
+                changed |= Self::backfill_legacy_display_name_backup(previous, current);
+                if is_other_rolauncher {
+                    changed = true;
+                }
             }
             let friendly_name_matches = current
                 .shell_open_friendly_app_name_value
@@ -1536,8 +1617,13 @@ impl Engine {
                     entry.description_value = None;
                     entry.url_protocol_value = None;
                     entry.shell_open_friendly_app_name_value = None;
+                    entry.shell_open_friendly_app_name_captured = true;
                     entry.application_name_value = None;
+                    entry.application_name_captured = true;
                     entry.application_key_existed = false;
+                    entry.application_key_existed_captured = true;
+                } else {
+                    Self::sanitize_rolauncher_display_names_with_prior(entry, None);
                 }
             }
 
@@ -6574,5 +6660,622 @@ pub(super) mod tests {
 
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_v302_protocol_backup_upgrade_reconcile_restore_rollback_and_external_isolation() {
+        use crate::bootstrapper::protocol::{
+            PROTOCOL_FRIENDLY_APP_NAME, ProtocolRegistryStore, REG_EXPAND_SZ_TYPE, REG_SZ_TYPE,
+            RegistryValueBackup, test_support::MemoryProtocolRegistry,
+        };
+
+        let player_base = r"Software\Classes\roblox-player";
+        let player_open = r"Software\Classes\roblox-player\shell\open";
+        let player_cmd = r"Software\Classes\roblox-player\shell\open\command";
+        let player_app = r"Software\Classes\roblox-player\Application";
+        let roblox_base = r"Software\Classes\roblox";
+        let roblox_open = r"Software\Classes\roblox\shell\open";
+        let roblox_cmd = r"Software\Classes\roblox\shell\open\command";
+        let roblox_app = r"Software\Classes\roblox\Application";
+
+        let exe = std::env::current_exe().unwrap();
+        let current_rolauncher_cmd = format!("\"{}\" --protocol-launch \"%1\"", exe.display());
+        let old_rolauncher_cmd = r#""C:\OldInstall\RoLauncher.exe" --protocol-launch "%1""#;
+        let orig_app_name = "Roblox Player Original";
+        let orig_friendly_name = "Roblox Launcher Original";
+
+        let make_v302_dir = |label: &str,
+                             root: &std::path::Path,
+                             stock_cmd: &str,
+                             two_keys: bool| {
+            let dir =
+                std::env::temp_dir().join(format!("p1-v302-{label}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut keys = vec![serde_json::json!({
+                "protocol": "roblox-player",
+                "existed": true,
+                "command": stock_cmd,
+                "default_icon": root.join("version-old\\RobloxPlayerBeta.exe").display().to_string(),
+                "description": "URL: Roblox Protocol",
+                "exact_schema_v2": true,
+                "default_icon_key_existed": true,
+                "shell_key_existed": true,
+                "shell_open_key_existed": true,
+                "shell_open_command_key_existed": true,
+                "description_value": { "reg_type": REG_SZ_TYPE, "data": "URL: Roblox Protocol" },
+                "url_protocol_value": { "reg_type": REG_SZ_TYPE, "data": "" },
+                "default_icon_value": {
+                    "reg_type": REG_SZ_TYPE,
+                    "data": root.join("version-old\\RobloxPlayerBeta.exe").display().to_string()
+                },
+                "command_value": { "reg_type": REG_SZ_TYPE, "data": stock_cmd },
+                "registered_command": old_rolauncher_cmd,
+                "registered_icon": r"C:\OldInstall\RoLauncher.exe"
+            })];
+            if two_keys {
+                keys.push(serde_json::json!({
+                    "protocol": "roblox",
+                    "existed": true,
+                    "command": stock_cmd,
+                    "default_icon": root.join("version-old\\RobloxPlayerBeta.exe").display().to_string(),
+                    "description": "URL: Roblox Protocol",
+                    "exact_schema_v2": true,
+                    "default_icon_key_existed": true,
+                    "shell_key_existed": true,
+                    "shell_open_key_existed": true,
+                    "shell_open_command_key_existed": true,
+                    "description_value": { "reg_type": REG_SZ_TYPE, "data": "URL: Roblox Protocol" },
+                    "url_protocol_value": { "reg_type": REG_SZ_TYPE, "data": "" },
+                    "default_icon_value": {
+                        "reg_type": REG_SZ_TYPE,
+                        "data": root.join("version-old\\RobloxPlayerBeta.exe").display().to_string()
+                    },
+                    "command_value": { "reg_type": REG_SZ_TYPE, "data": stock_cmd },
+                    "registered_command": old_rolauncher_cmd,
+                    "registered_icon": r"C:\OldInstall\RoLauncher.exe"
+                }));
+            } else {
+                keys.push(serde_json::json!({
+                    "protocol": "roblox",
+                    "existed": false,
+                    "exact_schema_v2": true,
+                    "registered_command": old_rolauncher_cmd,
+                    "registered_icon": r"C:\OldInstall\RoLauncher.exe"
+                }));
+            }
+            std::fs::write(
+                dir.join("accounts.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "version": 2,
+                    "accounts": [],
+                    "encrypted_api_token": "",
+                    "bootstrapper": {
+                        "install_mode": "existing_official",
+                        "channel": "production",
+                        "auto_update": true,
+                        "max_download_concurrency": 4,
+                        "protocol_registration_enabled": true,
+                        "previous_protocol_backup": { "keys": keys }
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            dir
+        };
+
+        let official_root =
+            std::env::temp_dir().join(format!("p1-v302-official-{}", uuid::Uuid::new_v4()));
+        let ver_old = official_root.join("version-old");
+        let ver_new = official_root.join("version-new");
+        populate_complete_player_dir(&ver_old, b"old");
+        populate_complete_player_dir(&ver_new, b"new");
+        let stock_old_cmd = format!(
+            "\"{}\" \"%1\"",
+            ver_old.join("RobloxPlayerBeta.exe").display()
+        );
+        let stock_new_cmd = format!(
+            "\"{}\" \"%1\"",
+            ver_new.join("RobloxPlayerBeta.exe").display()
+        );
+
+        // Cases 1, 2, 3, 5 & 6:
+        // v3.0.2 enabled profile where registry still has original ApplicationName,
+        // REG_EXPAND_SZ FriendlyAppName, and unrelated Application\AppUserModelID.
+        // Upgrade -> reconcile -> repeated reconcile / relocation / Official update -> disable -> verify restoration.
+        let dir1 = make_v302_dir("orig-names", &official_root, &stock_old_cmd, false);
+        let store1 = Arc::new(MemoryProtocolRegistry::default());
+        store1.set_raw_value(
+            player_base,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "URL: Roblox Protocol".into(),
+            },
+        );
+        store1.set_raw_value(
+            player_base,
+            "URL Protocol",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: String::new(),
+            },
+        );
+        store1.set_raw_value(
+            player_cmd,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: old_rolauncher_cmd.into(),
+            },
+        );
+        store1.set_raw_value(
+            player_open,
+            "FriendlyAppName",
+            RegistryValueBackup {
+                reg_type: REG_EXPAND_SZ_TYPE,
+                data: orig_friendly_name.into(),
+            },
+        );
+        store1.set_raw_value(
+            player_app,
+            "ApplicationName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: orig_app_name.into(),
+            },
+        );
+        store1.set_raw_value(
+            player_app,
+            "AppUserModelID",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "Roblox.Client".into(),
+            },
+        );
+
+        let engine1 = Engine::open(Store::new(dir1.clone()).unwrap(), "v302-orig".into()).unwrap();
+        engine1.set_fastflag_test_override(official_root.clone(), Some("version-old".into()));
+        engine1.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            test_auth_ok,
+        )));
+        engine1.set_protocol_registry_override_for_test(Some(store1.clone()));
+
+        // Startup reconcile backfills original ApplicationName & FriendlyAppName before overwriting.
+        engine1.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store1
+                .read_value(player_open, "FriendlyAppName")
+                .unwrap()
+                .unwrap()
+                .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+        assert_eq!(
+            store1
+                .read_value(player_app, "ApplicationName")
+                .unwrap()
+                .unwrap()
+                .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+
+        // Repeated upgrade + reconciliation + Official Roblox overwrite preserving prior names.
+        engine1.reconcile_protocol_registration_on_startup();
+        store1.set_raw_value(
+            player_cmd,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: r#""D:\Relocated\RoLauncher.exe" --protocol-launch "%1""#.into(),
+            },
+        );
+        engine1.reconcile_protocol_registration_on_startup();
+        store1.set_raw_value(
+            player_cmd,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: stock_new_cmd.clone(),
+            },
+        );
+        engine1.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store1.read_value(player_cmd, "").unwrap().unwrap().data,
+            current_rolauncher_cmd
+        );
+
+        // Disable must restore original ApplicationName, REG_EXPAND_SZ FriendlyAppName, and AppUserModelID.
+        engine1
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            store1.read_value(player_cmd, "").unwrap().unwrap().data,
+            stock_new_cmd
+        );
+        assert_eq!(
+            store1
+                .read_value(player_open, "FriendlyAppName")
+                .unwrap()
+                .unwrap(),
+            RegistryValueBackup {
+                reg_type: REG_EXPAND_SZ_TYPE,
+                data: orig_friendly_name.into(),
+            }
+        );
+        assert_eq!(
+            store1
+                .read_value(player_app, "ApplicationName")
+                .unwrap()
+                .unwrap(),
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: orig_app_name.into(),
+            }
+        );
+        assert_eq!(
+            store1
+                .read_value(player_app, "AppUserModelID")
+                .unwrap()
+                .unwrap()
+                .data,
+            "Roblox.Client"
+        );
+        assert!(!store1.key_exists(roblox_base).unwrap());
+        drop(engine1);
+        let _ = std::fs::remove_dir_all(&dir1);
+
+        // Case 4 & Case 5:
+        // Previously absent FriendlyAppName/ApplicationName/Application subkey -> removed cleanly on disable;
+        // existing `Application` key on `roblox` with unrelated `AppUserModelID` and no `ApplicationName`
+        // preserves `Application` key + unrelated value on disable.
+        let dir_absent = make_v302_dir("absent-names", &official_root, &stock_old_cmd, true);
+        let store_absent = Arc::new(MemoryProtocolRegistry::default());
+        for (base, cmd) in [(player_base, player_cmd), (roblox_base, roblox_cmd)] {
+            store_absent.set_raw_value(
+                base,
+                "",
+                RegistryValueBackup {
+                    reg_type: REG_SZ_TYPE,
+                    data: "URL: Roblox Protocol".into(),
+                },
+            );
+            store_absent.set_raw_value(
+                base,
+                "URL Protocol",
+                RegistryValueBackup {
+                    reg_type: REG_SZ_TYPE,
+                    data: String::new(),
+                },
+            );
+            store_absent.set_raw_value(
+                cmd,
+                "",
+                RegistryValueBackup {
+                    reg_type: REG_SZ_TYPE,
+                    data: old_rolauncher_cmd.into(),
+                },
+            );
+        }
+        store_absent.set_raw_value(
+            roblox_app,
+            "AppUserModelID",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "Roblox.Client".into(),
+            },
+        );
+        let engine_absent = Engine::open(
+            Store::new(dir_absent.clone()).unwrap(),
+            "v302-absent".into(),
+        )
+        .unwrap();
+        engine_absent.set_protocol_registry_override_for_test(Some(store_absent.clone()));
+        engine_absent.reconcile_protocol_registration_on_startup();
+        engine_absent
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!store_absent.key_exists(player_app).unwrap());
+        assert_eq!(
+            store_absent
+                .read_value(player_open, "FriendlyAppName")
+                .unwrap(),
+            None
+        );
+        assert!(store_absent.key_exists(roblox_app).unwrap());
+        assert_eq!(
+            store_absent
+                .read_value(roblox_app, "ApplicationName")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store_absent
+                .read_value(roblox_app, "AppUserModelID")
+                .unwrap()
+                .unwrap()
+                .data,
+            "Roblox.Client"
+        );
+        drop(engine_absent);
+        let _ = std::fs::remove_dir_all(&dir_absent);
+
+        // Case 7a & 7b: Interrupted legacy upgrade registration rollback and Reapplying crash recovery.
+        let dir_rb = make_v302_dir("rollback", &official_root, &stock_old_cmd, false);
+        let store_rb = Arc::new(MemoryProtocolRegistry::default());
+        store_rb.set_raw_value(
+            player_base,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "URL: Roblox Protocol".into(),
+            },
+        );
+        store_rb.set_raw_value(
+            player_base,
+            "URL Protocol",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: String::new(),
+            },
+        );
+        store_rb.set_raw_value(
+            player_cmd,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: old_rolauncher_cmd.into(),
+            },
+        );
+        store_rb.set_raw_value(
+            player_open,
+            "FriendlyAppName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: orig_friendly_name.into(),
+            },
+        );
+        store_rb.set_raw_value(
+            player_app,
+            "ApplicationName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: orig_app_name.into(),
+            },
+        );
+        let engine_rb =
+            Engine::open(Store::new(dir_rb.clone()).unwrap(), "v302-rb".into()).unwrap();
+        engine_rb.set_protocol_registry_override_for_test(Some(store_rb.clone()));
+        // Inject write failure after writing FriendlyAppName / ApplicationName before command update completes.
+        store_rb.fail_next_write_after(5);
+        engine_rb.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store_rb.read_value(player_cmd, "").unwrap().unwrap().data,
+            old_rolauncher_cmd
+        );
+        assert_eq!(
+            store_rb
+                .read_value(player_open, "FriendlyAppName")
+                .unwrap()
+                .unwrap()
+                .data,
+            orig_friendly_name
+        );
+        assert_eq!(
+            store_rb
+                .read_value(player_app, "ApplicationName")
+                .unwrap()
+                .unwrap()
+                .data,
+            orig_app_name
+        );
+        assert!(!store_rb.key_exists(roblox_base).unwrap());
+        assert_eq!(
+            engine_rb
+                .0
+                .state
+                .lock()
+                .unwrap()
+                .database
+                .bootstrapper
+                .pending_protocol_operation,
+            None
+        );
+
+        // Simulated crash mid-Reapplying (snapshot saved with original ApplicationName; HKCU partially mutated).
+        let snap =
+            crate::bootstrapper::protocol::capture_protocol_backup_with(&*store_rb, &exe).unwrap();
+        engine_rb
+            .transaction(|s| {
+                s.database.bootstrapper.protocol_reapply_snapshot = Some(snap);
+                s.database.bootstrapper.pending_protocol_operation =
+                    Some(PendingProtocolOperation::Reapplying);
+                Ok(())
+            })
+            .unwrap();
+        store_rb.set_raw_value(
+            player_app,
+            "ApplicationName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: PROTOCOL_FRIENDLY_APP_NAME.into(),
+            },
+        );
+        store_rb.set_raw_value(
+            player_open,
+            "FriendlyAppName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: PROTOCOL_FRIENDLY_APP_NAME.into(),
+            },
+        );
+        engine_rb.recover_pending_protocol_registration().unwrap();
+        assert_eq!(
+            store_rb.read_value(player_cmd, "").unwrap().unwrap().data,
+            old_rolauncher_cmd
+        );
+        assert_eq!(
+            store_rb
+                .read_value(player_app, "ApplicationName")
+                .unwrap()
+                .unwrap()
+                .data,
+            orig_app_name
+        );
+        assert_eq!(
+            store_rb
+                .read_value(player_open, "FriendlyAppName")
+                .unwrap()
+                .unwrap()
+                .data,
+            orig_friendly_name
+        );
+        assert!(!store_rb.key_exists(roblox_base).unwrap());
+        drop(engine_rb);
+        let _ = std::fs::remove_dir_all(&dir_rb);
+
+        // Case 8: Partial external protocol ownership change (`roblox-player` taken over by external handler
+        // while `roblox` stays owned by legacy RoLauncher with an original `ApplicationName`).
+        let dir_ext = make_v302_dir("partial-ext", &official_root, &stock_old_cmd, true);
+        let store_ext = Arc::new(MemoryProtocolRegistry::default());
+        let ext_cmd = r#""C:\CustomHandler\ExampleBootstrap.exe" "%1""#;
+        store_ext.set_raw_value(
+            player_base,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "URL: Roblox Protocol".into(),
+            },
+        );
+        store_ext.set_raw_value(
+            player_cmd,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: ext_cmd.into(),
+            },
+        );
+        store_ext.set_raw_value(
+            player_open,
+            "FriendlyAppName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "Example Bootstrap".into(),
+            },
+        );
+        store_ext.set_raw_value(
+            player_app,
+            "ApplicationName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "Example Bootstrap".into(),
+            },
+        );
+        store_ext.set_raw_value(
+            roblox_base,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: "URL: Roblox Protocol".into(),
+            },
+        );
+        store_ext.set_raw_value(
+            roblox_base,
+            "URL Protocol",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: String::new(),
+            },
+        );
+        store_ext.set_raw_value(
+            roblox_cmd,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: old_rolauncher_cmd.into(),
+            },
+        );
+        store_ext.set_raw_value(
+            roblox_app,
+            "ApplicationName",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: orig_app_name.into(),
+            },
+        );
+        let engine_ext =
+            Engine::open(Store::new(dir_ext.clone()).unwrap(), "v302-ext".into()).unwrap();
+        engine_ext.set_protocol_registry_override_for_test(Some(store_ext.clone()));
+        engine_ext.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store_ext.read_value(player_cmd, "").unwrap().unwrap().data,
+            ext_cmd
+        );
+        assert_eq!(
+            store_ext
+                .read_value(player_app, "ApplicationName")
+                .unwrap()
+                .unwrap()
+                .data,
+            "Example Bootstrap"
+        );
+        // After reconcile saw an external handler on `roblox-player` (short-circuiting before `roblox`),
+        // simulate `roblox` also already having migrated and then user disables: external `roblox-player`
+        // must remain completely untouched.
+        engine_ext
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            store_ext.read_value(player_cmd, "").unwrap().unwrap().data,
+            ext_cmd
+        );
+        assert_eq!(
+            store_ext
+                .read_value(player_app, "ApplicationName")
+                .unwrap()
+                .unwrap()
+                .data,
+            "Example Bootstrap"
+        );
+        assert_eq!(
+            store_ext
+                .read_value(player_open, "FriendlyAppName")
+                .unwrap()
+                .unwrap()
+                .data,
+            "Example Bootstrap"
+        );
+        assert_eq!(
+            store_ext.read_value(roblox_cmd, "").unwrap().unwrap().data,
+            stock_old_cmd
+        );
+        assert_eq!(
+            store_ext
+                .read_value(roblox_app, "ApplicationName")
+                .unwrap()
+                .unwrap()
+                .data,
+            orig_app_name
+        );
+        assert_eq!(
+            store_ext
+                .read_value(roblox_open, "FriendlyAppName")
+                .unwrap(),
+            None
+        );
+
+        drop(engine_ext);
+        let _ = std::fs::remove_dir_all(&dir_ext);
+        let _ = std::fs::remove_dir_all(&official_root);
     }
 }
