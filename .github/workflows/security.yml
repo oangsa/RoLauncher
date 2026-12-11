@@ -28,6 +28,10 @@
           "run": "python3 scripts/security-tools.py --directory .tools/security"
         },
         {
+          "name": "Check public source and test source package exclusions",
+          "run": "python3 scripts/public_source.py\npython3 scripts/test-package-development-source.py"
+        },
+        {
           "name": "Test security decisions with synthetic fixtures",
           "env": { "GITLEAKS": "${{ github.workspace }}/.tools/security/gitleaks", "CARGO_DENY": "${{ github.workspace }}/.tools/security/cargo-deny", "CARGO_AUDIT": "${{ github.workspace }}/.tools/security/cargo-audit" },
           "run": "python3 scripts/test-security.py"

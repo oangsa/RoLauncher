@@ -17,6 +17,8 @@ accounts*.tmp
 
 # Local credentials, signing keys and machine-specific evidence.
 /.work/
+/.private/
+/.audit/
 /_phase_d_test_tmp/
 *.pem
 *.key
