@@ -11,6 +11,8 @@ Rust dependencies and versions are listed in Cargo.lock. Their source packages i
 
 The locked [ring 0.17.14 crate](https://static.crates.io/crates/ring/ring-0.17.14.crate) includes the fiat-crypto notice at `third_party/fiat/LICENSE` and the once_cell notices at `src/polyfill/once_cell/LICENSE-APACHE` and `src/polyfill/once_cell/LICENSE-MIT`. Windows packages include unchanged copies in `licenses/ring-0.17.14/` and `desktop/licenses/ring-0.17.14/`. Use `cargo fetch --locked` from the corresponding source archive to obtain the locked dependency sources.
 
+[Supplemental notices for the v3.0.0 and v3.0.1 Windows portable ZIPs](docs/WINDOWS-RING-0.17.14-NOTICE-SUPPLEMENT.md)
+
 WebView2Loader.dll is Microsoft's WebView2 SDK loader, redistributed from webview2-com-sys. Microsoft WebView2 Runtime is a separate prerequisite for interactive sign-in. The SDK's accompanying license is included with the release package.
 
 GNU builds may include GCC runtime and winpthreads DLLs. These carry their upstream GPL/LGPL licenses and applicable runtime exceptions, included with the release package. Source and license references: https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html and https://www.mingw-w64.org/.
