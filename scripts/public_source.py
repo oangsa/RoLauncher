@@ -42,6 +42,7 @@ STATIC_PAYLOAD = {
 WINDOWS_DEVICES = {"con", "prn", "aux", "nul"} | {
     prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"
 }
+WINDOWS_INVALID_PATH_CHARACTERS = re.compile(r'[\x00-\x1f<>:"|?*]')
 
 
 def source_names(root, *, include_untracked=False):
@@ -55,9 +56,10 @@ def check_entry(name, read, *, directory=False):
     name = name.rstrip("/\\") if directory else name
     normalized = name.replace("\\", "/").casefold()
     path = PurePosixPath(normalized)
-    if path.is_absolute() or any(part in ("", ".", "..") or ":" in part
-                                or part != part.rstrip(" .") or part.split(".", 1)[0] in WINDOWS_DEVICES
-                                for part in normalized.split("/")):
+    if path.is_absolute() or WINDOWS_INVALID_PATH_CHARACTERS.search(normalized) or any(
+        part in ("", ".", "..") or part != part.rstrip(" .") or part.split(".", 1)[0] in WINDOWS_DEVICES
+        for part in normalized.split("/")
+    ):
         return "unsafe archive or source path"
     if any(part in LOCAL_DIRECTORIES or part.endswith(("-evidence", "_evidence"))
            for part in (path.parts if directory else path.parts[:-1])):
@@ -95,17 +97,28 @@ def check_sources(root, names):
 def check_archive(path):
     findings = []
     with zipfile.ZipFile(path) as archive:
-        seen = set()
+        members = []
+        files = set()
         for entry in archive.infolist():
-            directory = entry.is_dir() or entry.filename.endswith("\\")
-            key = entry.filename.replace("\\", "/").rstrip("/").casefold()
-            if key in seen or stat.S_ISLNK(entry.external_attr >> 16):
+            name = entry.orig_filename
+            directory = name.endswith(("/", "\\"))
+            key = name.replace("\\", "/").rstrip("/").casefold()
+            members.append((entry, name, directory, key))
+            if not directory:
+                files.add(key)
+
+        seen = set()
+        for entry, name, directory, key in members:
+            if (key in seen or stat.S_ISLNK(entry.external_attr >> 16)
+                    or entry.external_attr & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                 finding = "duplicate or linked ZIP member"
             else:
-                finding = check_entry(entry.filename, lambda: archive.read(entry), directory=directory)
+                finding = check_entry(name, lambda: archive.read(entry), directory=directory)
+                if not finding and any(parent.as_posix() in files for parent in PurePosixPath(key).parents):
+                    finding = "ZIP member has a file as a parent directory"
             seen.add(key)
             if finding:
-                findings.append((entry.filename, finding))
+                findings.append((name, finding))
     return findings
 
 

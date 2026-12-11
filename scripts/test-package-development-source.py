@@ -2,7 +2,9 @@
 import importlib.util
 import json
 from pathlib import Path
+import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
 from public_source import check_archive, check_payload, check_sources, copy_package_inputs, source_names
@@ -93,8 +95,28 @@ with tempfile.TemporaryDirectory() as temporary:
         archive.writestr("docs/.private/", "")
         archive.writestr("docs/guide.md. ", "address aliases")
         archive.writestr("docs/AuX.tar.gz", "device alias")
+        archive.writestr("docs/a?.md", "invalid Windows character")
+        archive.writestr("docs/node/guide.md", "file parent")
+        archive.writestr("docs/NODE", "parent file listed later")
+        archive.writestr("docs/GUIDE.md", "duplicate on Windows")
+        linked = zipfile.ZipInfo("docs/linked")
+        linked.create_system = 3
+        linked.external_attr = stat.S_IFLNK << 16
+        archive.writestr(linked, "guide.md")
+        reparse = zipfile.ZipInfo("docs/reparse/")
+        reparse.create_system = 0
+        reparse.external_attr = stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_DIRECTORY
+        archive.writestr(reparse, "")
     assert [name for name, _ in check_archive(direct)] == [
         "docs/check-evidence/screen.png", "../unsafe.md", "docs/.private/",
         "docs/guide.md. ", "docs/AuX.tar.gz",
+        "docs/a?.md", "docs/node/guide.md", "docs/GUIDE.md", "docs/linked", "docs/reparse/",
     ]
+    cli = subprocess.run(
+        [sys.executable, str(Path(__file__).with_name("public_source.py")), "--archive", str(direct)],
+        capture_output=True, text=True,
+    )
+    assert cli.returncode == 1 and not cli.stderr
+    assert "Public source check blocked 10 entries." in cli.stdout
+    assert "docs/" not in cli.stdout and str(direct) not in cli.stdout
 print("Development source archive excludes private files and retains current source.")
