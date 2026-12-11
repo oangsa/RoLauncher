@@ -41,6 +41,8 @@ pub struct ProtocolKeyBackup {
     #[serde(default)]
     pub shell_open_command_key_existed: bool,
     #[serde(default)]
+    pub application_key_existed: bool,
+    #[serde(default)]
     pub description_value: Option<RegistryValueBackup>,
     #[serde(default)]
     pub url_protocol_value: Option<RegistryValueBackup>,
@@ -50,6 +52,8 @@ pub struct ProtocolKeyBackup {
     pub command_value: Option<RegistryValueBackup>,
     #[serde(default)]
     pub shell_open_friendly_app_name_value: Option<RegistryValueBackup>,
+    #[serde(default)]
+    pub application_name_value: Option<RegistryValueBackup>,
     #[serde(default)]
     pub registered_command: Option<String>,
     #[serde(default)]
@@ -419,12 +423,14 @@ pub fn capture_protocol_backup_with(
     for proto in PROTOCOL_KEYS {
         let base = format!("Software\\Classes\\{proto}");
         let icon_key = format!("{base}\\DefaultIcon");
+        let app_key = format!("{base}\\Application");
         let shell_key = format!("{base}\\shell");
         let open_key = format!("{base}\\shell\\open");
         let cmd_key = format!("{base}\\shell\\open\\command");
 
         let existed = store.key_exists(&base)?;
         let default_icon_key_existed = existed && store.key_exists(&icon_key)?;
+        let application_key_existed = existed && store.key_exists(&app_key)?;
         let shell_key_existed = existed && store.key_exists(&shell_key)?;
         let shell_open_key_existed = shell_key_existed && store.key_exists(&open_key)?;
         let shell_open_command_key_existed =
@@ -455,6 +461,11 @@ pub fn capture_protocol_backup_with(
         } else {
             None
         };
+        let application_name_value = if application_key_existed {
+            store.read_value(&app_key, "ApplicationName")?
+        } else {
+            None
+        };
 
         keys.push(ProtocolKeyBackup {
             protocol: (*proto).to_string(),
@@ -467,11 +478,13 @@ pub fn capture_protocol_backup_with(
             shell_key_existed,
             shell_open_key_existed,
             shell_open_command_key_existed,
+            application_key_existed,
             description_value,
             url_protocol_value,
             default_icon_value,
             command_value: command_value_prev,
             shell_open_friendly_app_name_value,
+            application_name_value,
             registered_command: Some(command_value.clone()),
             registered_icon: Some(exe_str.to_string()),
         });
@@ -520,6 +533,14 @@ pub fn apply_protocol_registration_with(
                     },
                 ),
                 (
+                    format!("{base}\\Application"),
+                    "ApplicationName",
+                    RegistryValueBackup {
+                        reg_type: REG_SZ_TYPE,
+                        data: PROTOCOL_FRIENDLY_APP_NAME.to_string(),
+                    },
+                ),
+                (
                     format!("{base}\\shell\\open"),
                     "FriendlyAppName",
                     RegistryValueBackup {
@@ -564,7 +585,11 @@ pub fn apply_protocol_registration_with(
             data: PROTOCOL_FRIENDLY_APP_NAME.to_string(),
         },
     );
-    let _ = store.delete_value(MUI_CACHE_KEY, &format!("{exe_str}.FriendlyAppName"));
+    let exe_clean = exe_str.strip_prefix(r"\\?\").unwrap_or(exe_str);
+    let _ = store.delete_value(MUI_CACHE_KEY, &format!("{exe_clean}.FriendlyAppName"));
+    if exe_clean != exe_str {
+        let _ = store.delete_value(MUI_CACHE_KEY, &format!("{exe_str}.FriendlyAppName"));
+    }
     store.notify_associations_changed();
     Ok(())
 }
@@ -599,6 +624,7 @@ pub fn restore_protocol_handler_with(
         }
         let base = format!("Software\\Classes\\{}", entry.protocol);
         let icon_key = format!("{base}\\DefaultIcon");
+        let app_key = format!("{base}\\Application");
         let shell_key = format!("{base}\\shell");
         let open_key = format!("{base}\\shell\\open");
         let cmd_key = format!("{base}\\shell\\open\\command");
@@ -690,16 +716,33 @@ pub fn restore_protocol_handler_with(
             } else if store.key_exists(&open_key)? {
                 store.delete_value(&open_key, "FriendlyAppName")?;
             }
-        } else if store
-            .read_value(&open_key, "FriendlyAppName")?
-            .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
-        {
-            store.delete_value(&open_key, "FriendlyAppName")?;
+            if let Some(ref app_name) = entry.application_name_value {
+                store.write_value(&app_key, "ApplicationName", app_name)?;
+            } else if store.key_exists(&app_key)? {
+                store.delete_value(&app_key, "ApplicationName")?;
+            }
+        } else {
+            if store
+                .read_value(&open_key, "FriendlyAppName")?
+                .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+            {
+                store.delete_value(&open_key, "FriendlyAppName")?;
+            }
+            if store
+                .read_value(&app_key, "ApplicationName")?
+                .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+            {
+                store.delete_value(&app_key, "ApplicationName")?;
+                store.delete_key_if_empty(&app_key)?;
+            }
         }
 
         if entry.exact_schema_v2 {
             if !entry.default_icon_key_existed {
                 store.delete_key_if_empty(&icon_key)?;
+            }
+            if !entry.application_key_existed {
+                store.delete_key_if_empty(&app_key)?;
             }
             if !entry.shell_open_command_key_existed {
                 store.delete_key_if_empty(&cmd_key)?;
@@ -734,6 +777,20 @@ pub fn restore_protocol_handler_with(
                         &open_key,
                         "FriendlyAppName",
                         entry.shell_open_friendly_app_name_value.as_ref(),
+                    )?)
+                || (store.key_exists(&app_key)?
+                    && !read_verified_opt(
+                        store,
+                        &app_key,
+                        "ApplicationName",
+                        entry.application_name_value.as_ref(),
+                    )?)
+                || (entry.application_name_value.is_some()
+                    && !read_verified_opt(
+                        store,
+                        &app_key,
+                        "ApplicationName",
+                        entry.application_name_value.as_ref(),
                     )?)
             {
                 return Err(format!(

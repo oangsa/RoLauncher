@@ -1351,9 +1351,9 @@ fn protocol_registration_sets_friendly_app_name_clears_muicache_and_restores_cle
     };
 
     let mem = MemoryProtocolRegistry::default();
-    let launcher_exe = Path::new(r"C:\Apps\RoLauncher\RoLauncher.exe");
+    let launcher_exe = Path::new(r"\\?\C:\Apps\RoLauncher\RoLauncher.exe");
     let muicache_key = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
-    let muicache_val = format!("{}.FriendlyAppName", launcher_exe.to_string_lossy());
+    let muicache_val = r"C:\Apps\RoLauncher\RoLauncher.exe.FriendlyAppName".to_string();
     mem.set_raw_value(
         muicache_key,
         &muicache_val,
@@ -1385,6 +1385,16 @@ fn protocol_registration_sets_friendly_app_name_clears_muicache_and_restores_cle
             .data,
             PROTOCOL_FRIENDLY_APP_NAME
         );
+        assert_eq!(
+            mem.read_value(
+                &format!(r"Software\Classes\{proto}\Application"),
+                "ApplicationName"
+            )
+            .unwrap()
+            .unwrap()
+            .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
     }
     assert_eq!(
         mem.read_value(
@@ -1406,6 +1416,10 @@ fn protocol_registration_sets_friendly_app_name_clears_muicache_and_restores_cle
         )
         .unwrap(),
         None
+    );
+    assert!(
+        !mem.key_exists(r"Software\Classes\roblox-player\Application")
+            .unwrap()
     );
     assert!(!mem.key_exists(r"Software\Classes\roblox").unwrap());
 }

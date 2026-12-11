@@ -1210,6 +1210,14 @@ impl Engine {
                 {
                     entry.shell_open_friendly_app_name_value = None;
                 }
+                if entry
+                    .application_name_value
+                    .as_ref()
+                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+                {
+                    entry.application_name_value = None;
+                    entry.application_key_existed = false;
+                }
                 keys.push(entry);
             }
             ProtocolBackup { keys }
@@ -1255,6 +1263,14 @@ impl Engine {
                 {
                     previous.shell_open_friendly_app_name_value = None;
                 }
+                if previous
+                    .application_name_value
+                    .as_ref()
+                    .is_some_and(|v| v.data == PROTOCOL_FRIENDLY_APP_NAME)
+                {
+                    previous.application_name_value = None;
+                    previous.application_key_existed = false;
+                }
                 changed = true;
             } else if is_other_rolauncher {
                 changed = true;
@@ -1263,7 +1279,16 @@ impl Engine {
                 .shell_open_friendly_app_name_value
                 .as_ref()
                 .is_some_and(|value| value.data == PROTOCOL_FRIENDLY_APP_NAME);
-            changed |= current.command != current.registered_command || !friendly_name_matches;
+            let app_name_matches = current
+                .application_name_value
+                .as_ref()
+                .is_some_and(|value| value.data == PROTOCOL_FRIENDLY_APP_NAME);
+            let command_matches_expected = current
+                .command
+                .as_deref()
+                .zip(current.registered_command.as_deref())
+                .is_some_and(|(cur, exp)| cur.trim().eq_ignore_ascii_case(exp.trim()));
+            changed |= !command_matches_expected || !friendly_name_matches || !app_name_matches;
             previous
                 .registered_command
                 .clone_from(&current.registered_command);
@@ -1304,7 +1329,7 @@ impl Engine {
     #[cfg(windows)]
     pub fn reconcile_protocol_registration_on_startup(&self) {
         let cfg = self.0.state.lock().unwrap().database.bootstrapper.clone();
-        if !cfg.protocol_registration_enabled {
+        if !cfg.protocol_registration_enabled || cfg.pending_protocol_operation.is_some() {
             return;
         }
         let Ok(_operation) = self.0.bootstrapper_op_lock.try_lock() else {
@@ -1478,10 +1503,11 @@ impl Engine {
             let exe = std::env::current_exe().map_err(|_| {
                 "Cannot locate RoLauncher executable for protocol registration.".to_string()
             })?;
-            let mut backup = capture_protocol_backup_with(&*store, &exe)?;
+            let snapshot = capture_protocol_backup_with(&*store, &exe)?;
+            let mut persisted_backup = snapshot.clone();
             #[cfg(windows)]
-            if from_installer {
-                if backup.keys.iter().any(|entry| {
+            if from_installer
+                && snapshot.keys.iter().any(|entry| {
                     entry.command.as_deref().is_some_and(|command| {
                         entry
                             .registered_command
@@ -1490,37 +1516,40 @@ impl Engine {
                             && !Self::is_rolauncher_protocol_command(command)
                             && !self.is_verified_stock_protocol_command(command)
                     })
-                }) {
-                    return Ok(self.bootstrapper_view());
-                }
-                for entry in &mut backup.keys {
-                    if entry
-                        .command
-                        .as_deref()
-                        .is_some_and(Self::is_rolauncher_protocol_command)
-                    {
-                        entry.existed = false;
-                        entry.command = None;
-                        entry.command_value = None;
-                        entry.default_icon = None;
-                        entry.default_icon_value = None;
-                        entry.description = None;
-                        entry.description_value = None;
-                        entry.url_protocol_value = None;
-                        entry.shell_open_friendly_app_name_value = None;
-                    }
+                })
+            {
+                return Ok(self.bootstrapper_view());
+            }
+            #[cfg(windows)]
+            for entry in &mut persisted_backup.keys {
+                if entry
+                    .command
+                    .as_deref()
+                    .is_some_and(Self::is_rolauncher_protocol_command)
+                {
+                    entry.existed = false;
+                    entry.command = None;
+                    entry.command_value = None;
+                    entry.default_icon = None;
+                    entry.default_icon_value = None;
+                    entry.description = None;
+                    entry.description_value = None;
+                    entry.url_protocol_value = None;
+                    entry.shell_open_friendly_app_name_value = None;
+                    entry.application_name_value = None;
+                    entry.application_key_existed = false;
                 }
             }
 
             // Phase 1: persist backup + Registering marker BEFORE mutating HKCU.
             self.transaction(|s| {
                 let b = &mut s.database.bootstrapper;
-                b.previous_protocol_backup = Some(backup.clone());
+                b.previous_protocol_backup = Some(persisted_backup.clone());
                 b.pending_protocol_operation = Some(PendingProtocolOperation::Registering);
                 Ok(())
             })?;
 
-            if let Err(reg_err) = apply_protocol_registration_with(&*store, &backup, &exe) {
+            if let Err(reg_err) = apply_protocol_registration_with(&*store, &snapshot, &exe) {
                 if !reg_err.contains("rollback of partial protocol registration also failed") {
                     let _ = self.transaction(|s| {
                         let b = &mut s.database.bootstrapper;
@@ -1549,14 +1578,12 @@ impl Engine {
                     b.max_download_concurrency = conc.clamp(1, 8);
                 }
                 b.protocol_registration_enabled = true;
-                if !from_installer {
-                    b.protocol_registration_explicitly_set = true;
-                }
-                b.previous_protocol_backup = Some(backup.clone());
+                b.protocol_registration_explicitly_set = true;
+                b.previous_protocol_backup = Some(persisted_backup.clone());
                 b.pending_protocol_operation = None;
                 Ok(())
             }) {
-                return match restore_protocol_handler_with(&*store, &backup, true) {
+                return match restore_protocol_handler_with(&*store, &snapshot, true) {
                     Ok(_) => {
                         let _ = self.transaction(|s| {
                             let b = &mut s.database.bootstrapper;
@@ -1618,9 +1645,7 @@ impl Engine {
                     b.max_download_concurrency = conc.clamp(1, 8);
                 }
                 b.protocol_registration_enabled = false;
-                if !from_installer {
-                    b.protocol_registration_explicitly_set = true;
-                }
+                b.protocol_registration_explicitly_set = !from_installer;
                 b.previous_protocol_backup = None;
                 b.protocol_restore_after_reapply = None;
                 b.pending_protocol_operation = None;
@@ -6106,6 +6131,447 @@ pub(super) mod tests {
 
         drop(lease);
         server.abort();
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_v302_and_v2_browser_preference_migration_across_upgrades() {
+        use crate::bootstrapper::protocol::{
+            PROTOCOL_FRIENDLY_APP_NAME, REG_SZ_TYPE, RegistryValueBackup,
+            test_support::MemoryProtocolRegistry,
+        };
+
+        let cmd_key = r"Software\Classes\roblox-player\shell\open\command";
+        let open_key = r"Software\Classes\roblox-player\shell\open";
+        let app_key = r"Software\Classes\roblox-player\Application";
+        let stock_cmd = r#""C:\Roblox\Versions\version-legacy\RobloxPlayerBeta.exe" "%1""#;
+
+        // 1. Serialized legacy v3.0.2 disabled profile (omits `protocol_registration_explicitly_set`).
+        let legacy_disabled_dir =
+            std::env::temp_dir().join(format!("p0-v302-off-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&legacy_disabled_dir).unwrap();
+        let legacy_disabled_json = serde_json::json!({
+            "version": 2,
+            "accounts": [],
+            "encrypted_api_token": "",
+            "bootstrapper": {
+                "install_mode": "managed",
+                "channel": "production",
+                "auto_update": true,
+                "max_download_concurrency": 4,
+                "protocol_registration_enabled": false,
+                "previous_protocol_backup": null
+            }
+        });
+        std::fs::write(
+            legacy_disabled_dir.join("accounts.json"),
+            serde_json::to_vec_pretty(&legacy_disabled_json).unwrap(),
+        )
+        .unwrap();
+
+        let store_off = Arc::new(MemoryProtocolRegistry::default());
+        store_off.set_raw_value(
+            cmd_key,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: stock_cmd.into(),
+            },
+        );
+        let engine_off = Engine::open(
+            Store::new(legacy_disabled_dir.clone()).unwrap(),
+            "legacy-disabled".into(),
+        )
+        .unwrap();
+        engine_off.set_protocol_registry_override_for_test(Some(store_off.clone()));
+        assert!(!engine_off.bootstrapper_view().protocol_registration_enabled);
+        assert!(
+            engine_off
+                .0
+                .state
+                .lock()
+                .unwrap()
+                .database
+                .bootstrapper
+                .protocol_registration_explicitly_set
+        );
+
+        // Remembered installer tasks across repeated silent upgrades must keep it disabled.
+        engine_off.set_installer_browser_registration(true).unwrap();
+        engine_off.set_installer_browser_registration(true).unwrap();
+        assert!(!engine_off.bootstrapper_view().protocol_registration_enabled);
+        assert_eq!(
+            store_off.read_value(cmd_key, "").unwrap().unwrap().data,
+            stock_cmd
+        );
+        drop(engine_off);
+
+        // Reopen is idempotent and preserves persisted `protocol_registration_explicitly_set = true`.
+        let reopened_off = Engine::open(
+            Store::new(legacy_disabled_dir.clone()).unwrap(),
+            "legacy-disabled-reopen".into(),
+        )
+        .unwrap();
+        reopened_off.set_protocol_registry_override_for_test(Some(store_off.clone()));
+        reopened_off
+            .set_installer_browser_registration(true)
+            .unwrap();
+        assert!(
+            !reopened_off
+                .bootstrapper_view()
+                .protocol_registration_enabled
+        );
+
+        // Explicit Settings re-enable works and persists across subsequent upgrades.
+        reopened_off
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            reopened_off
+                .bootstrapper_view()
+                .protocol_registration_enabled
+        );
+        assert_eq!(
+            reopened_off.bootstrapper_view().protocol_registration_owned,
+            Some(true)
+        );
+        drop(reopened_off);
+        let _ = std::fs::remove_dir_all(&legacy_disabled_dir);
+
+        // 2. Serialized legacy v3.0.2 enabled profile (omits `protocol_registration_explicitly_set`).
+        let legacy_enabled_dir =
+            std::env::temp_dir().join(format!("p0-v302-on-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&legacy_enabled_dir).unwrap();
+        let legacy_enabled_json = serde_json::json!({
+            "version": 2,
+            "accounts": [],
+            "encrypted_api_token": "",
+            "bootstrapper": {
+                "install_mode": "existing_official",
+                "channel": "production",
+                "auto_update": true,
+                "max_download_concurrency": 4,
+                "protocol_registration_enabled": true,
+                "previous_protocol_backup": {
+                    "keys": [
+                        {
+                            "protocol": "roblox-player",
+                            "existed": true,
+                            "command": stock_cmd,
+                            "registered_command": r#""C:\Old\RoLauncher.exe" --protocol-launch "%1""#
+                        },
+                        {
+                            "protocol": "roblox",
+                            "existed": false,
+                            "registered_command": r#""C:\Old\RoLauncher.exe" --protocol-launch "%1""#
+                        }
+                    ]
+                }
+            }
+        });
+        std::fs::write(
+            legacy_enabled_dir.join("accounts.json"),
+            serde_json::to_vec_pretty(&legacy_enabled_json).unwrap(),
+        )
+        .unwrap();
+
+        let store_on = Arc::new(MemoryProtocolRegistry::default());
+        store_on.set_raw_value(
+            cmd_key,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: r#""C:\Old\RoLauncher.exe" --protocol-launch "%1""#.into(),
+            },
+        );
+        let engine_on = Engine::open(
+            Store::new(legacy_enabled_dir.clone()).unwrap(),
+            "legacy-enabled".into(),
+        )
+        .unwrap();
+        engine_on.set_protocol_registry_override_for_test(Some(store_on.clone()));
+        engine_on.reconcile_protocol_registration_on_startup();
+        assert!(engine_on.bootstrapper_view().protocol_registration_enabled);
+        assert_eq!(
+            engine_on.bootstrapper_view().protocol_registration_owned,
+            Some(true)
+        );
+        assert_eq!(
+            store_on
+                .read_value(open_key, "FriendlyAppName")
+                .unwrap()
+                .unwrap()
+                .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+        assert_eq!(
+            store_on
+                .read_value(app_key, "ApplicationName")
+                .unwrap()
+                .unwrap()
+                .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+        engine_on.set_installer_browser_registration(true).unwrap();
+        assert_eq!(
+            engine_on.bootstrapper_view().protocol_registration_owned,
+            Some(true)
+        );
+
+        // External handler replaces RoLauncher -> preserved across upgrades.
+        let external_cmd = r#""C:\CustomHandler\ExampleBootstrap.exe" "%1""#;
+        store_on.set_raw_value(
+            cmd_key,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: external_cmd.into(),
+            },
+        );
+        engine_on.set_installer_browser_registration(true).unwrap();
+        assert_eq!(
+            store_on.read_value(cmd_key, "").unwrap().unwrap().data,
+            external_cmd
+        );
+        drop(engine_on);
+        let _ = std::fs::remove_dir_all(&legacy_enabled_dir);
+
+        // 3. Serialized v2.x profile omitting the entire `bootstrapper` block.
+        let legacy_v2_dir = std::env::temp_dir().join(format!("p0-v2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&legacy_v2_dir).unwrap();
+        std::fs::write(
+            legacy_v2_dir.join("accounts.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "version": 1,
+                "accounts": [],
+                "encrypted_api_token": ""
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let store_v2 = Arc::new(MemoryProtocolRegistry::default());
+        let engine_v2 =
+            Engine::open(Store::new(legacy_v2_dir.clone()).unwrap(), "v2".into()).unwrap();
+        engine_v2.set_protocol_registry_override_for_test(Some(store_v2.clone()));
+        engine_v2.set_installer_browser_registration(true).unwrap();
+        assert!(!engine_v2.bootstrapper_view().protocol_registration_enabled);
+        drop(engine_v2);
+        let _ = std::fs::remove_dir_all(&legacy_v2_dir);
+
+        // 4. Genuine fresh install (no accounts.json) honors installer task, and later opt-out stays off.
+        let fresh_dir = std::env::temp_dir().join(format!("p0-fresh-{}", uuid::Uuid::new_v4()));
+        let store_fresh = Arc::new(MemoryProtocolRegistry::default());
+        let engine_fresh =
+            Engine::open(Store::new(fresh_dir.clone()).unwrap(), "fresh".into()).unwrap();
+        engine_fresh.set_protocol_registry_override_for_test(Some(store_fresh.clone()));
+        assert!(
+            !engine_fresh
+                .0
+                .state
+                .lock()
+                .unwrap()
+                .database
+                .bootstrapper
+                .protocol_registration_explicitly_set
+        );
+        engine_fresh
+            .set_installer_browser_registration(true)
+            .unwrap();
+        assert!(
+            engine_fresh
+                .bootstrapper_view()
+                .protocol_registration_enabled
+        );
+        assert_eq!(
+            engine_fresh.bootstrapper_view().protocol_registration_owned,
+            Some(true)
+        );
+        engine_fresh
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            !engine_fresh
+                .bootstrapper_view()
+                .protocol_registration_enabled
+        );
+        engine_fresh
+            .set_installer_browser_registration(true)
+            .unwrap();
+        assert!(
+            !engine_fresh
+                .bootstrapper_view()
+                .protocol_registration_enabled
+        );
+        drop(engine_fresh);
+        let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protocol_partial_changes_pending_guard_rollback_and_concurrency() {
+        use crate::bootstrapper::protocol::{
+            PROTOCOL_FRIENDLY_APP_NAME, REG_SZ_TYPE, RegistryValueBackup,
+            test_support::MemoryProtocolRegistry,
+        };
+
+        let (engine, path) = super::super::tests::fixture(0);
+        let official_root = path.join("official");
+        let ver_dir = official_root.join("version-stock");
+        populate_complete_player_dir(&ver_dir, b"stock");
+        let stock_cmd = format!(
+            "\"{}\" \"%1\"",
+            ver_dir.join("RobloxPlayerBeta.exe").display()
+        );
+        let legacy_rolauncher_cmd = r#""C:\Legacy\RoLauncher.exe" --protocol-launch "%1""#;
+        let player_cmd_key = r"Software\Classes\roblox-player\shell\open\command";
+        let roblox_cmd_key = r"Software\Classes\roblox\shell\open\command";
+        let roblox_open_key = r"Software\Classes\roblox\shell\open";
+
+        let store = Arc::new(MemoryProtocolRegistry::default());
+        store.set_raw_value(
+            player_cmd_key,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: legacy_rolauncher_cmd.into(),
+            },
+        );
+        engine.set_fastflag_test_override(official_root.clone(), Some("version-stock".into()));
+        engine.set_bootstrapper_auth_policy_override_for_test(Some(AuthenticodePolicy::MockFn(
+            test_auth_ok,
+        )));
+        engine.set_protocol_registry_override_for_test(Some(store.clone()));
+
+        // 1. Partial write failure while upgrading from legacy RoLauncher restores legacy command cleanly.
+        store.fail_next_write_after(7);
+        assert!(
+            engine
+                .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                    protocol_registration_enabled: Some(true),
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert_eq!(
+            store.read_value(player_cmd_key, "").unwrap().unwrap().data,
+            legacy_rolauncher_cmd
+        );
+        assert!(!store.key_exists(r"Software\Classes\roblox").unwrap());
+        assert!(!engine.bootstrapper_view().protocol_registration_enabled);
+
+        // Clean enable after failure succeeds and does not retain legacy RoLauncher in backup.
+        engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            engine.bootstrapper_view().protocol_registration_owned,
+            Some(true)
+        );
+        let owned_cmd = store.read_value(player_cmd_key, "").unwrap().unwrap().data;
+
+        // 2. Concurrent bootstrapper_op_lock held -> startup reconciliation skips cleanly without blocking.
+        store.set_raw_value(
+            roblox_cmd_key,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: stock_cmd.clone(),
+            },
+        );
+        let op_guard = engine.0.bootstrapper_op_lock.try_lock().unwrap();
+        engine.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store.read_value(roblox_cmd_key, "").unwrap().unwrap().data,
+            stock_cmd
+        );
+        drop(op_guard);
+
+        // 3. Pending protocol operation active -> startup reconciliation is a no-op.
+        engine
+            .transaction(|s| {
+                s.database.bootstrapper.pending_protocol_operation =
+                    Some(PendingProtocolOperation::Reapplying);
+                Ok(())
+            })
+            .unwrap();
+        engine.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store.read_value(roblox_cmd_key, "").unwrap().unwrap().data,
+            stock_cmd
+        );
+        engine
+            .transaction(|s| {
+                s.database.bootstrapper.pending_protocol_operation = None;
+                Ok(())
+            })
+            .unwrap();
+
+        // 4. Single-protocol stock overwrite on `roblox` only -> repairs `roblox` while keeping `roblox-player`.
+        engine.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store.read_value(roblox_cmd_key, "").unwrap().unwrap().data,
+            owned_cmd
+        );
+        assert_eq!(
+            store
+                .read_value(roblox_open_key, "FriendlyAppName")
+                .unwrap()
+                .unwrap()
+                .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+
+        // 5. Single-protocol external overwrite on `roblox-player` only -> preserves external handler,
+        // and disabling restores `roblox` cleanly while leaving external `roblox-player` untouched.
+        let external_cmd = r#""C:\CustomHandler\ExampleBootstrap.exe" "%1""#;
+        store.set_raw_value(
+            player_cmd_key,
+            "",
+            RegistryValueBackup {
+                reg_type: REG_SZ_TYPE,
+                data: external_cmd.into(),
+            },
+        );
+        engine.reconcile_protocol_registration_on_startup();
+        assert_eq!(
+            store.read_value(player_cmd_key, "").unwrap().unwrap().data,
+            external_cmd
+        );
+        assert_eq!(
+            store.read_value(roblox_cmd_key, "").unwrap().unwrap().data,
+            owned_cmd
+        );
+        assert_eq!(
+            engine.bootstrapper_view().protocol_registration_owned,
+            Some(false)
+        );
+
+        engine
+            .update_bootstrapper_settings(UpdateBootstrapperRequest {
+                protocol_registration_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            store.read_value(player_cmd_key, "").unwrap().unwrap().data,
+            external_cmd
+        );
+        assert_eq!(
+            store.read_value(roblox_cmd_key, "").unwrap().unwrap().data,
+            stock_cmd
+        );
+
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
