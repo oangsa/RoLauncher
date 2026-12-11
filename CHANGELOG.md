@@ -1,6 +1,6 @@
 # Changelog
 
-## [3.0.3] — Unreleased
+## [3.0.3] — 2026-12-12
 
 - Fixed automatic launches selecting a previous Roblox version after a client update completes.
 - Fixed Windows browser link registration losing effect across updates while preserving explicit opt-out and third-party handlers.
