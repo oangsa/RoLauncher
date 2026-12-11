@@ -2,8 +2,9 @@
 
 ## [3.0.2] — Unreleased
 
-- Release packages now reject unexpected installer files and unsafe archive paths before distribution.
-- Added license notices for bundled cryptography components to Windows downloads.
+- Improved release package validation and installer file integrity checks.
+- Strengthened archive path validation.
+- Added additional third-party license notices to Windows packages.
 
 ## [3.0.1] — 2026-12-07
 
