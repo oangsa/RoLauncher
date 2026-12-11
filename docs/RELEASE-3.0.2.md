@@ -1,6 +1,6 @@
 # RoLauncher 3.0.2
 
-<!-- Upcoming Windows stable release. -->
+Stable release dated December 11, 2026.
 
 - Improved release package validation and installer file integrity checks.
 - Strengthened archive path validation.

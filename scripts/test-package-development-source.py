@@ -1,6 +1,7 @@
 """Exercise source packaging with retained private files and working-tree edits."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -28,11 +29,14 @@ with tempfile.TemporaryDirectory() as temporary:
     git("add", "AGENTS.md", ".gitignore")
     (root / "AGENTS.md").write_text("Current working-tree instructions")
     (root / "new-source.rs").write_text("fn main() {}")
+    os.utime(root / "new-source.rs", (0, 0))
     output = Path(temporary) / "source.zip"
     module.package(root, output)
+    assert not check_archive(output)
     with zipfile.ZipFile(output) as archive:
         assert set(archive.namelist()) == {".gitignore", "AGENTS.md", "new-source.rs"}
         assert archive.read("AGENTS.md") == b"Current working-tree instructions"
+        assert archive.read("new-source.rs") == b"fn main() {}"
     assert (root / "internal.md").is_file()
 
     (root / "docs").mkdir()
