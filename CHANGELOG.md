@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.0.2] — Unreleased
+
+- Improved release package validation and installer file integrity checks.
+- Strengthened archive path validation.
+- Added additional third-party license notices to Windows packages.
+
 ## [3.0.1] — 2026-12-07
 
 - Fixed Discord Rich Presence staying on RoLauncher when an active Roblox game's join was earlier in a large log.

@@ -43,16 +43,12 @@ The Draft PR must receive independent security review before any merge or activa
 |---|---|
 | Latest published stable | `v1.7.0` |
 | Stable tag and live main | `4daae1bfc14db1336e1366134367ccb16efb7d4d` |
-| Premium dev | `c4d1c73d12dd4a4307871e62db79fe82fda7002a` |
-| Draft PR #27 head | `49026dc7a470e1d8ea814a60ec7986a31c656f87` |
 | Preparation branch | `codex/hotfix-release-lane`, based directly on stable SHA above |
 | Proposed future patch | `1.7.1`, only after a specific bug is approved |
 
 Live release, branch/tag and PR evidence were refreshed before editing.
 Local `main` was stale; it was not used as the preparation base or moved.
-Premium local/remote branch references and PR #27 remain untouched; Premium work is paused in this task.
-
-`dev` contains unfinished identity/licensing work and cannot supply immediate stable hotfixes.
+`dev` contained unreleased work and was outside the isolated hotfix lane.
 Feature releases retain `feature/* → dev → main`; isolated patches use verified stable history, reviewed governance, then `hotfix/* → main`.
 After transition, a hotfix base may follow stable only through reviewed governance commits, never application changes from dev.
 
@@ -70,8 +66,7 @@ After transition, a hotfix base may follow stable only through reviewed governan
 
 ## Selective PR01 audit and port
 
-Reference: dev at `c4d1c73d12dd4a4307871e62db79fe82fda7002a`.
-Files were read individually with `git show`; no dev merge/cherry-pick or whole-tree import occurred.
+Individual governance files were reviewed before porting. The port excluded feature development history.
 
 | Component | Decision |
 |---|---|
@@ -84,7 +79,7 @@ Files were read individually with `git show`; no dev merge/cherry-pick or whole-
 | release_files.py | Retained stable checksum/payload validator; reused by trusted publisher |
 | package.ps1 | Narrow stable-source archive change: exact committed Git tree; development packaging preserved |
 | Governance documentation | Replace dev-specific assumptions with concise dual-source contracts and this transition plan |
-| PR02 inventory, security tools, identity PoC, provisioning, Premium app code | Excluded; no runtime/dependency/license behavior imported |
+| Inventory, additional security tools, and unreleased application work | Excluded from the governance port |
 
 ## Safe main transition
 
@@ -120,7 +115,7 @@ No setting was changed, and activation remains blocked.
 
 Production integration denies omitted branch/tag bypass evidence for every channel; original PR01 feature-mode's administrative-attestation fallback no longer authorizes publication.
 GitHub documents that [bypass lists require ruleset write access](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset); minimal publisher credentials may therefore be insufficient.
-Architecture C's non-publishing sandbox proof validated owner CLI/OpenSSH evidence transport in [run 39030105254](https://github.com/oangsa/RoLauncher-release-sandbox/actions/runs/39030105254).
+The sandbox proof validated owner CLI/OpenSSH evidence transport.
 The [production integration](OWNER-EVIDENCE.md) keeps privileged credentials local and strict verification intact; signing policy remains unenrolled and publisher hard-disabled.
 Full [sandbox lifecycle verification](SANDBOX-RELEASE-LIFECYCLE.md), independent review, public disclosure/key enrollment and separate activation approval remain blockers; the protocol proof did not publish a release or establish real tag enforcement.
 
@@ -138,7 +133,7 @@ git switch --create hotfix/1.7.1 origin/main
 
 Require `v1.7.0` to resolve to the verified SHA above and latest stable still to be `v1.7.0`.
 Review every post-stable main commit as governance-only; if stable/main changed unexpectedly, stop and reassess.
-Never branch from or merge dev, or reuse another Premium branch for this work.
+Start from verified stable history and keep unreleased branch history out of the hotfix.
 
 1. Implement only approved fix and related tests; inspect prerequisites before any selective backport/cherry-pick.
 2. Use `python scripts/prepare-release.py fix` for local development, retaining target `1.7.1` with fresh development identities per AGENTS.md.
@@ -158,7 +153,7 @@ No release-note entry is added for this preparation because it changes no shippe
 
 1. After publication, create a separate dev-targeted branch for approved application fix/tests only.
 2. Review prerequisites and cherry-pick those commits individually; resolve compatibility and test against dev independently.
-3. Do not merge hotfix release metadata, intent or governance history blindly into Premium development.
+3. Review hotfix release metadata, intent and governance history separately before applying changes to other development branches.
 
 For emergency disable, disable Protected release promotion, cancel running/queued publishers, and remove/set activation variable false.
 Keep CI-only workflows; revert faulty governance through reviewed PR without reinstating legacy publishers.
@@ -171,10 +166,10 @@ Published corrections require a new patch; partial drafts with mismatched receip
 ## Independent security-review checklist
 
 - [ ] Verify live stable/tag/main and exact Draft PR head; compare every changed file against stable.
-- [ ] Confirm Premium branch/PR references, runtime code, dependencies, version and published history remain unchanged.
+- [ ] Confirm unrelated branches, runtime code, dependencies, version and published history remain unchanged.
 - [ ] Trace PR admission versus publication authority; verify ordinary main/hotfix merges cannot authorize themselves.
 - [ ] Review both intent schemas, UUID freshness, merge parents/tree, full patch blobs and dependency/prerequisite attestations.
-- [ ] Check each commit and net diff for hidden/reverted Premium changes and unrelated refactors.
+- [ ] Check each commit and the net diff for unreleased feature changes and unrelated refactors.
 - [ ] Trace build-token isolation, trusted checkout, redirects, archive bounds, source-tree hashes and payload checksum sets.
 - [ ] Exercise missing/failed Windows/Linux evidence, stale/replayed events/tags, races, interrupted uploads and consumed receipts.
 - [ ] Review legacy queued/rerun/tag fencing and hard-disabled migration with no 1.7.1 metadata or intent.

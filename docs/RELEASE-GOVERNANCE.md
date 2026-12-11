@@ -27,7 +27,7 @@ Only an official `dev` PR merged into official `main` by repository owner `oangs
 
 The intent must first appear in that promotion, with exactly one path-history entry.
 Development versions, changed/reintroduced intents, foreign PRs and ambiguous evidence fail closed.
-Future Premium feature releases still require this independent feature path after development is complete.
+Future feature releases use this same independent feature path.
 
 ## Hotfix intent: schema 2
 

@@ -80,3 +80,12 @@ Alternate output: `-OutputRootDirectory FOLDER` and verifier `--dist-directory F
 Existing artifacts are never overwritten. The installer is unsigned.
 
 [Validation](VALIDATION.md) · [Performance](PERFORMANCE.md) · [API](API.md)
+## Public disclosure checks
+
+1. Store research, logs, evidence, private plans, and audits outside the public checkout.
+2. Review the staged diff and commit messages before pushing. Check PR text, screenshots, and artifact contents before uploading.
+3. Run `python scripts/public_source.py --include-untracked --show-locations` locally. Use `python scripts/security.py secrets --gitleaks <path-to-gitleaks>` for redacted credential scanning.
+
+CI checks source paths and private document markers. Packaging checks the archives and verifies the installer input against the expected files, selected documentation, and dependency notices. Use a fresh output directory when a build detects stale files.
+
+Preserve attribution and review context-dependent references and image content manually.

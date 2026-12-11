@@ -23,9 +23,11 @@ fn main() {
 '@
     $taskFixtureFile = Join-Path $taskTest 'fixture.rs'
     $taskFixture | Set-Content -LiteralPath $taskFixtureFile -Encoding utf8
-    & rustc --edition 2024 --crate-name installer_fixture $taskFixtureFile -o (Join-Path $taskPayload 'RoLauncher.exe')
+    $taskFixtureExe = Join-Path $taskTest 'InstallerFixture.exe'
+    & rustc --edition 2024 --crate-name installer_fixture $taskFixtureFile -o $taskFixtureExe
     if ($LASTEXITCODE -ne 0) { throw 'Installer fixture compilation failed' }
-    'Complete payload sentinel' | Set-Content -LiteralPath (Join-Path $taskPayload 'payload.txt')
+    Copy-Item -LiteralPath $taskFixtureExe -Destination (Join-Path $taskPayload 'RoLauncher.exe')
+    Copy-Item -LiteralPath (Join-Path $taskRoot 'README.md') -Destination $taskPayload
     Copy-Item -LiteralPath (Join-Path $taskPayload 'RoLauncher.exe') -Destination $taskInstall
     Copy-Item -LiteralPath (Join-Path $taskPayload 'RoLauncher.exe') -Destination (Join-Path $taskTest 'DesktopFixture.exe')
     $taskSentinel = Join-Path $taskData 'accounts.json'
@@ -72,11 +74,11 @@ fn main() {
             if ($taskCase -eq 'install') {
                 'Apply' | Set-Content -LiteralPath (Join-Path $taskCaseDirectory 'commit')
                 Start-Sleep -Milliseconds 300
-                if (Test-Path -LiteralPath (Join-Path $taskInstall 'payload.txt')) { throw 'Installer ran while the app was still open' }
+                if (Test-Path -LiteralPath (Join-Path $taskInstall 'README.md')) { throw 'Installer ran while the app was still open' }
                 Remove-Item -LiteralPath $taskDesktopFlag
                 $taskDesktop.WaitForExit()
                 Start-Sleep -Milliseconds 300
-                if (Test-Path -LiteralPath (Join-Path $taskInstall 'payload.txt')) { throw 'Installer did not wait for the supervisor' }
+                if (Test-Path -LiteralPath (Join-Path $taskInstall 'README.md')) { throw 'Installer did not wait for the supervisor' }
                 Remove-Item -LiteralPath $taskParentFlag
                 $taskParent.WaitForExit()
             }
@@ -89,11 +91,11 @@ fn main() {
             Wait-FixtureFile (Join-Path $taskData 'restarted.txt')
             $taskRestart = Get-Content -LiteralPath (Join-Path $taskData 'restarted.txt')
             if ($taskRestart[1] -ne ($taskData + '\') -or $taskRestart[3] -ne '19371') { throw 'Restart did not preserve data directory and port' }
-            if (-not (Test-Path -LiteralPath (Join-Path $taskInstall 'payload.txt'))) { throw 'Complete payload not installed' }
+            if (-not (Test-Path -LiteralPath (Join-Path $taskInstall 'README.md'))) { throw 'Complete payload not installed' }
             if ((Get-FileHash -LiteralPath (Join-Path $taskInstall 'RoLauncher.exe')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $taskPayload 'RoLauncher.exe')).Hash) { throw 'Installed executable mismatch' }
         } else {
             if ($taskResult.status -ne 'failed' -or $taskParent.HasExited -or $taskDesktop.HasExited) { throw 'Rejected handoff affected running apps' }
-            if (Test-Path -LiteralPath (Join-Path $taskInstall 'payload.txt')) { throw 'Rejected handoff installed files' }
+            if (Test-Path -LiteralPath (Join-Path $taskInstall 'README.md')) { throw 'Rejected handoff installed files' }
             Remove-Item -LiteralPath $taskParentFlag,$taskDesktopFlag
             $taskParent.WaitForExit(); $taskDesktop.WaitForExit()
         }

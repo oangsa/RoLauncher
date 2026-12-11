@@ -1,7 +1,7 @@
 # Architecture C full lifecycle validation plan
 
 Status: **not authorized or executed** by the implementation PR.
-Scope of any future approval must name only `oangsa/RoLauncher-release-sandbox` (ID `1423257712`).
+Future approval must name the isolated sandbox repository and its numeric repository ID.
 Production `oangsa/RoLauncher` must remain inaccessible to the test publisher and unchanged.
 
 ## Owner approval required
@@ -17,8 +17,8 @@ Use an installation restricted to sandbox or its sandbox `GITHUB_TOKEN`; demonst
 ## Preparation and fixture correction
 
 1. Export existing sandbox Rulesets and record IDs, definitions and bypass lists before changing anything.
-2. Correct fixture `25300842` from doubled `refs/tags/refs/tags/sandbox-canary-*` to `refs/tags/sandbox-canary-*`.
-3. Correct fixture `25300914` from doubled `refs/tags/refs/tags/sandbox-empty-*` to `refs/tags/sandbox-empty-*`.
+2. Correct the nonempty-bypass fixture to use one `refs/tags/` prefix.
+3. Apply the same prefix correction to the empty-bypass fixture.
 4. Preserve the intentionally nonempty RepositoryRole `5`, `always` fixture and explicit empty-array fixture; verify actual GET bodies through owner CLI after correction.
 5. Provision production-shaped main/dev required-check Rulesets with explicit empty bypasses, immutable stable/beta tag rules and separate allowed beta creation bypass.
 6. Enable native sandbox release immutability; verify actual settings API, not a screenshot or owner assertion alone.

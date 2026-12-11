@@ -43,6 +43,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Check public source disclosure
+        run: python scripts/public_source.py
       - name: Check version and release notes
         run: python scripts/check-release.py
       - name: Install pinned Rust toolchain

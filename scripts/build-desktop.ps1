@@ -4,6 +4,7 @@ $taskRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $taskRoot
 try {
     . "$PSScriptRoot\environment.ps1"
+    . "$PSScriptRoot\ring-notices.ps1"
 
     function Resolve-GpuiFxcCompiler {
         param([string]$RootDir)
@@ -146,6 +147,9 @@ int main(int argc, char **argv) {
         $pkgDir = Split-Path -Parent $pkg.manifest_path
         $noticeDir = Join-Path $taskLicenses ($pkg.name + '-' + $pkg.version)
         $files = @(Get-ChildItem -LiteralPath $pkgDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(?i)(license|copying|notice|unlicense|patent)' })
+        if ($pkg.name -eq 'ring') {
+            $files += @(Get-RingComponentNotices $pkg.version $pkgDir)
+        }
         if ($pkg.license_file) {
             $explicit = Join-Path $pkgDir $pkg.license_file
             if (Test-Path -LiteralPath $explicit) { $files += (Get-Item -LiteralPath $explicit) }

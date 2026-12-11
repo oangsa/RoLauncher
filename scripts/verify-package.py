@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import zipfile
+from public_source import check_archive
 from versioning import core
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,6 +22,12 @@ parser.add_argument("--smoke-shell", action="store_true")
 parser.add_argument("--dist-directory", type=Path, default=dist)
 args = parser.parse_args()
 dist = args.dist_directory.resolve()
+ring_notices = json.loads((root / "scripts" / "ring-notices.json").read_text(encoding="utf-8"))
+ring_directory = f"ring-{ring_notices['version']}"
+ring_notice_bytes = {
+    filename: (root / "licenses" / ring_directory / filename).read_bytes()
+    for filename in ring_notices["files"]
+}
 lines = (dist / f"{name}-SHA256SUMS.txt").read_text().splitlines()
 assert {line.split()[1] for line in lines} == {f"{name}-source.zip", f"{name}-windows-x64.zip", f"{name}-setup-x64.exe"}
 for line in lines:
@@ -28,7 +35,9 @@ for line in lines:
     assert hashlib.sha256((dist / filename).read_bytes()).hexdigest() == digest, filename
 with (dist / f"{name}-setup-x64.exe").open("rb") as installer:
     assert installer.read(2) == b"MZ", "Installer must be a Windows executable"
-with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
+source_path = dist / f"{name}-source.zip"
+assert not check_archive(source_path), "Source archive contains restricted entries"
+with zipfile.ZipFile(source_path) as source:
     assert source.testzip() is None
     paths = {p.replace("\\", "/"): p for p in source.namelist()}
     for filename in ["Cargo.toml", "Cargo.lock", "AGENTS.md", "README.md", "src/engine/management.rs",
@@ -49,8 +58,15 @@ with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
     assert re.search(r'name = "rolauncher"\s+version = "' + re.escape(version) + '"', source.read(paths["Cargo.lock"]).decode())
     assert source.read(paths["README.md"]).decode().startswith(f"# RoLauncher {version}")
     assert source.read(paths["licenses/inter-OFL.txt"]) == (root / "licenses/inter-OFL.txt").read_bytes()
+    for filename, notice in ring_notice_bytes.items():
+        assert source.read(paths[f"licenses/{ring_directory}/{filename}"]) == notice, filename
+    for filename in ("ring-notices.json", "ring-notices.ps1"):
+        path = f"scripts/{filename}"
+        assert source.read(paths[path]) == (root / path).read_bytes(), path
     assert not any("RbxTools.Desktop" in p for p in paths)
-with zipfile.ZipFile(dist / f"{name}-windows-x64.zip") as package:
+portable_path = dist / f"{name}-windows-x64.zip"
+assert not check_archive(portable_path), "Portable archive contains restricted entries"
+with zipfile.ZipFile(portable_path) as package:
     assert package.testzip() is None
     paths = {p.replace("\\", "/"): p for p in package.namelist()}
     for filename in ["RoLauncher.exe", "WebView2Loader.dll", "AGENTS.md", "README.md", "LICENSE",
@@ -60,6 +76,14 @@ with zipfile.ZipFile(dist / f"{name}-windows-x64.zip") as package:
         assert f"{name}/{filename}" in paths, filename
     assert package.read(paths[f"{name}/AGENTS.md"]) == (root / "AGENTS.md").read_bytes()
     assert package.read(paths[f"{name}/README.md"]) == (root / "README.md").read_bytes()
+    for directory in ("licenses", "desktop/licenses"):
+        prefix = f"{name}/{directory}"
+        records = json.loads(package.read(paths[f"{prefix}/dependencies.json"]))
+        ring = next(record for record in records
+                    if record["name"] == "ring" and record["version"] == ring_notices["version"])
+        assert ring_notice_bytes.keys() <= set(ring["notices"]), directory
+        for filename, notice in ring_notice_bytes.items():
+            assert package.read(paths[f"{prefix}/{ring_directory}/{filename}"]) == notice, filename
     assert not any("/Assets/Fonts/" in p for p in paths), "Windows must use installed native fonts"
     for filename in ["API.md", "USAGE.md", "DEVELOPMENT.md", "PERFORMANCE.md"]:
         assert package.read(paths[f"{name}/docs/{filename}"]) == (root / "docs" / filename).read_bytes()
