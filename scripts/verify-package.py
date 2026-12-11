@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import zipfile
+from public_source import check_archive
 from versioning import core
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -28,7 +29,9 @@ for line in lines:
     assert hashlib.sha256((dist / filename).read_bytes()).hexdigest() == digest, filename
 with (dist / f"{name}-setup-x64.exe").open("rb") as installer:
     assert installer.read(2) == b"MZ", "Installer must be a Windows executable"
-with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
+source_path = dist / f"{name}-source.zip"
+assert not check_archive(source_path), "Source archive contains restricted entries"
+with zipfile.ZipFile(source_path) as source:
     assert source.testzip() is None
     paths = {p.replace("\\", "/"): p for p in source.namelist()}
     for filename in ["Cargo.toml", "Cargo.lock", "AGENTS.md", "README.md", "src/engine/management.rs",
@@ -50,7 +53,9 @@ with zipfile.ZipFile(dist / f"{name}-source.zip") as source:
     assert source.read(paths["README.md"]).decode().startswith(f"# RoLauncher {version}")
     assert source.read(paths["licenses/inter-OFL.txt"]) == (root / "licenses/inter-OFL.txt").read_bytes()
     assert not any("RbxTools.Desktop" in p for p in paths)
-with zipfile.ZipFile(dist / f"{name}-windows-x64.zip") as package:
+portable_path = dist / f"{name}-windows-x64.zip"
+assert not check_archive(portable_path), "Portable archive contains restricted entries"
+with zipfile.ZipFile(portable_path) as package:
     assert package.testzip() is None
     paths = {p.replace("\\", "/"): p for p in package.namelist()}
     for filename in ["RoLauncher.exe", "WebView2Loader.dll", "AGENTS.md", "README.md", "LICENSE",

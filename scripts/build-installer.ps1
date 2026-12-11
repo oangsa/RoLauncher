@@ -7,6 +7,10 @@ try {
     if (-not $taskVersion) { throw 'Cannot determine installer version' }
     $taskPayload = (Resolve-Path -LiteralPath $DistributionDirectory).Path
     if (-not (Test-Path -LiteralPath (Join-Path $taskPayload 'RoLauncher.exe'))) { throw 'Installer payload is missing RoLauncher.exe' }
+    $taskDisclosureArguments = @('--check-payload', $taskPayload)
+    if ($taskVersion -match '-dev\.') { $taskDisclosureArguments += '--include-untracked' }
+    & python "$PSScriptRoot\public_source.py" @taskDisclosureArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Installer payload contains unexpected or restricted files' }
     $taskOutput = if ([IO.Path]::IsPathRooted($OutputDirectory)) { [IO.Path]::GetFullPath($OutputDirectory) } else { [IO.Path]::GetFullPath((Join-Path $taskRoot $OutputDirectory)) }
     New-Item -ItemType Directory -Force -Path $taskOutput | Out-Null
     $taskInstaller = Join-Path $taskOutput "rolauncher-v$taskVersion-setup-x64.exe"
