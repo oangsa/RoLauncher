@@ -1340,3 +1340,72 @@ fn official_migration_verifies_manifest_and_falls_back_to_cdn_on_tampering_or_mi
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+#[test]
+fn protocol_registration_sets_friendly_app_name_clears_muicache_and_restores_cleanly() {
+    use super::protocol::test_support::MemoryProtocolRegistry;
+    use super::protocol::{
+        PROTOCOL_FRIENDLY_APP_NAME, ProtocolRegistryStore, REG_SZ_TYPE, RegistryValueBackup,
+        apply_protocol_registration_with, capture_protocol_backup_with,
+        restore_protocol_handler_with,
+    };
+
+    let mem = MemoryProtocolRegistry::default();
+    let launcher_exe = Path::new(r"C:\Apps\RoLauncher\RoLauncher.exe");
+    let muicache_key = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
+    let muicache_val = format!("{}.FriendlyAppName", launcher_exe.to_string_lossy());
+    mem.set_raw_value(
+        muicache_key,
+        &muicache_val,
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: "RoLauncher account mananger".into(),
+        },
+    );
+    mem.set_raw_value(
+        r"Software\Classes\roblox-player\shell\open\command",
+        "",
+        RegistryValueBackup {
+            reg_type: REG_SZ_TYPE,
+            data: r#""C:\Roblox\RobloxPlayerBeta.exe" "%1""#.into(),
+        },
+    );
+
+    let backup = capture_protocol_backup_with(&mem, launcher_exe).unwrap();
+    apply_protocol_registration_with(&mem, &backup, launcher_exe).unwrap();
+
+    for proto in ["roblox-player", "roblox"] {
+        assert_eq!(
+            mem.read_value(
+                &format!(r"Software\Classes\{proto}\shell\open"),
+                "FriendlyAppName"
+            )
+            .unwrap()
+            .unwrap()
+            .data,
+            PROTOCOL_FRIENDLY_APP_NAME
+        );
+    }
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\Applications\RoLauncher.exe",
+            "FriendlyAppName"
+        )
+        .unwrap()
+        .unwrap()
+        .data,
+        PROTOCOL_FRIENDLY_APP_NAME
+    );
+    assert_eq!(mem.read_value(muicache_key, &muicache_val).unwrap(), None);
+
+    restore_protocol_handler_with(&mem, &backup, false).unwrap();
+    assert_eq!(
+        mem.read_value(
+            r"Software\Classes\roblox-player\shell\open",
+            "FriendlyAppName"
+        )
+        .unwrap(),
+        None
+    );
+    assert!(!mem.key_exists(r"Software\Classes\roblox").unwrap());
+}
