@@ -11,16 +11,16 @@ The owner authorized stable 3.0.0 with the remaining compatibility scenarios ope
 - **Lifecycle edge cases.** Run overlapping Stop and Restart on distinct owned Players. Check Managed startup and recovery on a clean Windows host. Record the TaskScheduler marker, exit status, and recovery outcome if the historical fatal recurs during normal testing.
 - **Installation and Discord.** Verify interactive and silent registration, upgrade, repair, disable, and uninstall, including preservation of third-party handlers. Exercise the live updater gates and Discord Gateway. Verify Rich Presence switching, Roblox name and artwork lookup, disable, and shutdown cleanup with Discord desktop.
 
-### Completed evidence
+### Completed checks
 
-- **Native Roblox acceptance (PR #84).** The owner reported that all four live checks passed.
+- **Native Roblox acceptance.** The owner reported that all four live checks passed.
   - Launched Roblox concurrently with two accounts.
   - Stopped and restarted one account at a time while the other account was unaffected.
   - Joined from a browser and verified account recognition and duplicate launch prevention.
   - Verified Auto Rejoin.
 
-- The owner confirmed concurrent launches, Auto Rejoin, Browser Play and external Player recognition, and FastFlags on Managed, Official, and Froststrap with `3.0.0-dev.d424dbdc5f54`. [Owner acceptance and recovery trials](https://github.com/oangsa/RoLauncher/blob/cfac92b11e8537b27461208773b81763a85ce508/docs/BOOTSTRAPPER-ACCEPTANCE-REPORT.md#owner-run-acceptance)
-- Prior Windows checks passed 529 tests with 17 ignored, strict Clippy, GPUI smoke, the Supervisor-to-desktop bridge, native WMI successor discovery, isolated installer/update, and packaged shell verification. Discord desktop acknowledged launcher activity and clear. [Targeted regression results](https://github.com/oangsa/RoLauncher/blob/cfac92b11e8537b27461208773b81763a85ce508/docs/BOOTSTRAPPER-ACCEPTANCE-REPORT.md#pr-84-targeted-closure) · [Lifecycle evidence](https://github.com/oangsa/RoLauncher/blob/cfac92b11e8537b27461208773b81763a85ce508/docs/LAUNCH-RELIABILITY-REPORT.md#pr-84-duplicate-launch-coverage) · [Hosted Windows run for `1667ea1`](https://github.com/oangsa/RoLauncher/actions/runs/47652954011)
+- The owner also confirmed external Player recognition and FastFlags on Managed, Official, and External installations.
+- Prior Windows checks passed 529 tests with 17 ignored, strict Clippy, GPUI smoke, the supervisor-to-desktop bridge, native WMI successor discovery, isolated installer/update, and packaged shell verification. Discord desktop acknowledged launcher activity and clear.
 
 The Windows bugcheck investigation remains deferred. See [FastFlags behavior](USAGE.md#roblox-fastflags-and-graphics) for conflict resolution and restore scope.
 

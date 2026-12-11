@@ -53,7 +53,7 @@ Interactive live multi-account launches, simulated internet toggles, tray/Home r
 
 ## Compatibility and rollback
 
-No schema, credential, authentication, licensing or Premium behavior changes.
+The change preserves existing schemas, credentials, authentication and licensing behavior.
 Existing optional fields retain their meaning; `recovery_reason` gains `NetworkDisconnect`, `SessionConflict`, and `AfkKick` values.
 The existing global suspension flag remains runtime state; durable running/Stop intent is preserved.
 

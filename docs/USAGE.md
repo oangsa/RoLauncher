@@ -99,7 +99,7 @@ Under **Settings → General → Game joining**:
 ## Choose a Roblox client
 
 1. Open **Settings → Roblox → Client** and choose a **Launch client**.
-2. For Froststrap, Bloxstrap, or another existing installation, choose **External installation** and select its installed `RobloxPlayerBeta.exe` from the deployment folder.
+2. To use an existing installation, choose **External installation** and select its installed `RobloxPlayerBeta.exe` from the deployment folder.
 3. Enable **Apply RoLauncher configuration** only if that installation should receive your enabled FastFlags and cosmetics.
 
 Fresh profiles start with **RoLauncher Managed**. Upgrades keep an explicit selection. A database that predates installation modes uses **Official Roblox** until you choose another mode.
